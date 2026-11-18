@@ -1,0 +1,528 @@
+[
+{
+"goto": "{BASE}/?fresh=1#/team"
+},
+{
+"wait": 800
+},
+{
+"eval": "localStorage.clear(); true",
+"note": "start as a new visitor"
+},
+{
+"goto": "{BASE}/?fresh=2#/team"
+},
+{
+"wait": 800
+},
+{
+"expect": "document.documentElement.lang==='en' && document.querySelector('h1').textContent==='Team' && [...document.querySelectorAll('#lang option')].map(o=>o.textContent).join('|')==='English|中文|Español'",
+"note": "a new visitor gets English, and the switch offers each language under its own name"
+},
+{
+"eval": "(()=>{const s=document.getElementById('lang');s.value='es';s.dispatchEvent(new Event('change',{bubbles:true}));return s.value})()",
+"note": "choose es"
+},
+{
+"wait": 1200
+},
+{
+"expect": "document.documentElement.lang==='es' && document.querySelector('h1').textContent!=='Team' && document.getElementById('lang').value==='es' && document.activeElement.id==='lang'",
+"note": "es: the page redraws in place, focus stays on the switch"
+},
+{
+"expect": "(async()=>{const d=await (await fetch('api/data?lang=es',{cache:'no-store'})).json();const en=await (await fetch('api/data',{cache:'no-store'})).json();const a=d.sites[0],b=en.sites[0];return d.lang==='es'&&a.recs.length===b.recs.length&&a.recs.every((r,i)=>r.id===b.recs[i].id&&r.status===b.recs[i].status&&r.why!==b.recs[i].why)&&a.stage.name!==b.stage.name&&JSON.stringify(a.windows)===JSON.stringify(b.windows)})()",
+"note": "es: same recommendations and numbers as English, different wording"
+},
+{
+"expect": "(()=>{const t=[...document.querySelectorAll('main h1, main h2, main th, .rail .nav-link .grow, .rail-group, .btn')].map(e=>e.textContent.trim()).filter(Boolean);const en=['Team','Sites','Trainee','Feedback','Site','Tracking','Today','Needs the owner\\'s decision','Add a site'];return t.filter(x=>en.includes(x)).length===0||t.filter(x=>en.includes(x))})()",
+"note": "es: no English label left on the Team page"
+},
+{
+"goto": "{BASE}/?again=es#/team"
+},
+{
+"wait": 900
+},
+{
+"expect": "document.documentElement.lang==='es' && document.getElementById('lang').value==='es'",
+"note": "es: the choice is remembered after a reload"
+},
+{
+"expect": "(()=>{const b=document.querySelector('.board');return b.scrollWidth<=b.parentElement.clientWidth+1})()",
+"note": "es: stage board fits its panel at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/today"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es today: nothing scrolls sideways at 1440"
+},
+{
+"expect": "(()=>{const t=document.querySelector('.tabs');return t.scrollWidth<=t.clientWidth+1})()",
+"note": "es: the seven tabs fit in one row at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/budget"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es budget: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/site/b3/tracking"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es tracking: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/funnel"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es funnel: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/creatives"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es creatives: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/site/b4/coaching"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es coaching: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/upload"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es upload: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/trainee"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es trainee: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/feedback"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es feedback: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=es#/sites/new"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es newsite: nothing scrolls sideways at 1440"
+},
+{
+"viewport": [
+1024,
+768
+]
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/today"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "es: today at 1024 does not scroll sideways"
+},
+{
+"viewport": [
+390,
+800
+]
+},
+{
+"goto": "{BASE}/?again=es#/team"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "es team: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/today"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "es today: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/budget"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "es budget: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=es#/site/b1/upload"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "es upload: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=es#/trainee"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "es trainee: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=es#/sites/new"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "es newsite: phone width does not scroll sideways"
+},
+{
+"click": "#nav-toggle"
+},
+{
+"wait": 300
+},
+{
+"key": "Escape"
+},
+{
+"viewport": [
+1440,
+900
+]
+},
+{
+"expect": "(async()=>{const h=await (await fetch('doc/b1?lang=es')).text();const e=await (await fetch('doc/b1')).text();return h.includes('<html lang=\"es\"')&&h!==e})()",
+"note": "es: the brief as one document is in that language"
+},
+{
+"eval": "(()=>{const s=document.getElementById('lang');s.value='zh';s.dispatchEvent(new Event('change',{bubbles:true}));return s.value})()",
+"note": "choose zh"
+},
+{
+"wait": 1200
+},
+{
+"expect": "document.documentElement.lang==='zh' && document.querySelector('h1').textContent!=='Team' && document.getElementById('lang').value==='zh' && document.activeElement.id==='lang'",
+"note": "zh: the page redraws in place, focus stays on the switch"
+},
+{
+"expect": "(async()=>{const d=await (await fetch('api/data?lang=zh',{cache:'no-store'})).json();const en=await (await fetch('api/data',{cache:'no-store'})).json();const a=d.sites[0],b=en.sites[0];return d.lang==='zh'&&a.recs.length===b.recs.length&&a.recs.every((r,i)=>r.id===b.recs[i].id&&r.status===b.recs[i].status&&r.why!==b.recs[i].why)&&a.stage.name!==b.stage.name&&JSON.stringify(a.windows)===JSON.stringify(b.windows)})()",
+"note": "zh: same recommendations and numbers as English, different wording"
+},
+{
+"expect": "(()=>{const t=[...document.querySelectorAll('main h1, main h2, main th, .rail .nav-link .grow, .rail-group, .btn')].map(e=>e.textContent.trim()).filter(Boolean);const en=['Team','Sites','Trainee','Feedback','Site','Tracking','Today','Needs the owner\\'s decision','Add a site'];return t.filter(x=>en.includes(x)).length===0||t.filter(x=>en.includes(x))})()",
+"note": "zh: no English label left on the Team page"
+},
+{
+"goto": "{BASE}/?again=zh#/team"
+},
+{
+"wait": 900
+},
+{
+"expect": "document.documentElement.lang==='zh' && document.getElementById('lang').value==='zh'",
+"note": "zh: the choice is remembered after a reload"
+},
+{
+"expect": "(()=>{const b=document.querySelector('.board');return b.scrollWidth<=b.parentElement.clientWidth+1})()",
+"note": "zh: stage board fits its panel at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/today"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh today: nothing scrolls sideways at 1440"
+},
+{
+"expect": "(()=>{const t=document.querySelector('.tabs');return t.scrollWidth<=t.clientWidth+1})()",
+"note": "zh: the seven tabs fit in one row at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/budget"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh budget: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b3/tracking"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh tracking: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/funnel"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh funnel: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/creatives"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh creatives: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b4/coaching"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh coaching: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/upload"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh upload: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/trainee"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh trainee: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/feedback"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh feedback: nothing scrolls sideways at 1440"
+},
+{
+"goto": "{BASE}/?again=zh#/sites/new"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh newsite: nothing scrolls sideways at 1440"
+},
+{
+"viewport": [
+1024,
+768
+]
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/today"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=window.innerWidth",
+"note": "zh: today at 1024 does not scroll sideways"
+},
+{
+"viewport": [
+390,
+800
+]
+},
+{
+"goto": "{BASE}/?again=zh#/team"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "zh team: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/today"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "zh today: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/budget"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "zh budget: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=zh#/site/b1/upload"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "zh upload: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=zh#/trainee"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "zh trainee: phone width does not scroll sideways"
+},
+{
+"goto": "{BASE}/?again=zh#/sites/new"
+},
+{
+"wait": 450
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "zh newsite: phone width does not scroll sideways"
+},
+{
+"click": "#nav-toggle"
+},
+{
+"wait": 300
+},
+{
+"key": "Escape"
+},
+{
+"viewport": [
+1440,
+900
+]
+},
+{
+"expect": "(async()=>{const h=await (await fetch('doc/b1?lang=zh')).text();const e=await (await fetch('doc/b1')).text();return h.includes('<html lang=\"zh\"')&&h!==e})()",
+"note": "zh: the brief as one document is in that language"
+},
+{
+"goto": "{BASE}/?again=zh2#/site/b2/today"
+},
+{
+"wait": 500
+},
+{
+"click": "[data-act=toggle]"
+},
+{
+"click": "[data-act=done]"
+},
+{
+"wait": 900
+},
+{
+"expect": "!!document.querySelector('[data-act=undo]')",
+"note": "zh: an action marked done offers undo"
+},
+{
+"eval": "(()=>{const s=document.getElementById('lang');s.value='en';s.dispatchEvent(new Event('change',{bubbles:true}));return s.value})()",
+"note": "choose en"
+},
+{
+"wait": 1200
+},
+{
+"expect": "document.documentElement.lang==='en' && !!document.querySelector('[data-act=undo]') && document.querySelector('.tabs .tab').textContent.trim().startsWith('Today')",
+"note": "back in English, the action is still done: a decision is not tied to a language"
+}
+]

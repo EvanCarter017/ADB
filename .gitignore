@@ -1,0 +1,13 @@
+# Data never goes into git: it contains ad-account figures and (before scrubbing) customer orders.
+/data/
+/inbox/*/*
+!/inbox/*/README.txt
+/archive/
+/creatives/
+/reports/
+/demo/
+__pycache__/
+*.pyc
+.DS_Store
+# UI workflow: installation consent is tied to this machine.
+/.ui-design-workflow/

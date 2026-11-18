@@ -1,0 +1,73 @@
+# One block per media buyer. Each buyer has their own ad account, pixel and site,
+# so each gets their own inbox, reports and coaching profile.
+#
+# Replace the placeholders. Fields left empty are simply shown as "not set" in reports.
+# More sites: the "Add a site" page, or  python -m adlab site add "Buyer name" store.example
+# Both append a block at the end of this file and leave everything above it as written.
+#   id               short code used for folder names (letters/digits only, do not change later)
+#   experience       "novice" | "intermediate" | "senior"  -> controls how much teaching the brief contains
+#   gross_margin_pct share of revenue left after product cost + shipping + payment fees, between 0 and 1
+#                    (0.60 = 60%). Leave it commented out and every brief says the margin is ASSUMED.
+#   aov_hint         typical order value, used only until real orders arrive
+#   target_roas      optional; overrides the computed target (breakeven x buffer)
+#   timezone         informational: set the ad account and WooCommerce to the SAME timezone
+
+[[buyer]]
+id = "b1"
+name = "Buyer 1"
+site = "site1.example"
+ad_account_id = ""
+pixel_id = ""
+timezone = "UTC"
+experience = "intermediate"
+# gross_margin_pct = 0.60   # <- set the real figure and remove the '#'; until then 60% is ASSUMED and flagged
+aov_hint = 45.0
+product = "plant-based skincare ingredients"
+
+[[buyer]]
+id = "b2"
+name = "Buyer 2"
+site = "site2.example"
+ad_account_id = ""
+pixel_id = ""
+timezone = "UTC"
+experience = "intermediate"
+# gross_margin_pct = 0.60   # <- set the real figure and remove the '#'; until then 60% is ASSUMED and flagged
+aov_hint = 45.0
+product = "plant-based skincare ingredients"
+
+[[buyer]]
+id = "b3"
+name = "Buyer 3"
+site = "site3.example"
+ad_account_id = ""
+pixel_id = ""
+timezone = "UTC"
+experience = "intermediate"
+# gross_margin_pct = 0.60   # <- set the real figure and remove the '#'; until then 60% is ASSUMED and flagged
+aov_hint = 45.0
+product = "plant-based skincare ingredients"
+
+[[buyer]]
+id = "b4"
+name = "Buyer 4"
+site = "site4.example"
+ad_account_id = ""
+pixel_id = ""
+timezone = "UTC"
+experience = "intermediate"
+# gross_margin_pct = 0.60   # <- set the real figure and remove the '#'; until then 60% is ASSUMED and flagged
+aov_hint = 45.0
+product = "plant-based skincare ingredients"
+
+[[buyer]]
+id = "b5"
+name = "Buyer 5"
+site = "site5.example"
+ad_account_id = ""
+pixel_id = ""
+timezone = "UTC"
+experience = "novice"
+# gross_margin_pct = 0.60   # <- set the real figure and remove the '#'; until then 60% is ASSUMED and flagged
+aov_hint = 45.0
+product = "plant-based skincare ingredients"

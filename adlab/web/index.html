@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#10362b">
+<title>adlab</title>
+<link rel="preload" href="fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ibm-plex-sans-latin-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#main" data-t="Skip to content">Skip to content</a>
+<div class="app">
+  <header class="topbar">
+    <button class="btn ghost icon-only" id="nav-toggle" type="button" aria-controls="rail" aria-expanded="false" aria-label="Open navigation" data-t-label="Open navigation"></button>
+    <a class="brand" href="#/team" translate="no">adlab</a>
+    <span class="tag-sandbox" data-t="Sandbox data" hidden>Sandbox data</span>
+  </header>
+  <nav class="rail" id="rail" aria-label="Sites and sections" data-t-label="Sites and sections"></nav>
+  <div class="scrim" id="scrim" hidden></div>
+  <main id="main" tabindex="-1"></main>
+</div>
+
+<section class="composer" id="composer" aria-label="Note about these pages" data-t-label="Note about these pages" hidden>
+  <form id="composer-form" novalidate>
+    <h2 data-t="Note about these pages">Note about these pages</h2>
+    <p class="composer-target" id="composer-target"></p>
+    <label for="composer-text" data-t="What should change here?">What should change here?</label>
+    <textarea id="composer-text" name="note" autocomplete="off" rows="4" maxlength="2000"></textarea>
+    <p class="field-error" id="composer-error" role="alert" data-t="Write the note first." hidden>Write the note first.</p>
+    <div class="row-end">
+      <button class="btn" type="button" data-act="note-cancel" data-t="Cancel">Cancel</button>
+      <button class="btn primary" type="submit" data-t="Save note">Save note</button>
+    </div>
+  </form>
+</section>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<noscript><p style="padding:24px">These pages need JavaScript.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>

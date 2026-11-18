@@ -1,0 +1,44 @@
+# Ad-copy lint for skincare. These are heuristics that catch wording which commonly gets ads
+# rejected or accounts restricted. They are NOT legal advice and not a copy of Meta's policy text.
+# A rejected ad resets learning and a restricted account stops everything, so we check before spending.
+
+[[rule]]
+id = "drug-claim"
+severity = "high"
+why = "Cosmetics may describe appearance, not treatment. Words that promise to treat or cure a condition read as medical claims."
+suggest = "Describe what the user sees or feels: 'soothes the look of redness', 'skin feels calmer', 'visibly smoother'."
+patterns = [
+  '\bcures?\b', '\bheals?\b', '\btreats?\b', '\btreatment for\b', '\bprevents?\b',
+  '\beczema\b', '\bpsoriasis\b', '\brosacea\b', '\bdermatitis\b', '\bacne\b(?! ?-?prone)',
+  '\banti-?inflammatory\b', '\bantibacterial\b', '\bantifungal\b', '\bclinically proven\b',
+  '\bmedical[- ]grade\b', '\bprescription[- ]strength\b',
+]
+
+[[rule]]
+id = "personal-attribute"
+severity = "high"
+why = "Copy that tells the reader they have a condition ('your acne', 'are you struggling with wrinkles?') is commonly rejected for implying knowledge of personal attributes."
+suggest = "Talk about the product or about people in general: 'For skin that feels tight after cleansing' instead of 'Is your skin dry?'."
+patterns = [
+  '\byour (acne|wrinkles|eczema|dark spots|blemishes|scars|pimples|breakouts|cellulite)\b',
+  '\b(are|do) you (struggling|suffering|embarrassed|tired of|have|dealing)\b',
+  '\bsuffer(ing)? from\b',
+]
+
+[[rule]]
+id = "absolute-result"
+severity = "medium"
+why = "Guaranteed, instant or permanent results are unprovable and attract both rejections and refunds."
+suggest = "Give a realistic time frame and hedge: 'most customers notice softer skin within two weeks'."
+patterns = [
+  '\b100% (guaranteed|effective|safe)\b', '\bguaranteed results?\b', '\binstant(ly)? (results?|erases?|removes?)\b',
+  '\bpermanent(ly)?\b', '\bmiracle\b', '\bovernight\b', '\berases? wrinkles\b', '\bno side effects\b',
+  '\bchemical[- ]free\b',
+]
+
+[[rule]]
+id = "before-after"
+severity = "medium"
+why = "Before/after framing and unlikely-result imagery are a frequent rejection reason in health and beauty."
+suggest = "Show texture, application, ingredients or a routine instead of a side-by-side transformation."
+patterns = ['\bbefore (and|&|/) ?after\b', '\bsee the difference in \d+ (days?|hours?)\b']

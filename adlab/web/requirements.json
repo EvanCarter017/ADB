@@ -1,0 +1,89 @@
+{
+  "version": 2,
+  "date": "2026-11-17",
+  "mode": "operate",
+  "phase": "live",
+  "confirmed": [
+    "One plain address for the whole team, no secret links (owner, 2026-11-17)",
+    "Platform: Meta ads, WooCommerce stores, prepaid online purchases",
+    "Five buyers, one site each; one novice to be trained",
+    "Every recommendation carries its rationale",
+    "Budget plan never exceeds the owner's daily cap per campaign",
+    "English by default; Chinese and Spanish selectable by each visitor (owner, 2026-11-18)"
+  ],
+  "preserved": [
+    "Home: five buyers with stage, main blocker and upload status",
+    "Team summary: sites at a glance, owner decisions, stage tracker, cross-site learning, upload status",
+    "Upload page: raw exports, instant check per file, daily note",
+    "Daily brief: stage, scoreboard, tracking checks, budget plan, actions with Why / Do / Learn, funnel, creative board, coaching",
+    "Trainee: case of the day, forecasts",
+    "Sandbox label on synthetic data"
+  ],
+  "tentative": [
+    {
+      "id": "R1",
+      "title": "The brief becomes a workspace with tabs",
+      "choice": "Each site opens on Today (the actions). Budget plan, Tracking, Funnel, Creatives, Coaching and Upload are tabs beside it.",
+      "alternative": "Keep one long page per buyer and add a table of contents."
+    },
+    {
+      "id": "R2",
+      "title": "Buyers record what they did in the page",
+      "choice": "Every action has Done and Not doing (with a reason), stored with the recommendation and reviewed after 7 days.",
+      "alternative": "Buyers report in the daily note only; Claude records the outcome."
+    },
+    {
+      "id": "R3",
+      "title": "Everyone sees every site",
+      "choice": "The side rail lists all five sites for every visitor, as on the current home page.",
+      "alternative": "A buyer sees only their own site; the owner and trainee see all."
+    },
+    {
+      "id": "R4",
+      "title": "Owner decisions are recorded on the Team page",
+      "choice": "The owner writes the decision next to the question on the Team page. It is stored with the question; Claude applies caps and margins to the configuration at the next run.",
+      "alternative": "The owner tells Claude in conversation, as now; the page only lists the questions."
+    },
+    {
+      "id": "R5",
+      "title": "The trainee answers in the page",
+      "choice": "The case of the day asks for a written answer before it shows the reasoning (the answer stays in the trainee's browser). Forecasts are logged with a form and scored automatically.",
+      "alternative": "Case shown read-only; answers and forecasts stay on paper or the command line."
+    },
+    {
+      "id": "R6",
+      "title": "Light theme only",
+      "choice": "One light theme, chosen for daytime desk work beside Ads Manager.",
+      "alternative": "Follow the device's light or dark setting."
+    },
+    {
+      "id": "R8",
+      "title": "Who adds a site",
+      "choice": "Anyone who can open the pages adds a site from the list (with private links, only the owner's link). One added by mistake can be removed while nothing is stored for it.",
+      "alternative": "Only Claude adds and removes sites, on the owner's word; no form in the pages."
+    },
+    {
+      "id": "R9",
+      "title": "Which Chinese, which Spanish",
+      "choice": "Simplified Chinese, and neutral Latin American Spanish with informal address (tú).",
+      "alternative": "Traditional Chinese, or the Spanish of Spain."
+    },
+    {
+      "id": "R10",
+      "title": "Figures in other languages",
+      "choice": "Numbers and money are written the same way in every language (1,234.50), so they match the brief and Ads Manager.",
+      "alternative": "Each language writes numbers its own way (1.234,50 in Spanish)."
+    }
+  ],
+  "boundary": [
+    "No login of its own: access is decided in front of the server",
+    "Nothing in the pages changes a live ad account; the budget plan is a proposal",
+    "Analysis, rules and cap guarantees unchanged"
+  ],
+  "approved": {
+    "date": "2026-11-17",
+    "by": "owner",
+    "words": "No need to separate",
+    "meaning": "The redesign replaces the earlier pages; there is no separate prototype."
+  }
+}

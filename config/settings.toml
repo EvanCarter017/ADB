@@ -1,0 +1,81 @@
+# adlab settings. Every number here is a starting heuristic, not a law.
+# Change a value, re-run `python -m adlab daily`, and the reports follow.
+# Anything you delete falls back to the default built into adlab/config.py.
+
+[general]
+currency = "USD"
+# Buyers are expected to upload by this hour (24h, server time). Used for the submission streak.
+upload_deadline_hour = 10
+# English is always there: it is the language the analysis is stored in. `languages` lists the further
+# languages the daily run writes its text in and the pages offer (each needs a catalogue in adlab/locale/
+# and adlab/web/lang/). `default_language` is what a visitor sees before choosing one themselves.
+languages = ["zh", "es"]
+default_language = "en"
+
+[economics]
+# Share of revenue left after product cost, shipping and payment fees, BEFORE ad spend.
+# ASSUMED until you give the real figure per site in config/buyers.toml.
+gross_margin_pct = 0.60
+# Target ROAS = breakeven ROAS x this buffer. 1.25 means "aim for 25% above breakeven".
+target_buffer = 1.25
+
+[learning]
+# Meta's guidance: an ad set leaves the learning phase after about 50 optimization events in 7 days.
+exit_events = 50
+window_days = 7
+# After a significant edit, leave the ad set alone for this many days unless it is clearly burning money.
+hands_off_days = 3
+# Budget changes larger than this are treated as "significant" (practitioner rule of thumb).
+significant_budget_change = 0.20
+
+[budget]
+scale_step = 0.20          # raise a winner by at most this share per step
+cut_step = 0.25            # lower a loser by this share per step
+min_budget_cpa_multiple = 1.0   # an ad set funded below 1x target CPA per day cannot learn
+
+[evidence]
+# How sure we need to be before acting. Probabilities come from a Gamma-Poisson model of
+# purchases per dollar (see docs/05-how-decisions-are-made.md).
+min_purchases_to_scale = 5
+p_scale = 0.80             # P(true CPA <= target CPA) needed to scale
+p_cut = 0.20               # P(true CPA <= breakeven CPA) below this -> reduce
+p_pause = 0.05             # ... below this -> pause
+spend_multiple_cut = 2.0   # and at least this many breakeven CPAs spent
+spend_multiple_pause = 3.0
+min_days_before_cut = 3    # a new ad set is not lowered before this many days (the stop-loss above still applies)
+min_impressions_creative = 1000   # below this, CTR is noise
+min_clicks_cvr = 30               # below this, conversion rate is noise
+
+[tracking]
+# Meta-reported purchases above (all paid site orders x this) means the pixel is over-counting.
+over_count_ratio = 1.10
+# Meta-reported purchases below (UTM-attributed Meta orders x this) means it is under-counting.
+under_count_ratio = 0.70
+value_ratio_low = 0.80
+value_ratio_high = 1.25
+lpv_rate_min = 0.65        # landing page views / link clicks
+utm_coverage_min = 0.80
+
+[stage]
+seeding_max_p14 = 10       # fewer purchases than this in 14 days = still seeding
+stabilizing_sale_days_7 = 6
+consistent_sale_days_14 = 13
+volatility_max = 2.0       # day-to-day swing vs what luck alone would produce
+full_signal_p7 = 50
+
+[creative]
+fatigue_ctr_drop = 0.30    # CTR down this much from its own peak
+fatigue_min_age_days = 7
+min_new_ads_per_week = 2   # testing cadence expected from each buyer
+hook_rate_min = 0.25       # 3-second plays / impressions
+hold_rate_min = 0.15       # ThruPlays / 3-second plays
+
+[orders]
+paid_statuses = ["processing", "completed"]
+failed_statuses = ["failed", "pending", "cancelled", "on-hold"]
+# Set to "dmy" if your order exports write dates as day/month/year.
+ambiguous_date_order = "mdy"
+
+[naming]
+# {CODE}_{FORMAT}_{ANGLE}_{HOOK}_{VERSION}, e.g. C012_VID_ingredient-story_h3_v2
+ad_pattern = '^[A-Z]{1,3}\d{2,4}_[A-Za-z]{2,5}_[a-z0-9-]+(_[a-z0-9-]+)?(_v\d+)?$'

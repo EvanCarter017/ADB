@@ -1,0 +1,698 @@
+[
+{
+"goto": "{BASE}/#/team"
+},
+{
+"wait": 700
+},
+{
+"expect": "document.fonts.check('600 16px \"IBM Plex Sans\"')",
+"note": "own font loads"
+},
+{
+"expect": "document.querySelectorAll('.board tbody tr').length===5 && !document.querySelector('.tag-sandbox').hidden",
+"note": "team: five sites, sandbox labelled"
+},
+{
+"expect": "(()=>{const b=document.querySelector('.board');return b.scrollWidth<=b.parentElement.clientWidth+1})()",
+"note": "team: stage board fits its panel at 1440"
+},
+{
+"expect": "[...document.querySelectorAll('.track-labels .lbl-t')].every(e=>e.parentElement.scrollWidth<=e.parentElement.clientWidth+1)",
+"note": "team: stage names are not cut off"
+},
+{
+"click": "[data-act=owner-edit]"
+},
+{
+"expect": "document.activeElement===document.querySelector('[data-form=owner] textarea')",
+"note": "owner: form opens with focus in the field"
+},
+{
+"click": "[data-form=owner] button[type=submit]"
+},
+{
+"expect": "!document.querySelector('[data-form=owner] .field-error').hidden",
+"note": "owner: empty decision is refused with a message"
+},
+{
+"fill": [
+"[data-form=owner] textarea",
+"Keep the cap for now."
+]
+},
+{
+"click": "[data-form=owner] button[type=submit]"
+},
+{
+"wait": 700
+},
+{
+"expect": "document.querySelectorAll('.saved').length===1 && document.querySelector('.rail .nav-link .count').textContent==='5'",
+"note": "owner: decision recorded, waiting count 6 to 5"
+},
+{
+"expect": "(async()=>{const d=await (await fetch('api/data',{cache:'no-store'})).json();return d.sites.flatMap(s=>s.recs).filter(r=>r.action==='owner'&&r.status==='accepted'&&r.decision_note==='Keep the cap for now.').length===1})()",
+"note": "owner: the decision is stored on the server"
+},
+{
+"expect": "document.activeElement.textContent.trim()==='Change'",
+"note": "owner: focus lands on Change after saving"
+},
+{
+"click": "[data-act=tag-type][data-id=format]"
+},
+{
+"expect": "document.querySelector('#h-tags').parentElement.querySelector('thead th').textContent==='Format'",
+"note": "team: creative patterns switch to Format"
+},
+{
+"click": "[data-act=jump]"
+},
+{
+"expect": "document.activeElement.id==='owner'",
+"note": "team: jump link moves focus to the owner section"
+},
+{
+"goto": "{BASE}/#/site/b5/today"
+},
+{
+"expect": "document.querySelector('.tab[aria-current] .count').textContent==='6'",
+"note": "today: six open for Eli"
+},
+{
+"click": "[data-act=done]"
+},
+{
+"wait": 700
+},
+{
+"expect": "document.querySelectorAll('.action.is-done').length===1 && document.querySelector('.tab[aria-current] .count').textContent==='5' && document.querySelector('.nav-link[aria-current] .count').textContent==='5'",
+"note": "today: Done strikes the action and lowers both counters"
+},
+{
+"expect": "document.querySelector('#toast').classList.contains('show') && !!document.querySelector('[data-act=toast-undo]')",
+"note": "today: toast names the result and offers Undo"
+},
+{
+"expect": "document.activeElement.dataset.act==='undo'",
+"note": "today: focus lands on Undo"
+},
+{
+"goto": "{BASE}/#/team"
+},
+{
+"goto": "{BASE}/#/site/b5/today"
+},
+{
+"wait": 300
+},
+{
+"expect": "document.querySelectorAll('.action.is-done').length===1",
+"note": "today: the decision is still there after leaving and coming back"
+},
+{
+"click": "[data-act=undo]"
+},
+{
+"wait": 700
+},
+{
+"expect": "document.querySelectorAll('.action.is-done').length===0",
+"note": "today: Undo reopens it"
+},
+{
+"click": "[data-act=reject-open]"
+},
+{
+"click": "[data-form=reject] button[type=submit]"
+},
+{
+"expect": "!document.querySelector('[data-form=reject] .field-error').hidden && document.querySelector('[data-form=reject] textarea').getAttribute('aria-invalid')==='true'",
+"note": "today: Not doing without a reason is refused"
+},
+{
+"fill": [
+"[data-form=reject] textarea",
+"Owner asked to keep this ad set running until Friday."
+]
+},
+{
+"click": "[data-form=reject] button[type=submit]"
+},
+{
+"wait": 700
+},
+{
+"expect": "document.querySelectorAll('.action.is-rejected').length===1 && document.querySelector('.outcome').textContent.includes('until Friday')",
+"note": "today: reason is recorded and shown"
+},
+{
+"click": "[data-act=undo]"
+},
+{
+"wait": 700
+},
+{
+"expect": "document.querySelectorAll('.action.is-rejected').length===0",
+"note": "today: Reopen works"
+},
+{
+"eval": "(()=>{document.querySelectorAll('.action-toggle')[2].click();return true})()",
+"note": "open third action"
+},
+{
+"expect": "(()=>{const t=document.querySelectorAll('.action-toggle')[2];return t.getAttribute('aria-expanded')==='true' && !document.getElementById(t.getAttribute('aria-controls')).hidden})()",
+"note": "today: an action expands to Why / Do / Learn"
+},
+{
+"eval": "document.querySelector('.tab').focus()||true"
+},
+{
+"key": "ArrowRight"
+},
+{
+"expect": "document.activeElement.textContent.trim().startsWith('Budget plan')",
+"note": "tabs: arrow key moves between tabs"
+},
+{
+"goto": "{BASE}/#/site/b5/creatives"
+},
+{
+"click": "[data-act=verdict][data-id=winner]"
+},
+{
+"expect": "document.querySelectorAll('main tbody tr:not(.why)').length===2 && document.activeElement.dataset.id==='winner'",
+"note": "creatives: filter shows the two winners and keeps focus"
+},
+{
+"click": "[data-act=verdict][data-id=all]"
+},
+{
+"goto": "{BASE}/#/site/b4/upload"
+},
+{
+"expect": "document.getElementById('drop').tagName==='BUTTON' && document.querySelectorAll('.side .checks li').length===4",
+"note": "upload: drop button and the four expected files"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"Reporting starts,Reporting ends,Campaign name,Ad set name,Ad name,Amount spent (USD),Impressions,Link clicks,Purchases\\n2026-11-10,2026-11-16,Sales,broad,C012_VID_story_h3_v2,348.11,24810,371,14\\n\"],'no-ids.csv',{type:'text/csv'}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "choose no-ids.csv"
+},
+{
+"wait": 1500
+},
+{
+"expect": "document.querySelector('.results li .state').textContent.trim()==='Refused' && /ID/.test(document.querySelector('.results li').textContent)",
+"note": "upload: an export without IDs is refused by the server, with the fix"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"Day,Campaign name,Campaign ID,Ad set name,Ad set ID,Ad name,Ad ID,Ad set delivery,Ad set budget,Ad set budget type,Amount spent (USD),Impressions,Reach,Link clicks,Landing page views,Content views,Adds to cart,Checkouts initiated,Purchases,Purchases conversion value\\n2026-11-16,Check campaign,120299000000000001,check set,120299000000000002,C901_IMG_check_h1_v1,120299000000000003,Active,20,Daily,18.40,1500,1300,21,17,15,2,1,1,58.00\\n\"],'check-export.csv',{type:'text/csv'}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "choose check-export.csv"
+},
+{
+"wait": 2000
+},
+{
+"expect": "['Loaded','Check'].includes(document.querySelector('.results li .state').textContent.trim()) && document.querySelectorAll('.results li').length===2",
+"note": "upload: a correct export is loaded by the server"
+},
+{
+"expect": "document.querySelector('.side .checks li .state').textContent.trim()==='Done' && document.querySelector('.side .checks li p').textContent.includes('uploaded today')",
+"note": "upload: the checklist turns to done for today"
+},
+{
+"click": "[data-form=note] button[type=submit]"
+},
+{
+"expect": "!document.querySelector('[data-form=note] .field-error').hidden",
+"note": "upload: empty note is refused"
+},
+{
+"fill": [
+"#daynote",
+"Draft that should survive a tab switch"
+]
+},
+{
+"goto": "{BASE}/#/site/b4/budget"
+},
+{
+"goto": "{BASE}/#/site/b4/upload"
+},
+{
+"expect": "document.getElementById('daynote').value.startsWith('Draft that should')",
+"note": "upload: an unsaved note survives switching tabs"
+},
+{
+"fill": [
+"#daynote",
+"Lowered ad set B from $40 to $30 after three days without a sale."
+]
+},
+{
+"click": "[data-form=note] button[type=submit]"
+},
+{
+"wait": 700
+},
+{
+"goto": "{BASE}/#/site/b4/coaching"
+},
+{
+"expect": "document.querySelector('.side').textContent.includes('Lowered ad set B')",
+"note": "coaching: the saved note appears"
+},
+{
+"goto": "{BASE}/#/trainee"
+},
+{
+"click": "[data-form=case] button[type=submit]"
+},
+{
+"expect": "!document.querySelector('[data-form=case] .field-error').hidden",
+"note": "trainee: reasoning stays closed until an answer is written"
+},
+{
+"fill": [
+"#case-answer",
+"The pixel fires twice per order; the ads are fine. Check event de-duplication first."
+]
+},
+{
+"click": "[data-form=case] button[type=submit]"
+},
+{
+"expect": "document.querySelectorAll('.answer-cols .box').length===3 && document.querySelector('.answer-cols .box').textContent.includes('fires twice')",
+"note": "trainee: answer shown beside the recommendation and the principle"
+},
+{
+"click": "[data-form=forecast] button[type=submit]"
+},
+{
+"expect": "document.querySelector('[data-form=forecast] .field-error').textContent.includes('name')",
+"note": "trainee: forecast without a name is refused"
+},
+{
+"fill": [
+"#fc-who",
+"Eli"
+]
+},
+{
+"click": "[data-form=forecast] button[type=submit]"
+},
+{
+"expect": "document.querySelector('[data-form=forecast] .field-error').textContent.includes('number')",
+"note": "trainee: forecast without a number is refused"
+},
+{
+"fill": [
+"#fc-who",
+"Eli"
+]
+},
+{
+"fill": [
+"#fc-value",
+"30"
+]
+},
+{
+"click": "[data-form=forecast] button[type=submit]"
+},
+{
+"wait": 700
+},
+{
+"expect": "document.querySelectorAll('#h-fc ~ .panel tbody tr').length===1 && document.getElementById('fc-who').value==='Eli'",
+"note": "trainee: forecast is logged and the name is remembered"
+},
+{
+"click": "[data-act=forecast-del]"
+},
+{
+"wait": 700
+},
+{
+"expect": "document.querySelectorAll('#h-fc ~ .panel tbody tr').length===0 && !!document.querySelector('[data-act=toast-undo]')",
+"note": "trainee: removing a forecast offers Undo"
+},
+{
+"click": "[data-act=toast-undo]"
+},
+{
+"wait": 900
+},
+{
+"expect": "document.querySelectorAll('#h-fc ~ .panel tbody tr').length===1",
+"note": "trainee: Undo brings the forecast back"
+},
+{
+"goto": "{BASE}/#/feedback"
+},
+{
+"wait": 300
+},
+{
+"click": "input[data-req=R1][value=keep]"
+},
+{
+"wait": 600
+},
+{
+"expect": "(async()=>{const d=await (await fetch('api/data',{cache:'no-store'})).json();return d.verdicts.R1 && d.verdicts.R1.verdict==='keep'})()",
+"note": "feedback: a choice is stored on the server"
+},
+{
+"eval": "document.querySelector('.req h3').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click an element"
+},
+{
+"expect": "!document.getElementById('composer').hidden && document.getElementById('composer-target').textContent.startsWith('On: Open choice R1') && document.activeElement.id==='composer-text'",
+"note": "feedback: Alt+click opens the composer on that element"
+},
+{
+"click": "#composer-form button[type=submit]"
+},
+{
+"expect": "!document.getElementById('composer-error').hidden",
+"note": "feedback: empty note is refused"
+},
+{
+"fill": [
+"#composer-text",
+"Test note from the automated check."
+]
+},
+{
+"click": "#composer-form button[type=submit]"
+},
+{
+"wait": 800
+},
+{
+"expect": "(async()=>{const d=await (await fetch('api/data',{cache:'no-store'})).json();return d.feedback.length===1 && d.feedback[0].target.startsWith('Open choice R1')})()",
+"note": "feedback: the note is stored with its target"
+},
+{
+"expect": "document.getElementById('composer').hidden && document.querySelectorAll('.note-item').length===1 && document.querySelector('.rail a[href=\"#/feedback\"] .count').textContent==='1'",
+"note": "feedback: listed, and counted in the rail"
+},
+{
+"click": "[data-act=note-del]"
+},
+{
+"wait": 700
+},
+{
+"expect": "(async()=>{const d=await (await fetch('api/data',{cache:'no-store'})).json();return d.feedback.length===0})()",
+"note": "feedback: delete removes it on the server"
+},
+{
+"click": "[data-act=toast-undo]"
+},
+{
+"wait": 900
+},
+{
+"expect": "document.querySelectorAll('.note-item').length===1",
+"note": "feedback: Undo restores the note"
+},
+{
+"click": "[data-act=note-open]"
+},
+{
+"key": "Escape"
+},
+{
+"expect": "document.getElementById('composer').hidden",
+"note": "feedback: Escape closes the composer"
+},
+{
+"goto": "{BASE}/doc/b3"
+},
+{
+"wait": 300
+},
+{
+"expect": "document.querySelector('h1').textContent.includes('Chidi') && !!document.querySelector('nav a')",
+"note": "the brief is still available as one document"
+},
+{
+"viewport": [
+390,
+844
+]
+},
+{
+"goto": "{BASE}/#/team"
+},
+{
+"wait": 600
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "phone: team page does not scroll sideways"
+},
+{
+"click": "#nav-toggle"
+},
+{
+"expect": "document.body.classList.contains('nav-open') && document.getElementById('rail').getBoundingClientRect().left===0 && document.getElementById('nav-toggle').getAttribute('aria-expanded')==='true'",
+"note": "phone: menu opens"
+},
+{
+"key": "Escape"
+},
+{
+"expect": "!document.body.classList.contains('nav-open')",
+"note": "phone: Escape closes the menu"
+},
+{
+"goto": "{BASE}/#/site/b5/creatives"
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "phone: creatives page does not scroll sideways"
+},
+{
+"goto": "{BASE}/#/site/b5/budget"
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "phone: budget page does not scroll sideways"
+},
+{
+"goto": "{BASE}/#/site/b4/upload"
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "phone: upload page does not scroll sideways"
+},
+{
+"goto": "{BASE}/#/site/b3/today"
+},
+{
+"expect": "(()=>{const t=document.querySelector('.tbl.tight');return t.scrollWidth<=t.parentElement.clientWidth+1})()",
+"note": "phone: scoreboard fits without scrolling"
+},
+{
+"goto": "{BASE}/#/trainee"
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "phone: trainee page does not scroll sideways"
+},
+{
+"goto": "{BASE}/#/feedback"
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "phone: feedback page does not scroll sideways"
+},
+{
+"viewport": [
+1240,
+800
+]
+},
+{
+"goto": "{BASE}/#/team"
+},
+{
+"wait": 300
+},
+{
+"expect": "(()=>{const b=document.querySelector('.board');return b.scrollWidth<=b.parentElement.clientWidth+1 && document.documentElement.scrollWidth<=1240})()",
+"note": "1240 wide: stage board fits"
+},
+{
+"viewport": [
+1024,
+768
+]
+},
+{
+"goto": "{BASE}/#/team"
+},
+{
+"wait": 300
+},
+{
+"expect": "document.documentElement.scrollWidth<=1024 && getComputedStyle(document.querySelector('.board thead')).display==='none'",
+"note": "1024 wide: stage board stacks, nothing scrolls sideways"
+},
+{
+"viewport": [
+1440,
+900
+]
+},
+{
+"goto": "{BASE}/#/team"
+},
+{
+"wait": 300
+},
+{
+"click": ".nav-link.add"
+},
+{
+"expect": "document.title==='Add a site · adlab' && document.querySelector('.nav-link.add').getAttribute('aria-current')==='page'",
+"note": "add site: the rail entry opens the form"
+},
+{
+"click": "[data-form=site] button[type=submit]"
+},
+{
+"expect": "!document.querySelector('#ns-name-err').hidden && document.activeElement.id==='ns-name'",
+"note": "add site: an empty name is refused, focus goes to the field"
+},
+{
+"fill": [
+"#ns-name",
+"Dana Okafor"
+]
+},
+{
+"expect": "document.querySelector('#ns-name-err').hidden",
+"note": "add site: the message goes away when typing"
+},
+{
+"fill": [
+"#ns-site",
+"site3.example"
+]
+},
+{
+"click": "[data-form=site] button[type=submit]"
+},
+{
+"wait": 500
+},
+{
+"expect": "/already in the list/.test(document.querySelector('#ns-site-err').textContent) && document.activeElement.id==='ns-site' && document.querySelector('#ns-name').value==='Dana Okafor'",
+"note": "add site: a store already listed is refused under its field, and the form keeps what was typed"
+},
+{
+"fill": [
+"#ns-site",
+"https://www.Verdant-Roots.example/shop?x=1"
+]
+},
+{
+"click": "[data-form=site] button[type=submit]"
+},
+{
+"wait": 800
+},
+{
+"expect": "location.hash==='#/site/b6/upload' && document.querySelector('.site-meta').textContent.trim()==='verdant-roots.example' && document.querySelectorAll('.rail ul li').length===6",
+"note": "add site: lands on the new site's Upload tab, listed in the rail"
+},
+{
+"expect": "(async()=>{const d=await (await fetch('api/data',{cache:'no-store'})).json();const s=d.sites[5];return s.buyer.name==='Dana Okafor'&&s.status==='no_data'&&s.removable===true})()",
+"note": "add site: stored on the server"
+},
+{
+"goto": "{BASE}/#/team"
+},
+{
+"wait": 300
+},
+{
+"expect": "document.querySelectorAll('.board tbody tr').length===6 && /^Six sites/.test(document.querySelector('.lede').textContent.trim())",
+"note": "add site: the Team board has six rows"
+},
+{
+"viewport": [
+390,
+800
+]
+},
+{
+"goto": "{BASE}/#/sites/new"
+},
+{
+"wait": 300
+},
+{
+"expect": "document.documentElement.scrollWidth<=390",
+"note": "phone: the add-site form does not scroll sideways"
+},
+{
+"viewport": [
+1440,
+900
+]
+},
+{
+"goto": "{BASE}/#/site/b6/upload"
+},
+{
+"wait": 300
+},
+{
+"click": "[data-act=site-remove]"
+},
+{
+"wait": 800
+},
+{
+"expect": "location.hash==='#/team' && document.querySelectorAll('.board tbody tr').length===5 && !!document.querySelector('[data-act=toast-undo]')",
+"note": "remove site: a site with nothing stored goes, with Undo"
+},
+{
+"click": "[data-act=toast-undo]"
+},
+{
+"wait": 900
+},
+{
+"expect": "document.querySelectorAll('.board tbody tr').length===6",
+"note": "remove site: Undo brings it back"
+},
+{
+"click": ".board tbody tr:last-child a.site-link"
+},
+{
+"wait": 300
+},
+{
+"fill": [
+"#daynote",
+"Pixel installed, first campaign on Monday."
+]
+},
+{
+"click": "[data-form=note] button[type=submit]"
+},
+{
+"wait": 700
+},
+{
+"expect": "/verdant-roots/.test(document.querySelector('.site-meta').textContent) && !document.querySelector('[data-act=site-remove]')",
+"note": "remove site: no longer offered once something is stored for the site"
+}
+]
