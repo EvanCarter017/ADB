@@ -243,12 +243,6 @@ class LLMRouter:
         serialized = json.dumps(cur, ensure_ascii=False, indent=2)
         self.settings.ai_runtime_path.parent.mkdir(parents=True, exist_ok=True)
         self.settings.ai_runtime_path.write_text(serialized, encoding="utf-8")
-        try:
-            alt_p = self.settings.root_dir / "config" / "ai.local.json"
-            alt_p.parent.mkdir(parents=True, exist_ok=True)
-            alt_p.write_text(serialized, encoding="utf-8")
-        except OSError:
-            pass
         return self.public_status(is_admin=True)
 
     def public_status(self, is_admin: bool = False) -> dict[str, Any]:

@@ -13,6 +13,7 @@ import json
 import re
 import sqlite3
 import uuid
+from pathlib import Path
 from typing import Any
 
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
@@ -25,10 +26,16 @@ from ..engines.evidence_builder import (
     build_cited_orders,
     build_cited_visitors,
     make_evidence_trace,
+    scrub_evidence_for_role,
 )
 from ..engines.sku_market_demand import rank_skus_by_market_demand_and_margin
 from ..settings import AppSettings
-from ..utils.image_hash import compute_bytes_md5_and_phash, extract_embedded_text, phash_similarity
+from ..utils.image_hash import (
+    compute_bytes_md5_and_phash,
+    extract_embedded_text,
+    phash_similarity,
+    validate_raster_image_upload,
+)
 from .llm_router import LLMRouter, scrub_pii_payload
 from .memory_vault import build_domain_rules_prompt_block, build_personal_memory_prompt_block
 
@@ -364,12 +371,14 @@ def analyze_creative_standalone(
     img_phash: str | None = None
     embedded_txt = ""
 
-    if image_bytes:
+    if image_bytes is not None:
+        canon_ext = validate_raster_image_upload(image_bytes, filename)
         img_md5, img_phash = compute_bytes_md5_and_phash(image_bytes)
         embedded_txt = extract_embedded_text(image_bytes, filename)
         lab_dir = settings.uploads_dir / "creative_lab"
         lab_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = f"lab_{uuid.uuid4().hex[:8]}_{re.sub(r'[^A-Za-z0-9._-]+', '_', filename or 'img.png')}"
+        raw_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(filename or "img").stem).strip("_") or "img"
+        safe_name = f"lab_{uuid.uuid4().hex[:8]}_{raw_stem[:48]}{canon_ext}"
         p_out = lab_dir / safe_name
         p_out.write_bytes(image_bytes)
         saved_rel_path = str(p_out.relative_to(settings.root_dir))
@@ -873,7 +882,11 @@ def list_creative_lab_history(con: sqlite3.Connection, user_id: str | None = Non
     for r in rows:
         d = dict(r)
         d["result"] = json.loads(d.get("result_json") or "{}")
-        d["evidence_trace"] = json.loads(d.get("evidence_trace_json") or "{}")
+        ev_raw = json.loads(d.get("evidence_trace_json") or "{}")
+        if user_id is not None and isinstance(ev_raw, dict):
+            ev_raw = scrub_evidence_for_role(ev_raw, "BUYER")
+            d["evidence_trace_json"] = json.dumps(ev_raw, ensure_ascii=False)
+        d["evidence_trace"] = ev_raw
         d["uploaded_thumbnail_url"] = f"/api/media/lab/{d['analysis_id']}" if d.get("image_path") else None
         sp_id = d.get("spawned_global_cr_id")
         if sp_id:

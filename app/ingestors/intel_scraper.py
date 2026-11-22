@@ -165,7 +165,7 @@ DEFAULT_SCRAPERS_CONFIG: dict[str, Any] = {
         },
         "searchapi": {
             "enabled": True,
-            "api_key": "sev9qxj4mCif7FKwBP1sfRPN",
+            "api_key": os.environ.get("SEARCHAPI_API_KEY", ""),
             "base_url": "https://www.searchapi.io/api/v1/search",
             "engine": "meta_ad_library",
         },
@@ -220,7 +220,7 @@ DEFAULT_SCRAPERS_CONFIG: dict[str, Any] = {
     },
     "tech_account": {
         "username": "tech",
-        "password": "tech888",
+        "password": "",
     },
 }
 

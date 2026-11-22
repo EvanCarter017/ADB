@@ -15,7 +15,7 @@ from typing import Any
 
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
 from ..utils.tz_clock import pt_date_range
-from .evidence_builder import make_evidence_trace
+from .evidence_builder import make_evidence_trace, scrub_evidence_for_role
 from .margin_and_breakeven import inspect_sku_catalog_anomalies
 
 HEAT_SCORE_MAP = {
@@ -435,11 +435,13 @@ def rank_skus_by_market_demand_and_margin(
             else f"{heat_label_cn} (同行在投 0 条)"
         )
 
+        is_admin = str(viewer_role or "").upper() == "ADMIN"
+        summary_margin_part = margin_desc if is_admin else f"综合毛利空间得分 {margin_score} 分×25%。"
         trace = make_evidence_trace(
             summary_reason_cn=(
                 f"{code} 综合选品分 {composite} 分：站内近{days}天实销 {p_qty} 盒（发起结账加购 {chk_hits} 次、复购 {rep_cnt} 次）得 {internal_score} 分×50%；"
                 f"外部热度【{heat_label_cn}】（同行在投 {ext_ad_cnt} 条，最长存活 {max_peer_days} 天）得 {external_score:.0f} 分×25%；"
-                f"{margin_desc}"
+                f"{summary_margin_part}"
             ),
             formula_breakdown=[
                 {"label": "站内全盘买盘热度 (50%)", "raw_value": f"实销{p_qty}盒 / 结账加购{chk_hits}次 / 复购{rep_cnt}次", "weight": 0.50, "contribution": round(0.50 * internal_score, 1)},
@@ -453,6 +455,17 @@ def rank_skus_by_market_demand_and_margin(
             ],
             viewer_role=viewer_role,
         )
+        trace = scrub_evidence_for_role(trace, viewer_role)
+        if not is_admin:
+            _cogs_terms = ("净利", "毛利", "成本", "拿货", "cogs", "profit", "cost")
+            trace["formula_breakdown"] = [
+                fb
+                for fb in (trace.get("formula_breakdown") or [])
+                if not any(
+                    term in f"{fb.get('label', '')} {fb.get('raw_value', '')}".lower()
+                    for term in _cogs_terms
+                )
+            ]
 
         full_name = s.get("product_full_name") or s.get("product_name_en") or s.get("product_name_cn") or code
         item_out = {

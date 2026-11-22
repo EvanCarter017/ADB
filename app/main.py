@@ -68,6 +68,7 @@ from .db.schema import connect_db, init_schema
 from .db.seed import seed_demo_operational_records, seed_factory_defaults
 from .engines.auto_lifecycle import AutoLifecycleController, ensure_buyer_reports_fast
 from .engines.cockpit_builder import build_admin_overview_charts, build_buyer_cockpit
+from .engines.evidence_builder import SENSITIVE_ORDER_FIELDS
 from .engines.competitor_quant_engine import (
     compute_competitor_formula_leaderboard,
     promote_competitor_formula_to_domain_memory,
@@ -280,27 +281,44 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         return {"ok": True, "onboarding_done": True}
 
     # ---- Safe Local Media Thumbnails (Role-Scoped) ----
+    _safe_media_headers = {
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+    def _is_within_allowed_roots(resolved_target: Path) -> bool:
+        s = app.state.settings
+        allowed_roots = (
+            s.root_dir.resolve(),
+            s.data_dir.resolve(),
+            s.uploads_dir.resolve(),
+            s.intel_media_dir.resolve(),
+        )
+        return any(resolved_target.is_relative_to(r) for r in allowed_roots)
+
     @app.get("/api/media/creative/{global_cr_id}")
     def api_creative_thumbnail(global_cr_id: str, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
         row = con.execute("SELECT site_id, file_path FROM creatives_vault WHERE global_cr_id = ?", (global_cr_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="未找到素材图片")
         enforce_site_scope(user, row["site_id"])
-        p = app.state.settings.root_dir / str(row["file_path"] or "")
-        if not p.exists() or not p.is_file():
+        p = (app.state.settings.root_dir / str(row["file_path"] or "")).resolve()
+        if not _is_within_allowed_roots(p) or not p.exists() or not p.is_file():
             raise HTTPException(status_code=404, detail="本地素材文件不存在")
-        return FileResponse(str(p))
+        return FileResponse(str(p), headers=_safe_media_headers)
 
     @app.get("/api/media/lab/{analysis_id}")
     def api_lab_thumbnail(analysis_id: str, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
         row = con.execute("SELECT user_id, image_path FROM creative_lab_analyses WHERE analysis_id = ?", (analysis_id,)).fetchone()
         if not row or not row["image_path"]:
             raise HTTPException(status_code=404, detail="未找到解析预览图")
         enforce_user_scope(user, row["user_id"])
-        p = app.state.settings.root_dir / str(row["image_path"])
-        if not p.exists() or not p.is_file():
+        p = (app.state.settings.root_dir / str(row["image_path"])).resolve()
+        if not _is_within_allowed_roots(p) or not p.exists() or not p.is_file():
             raise HTTPException(status_code=404, detail="本地预览图文件不存在")
-        return FileResponse(str(p))
+        return FileResponse(str(p), headers=_safe_media_headers)
 
     @app.get("/api/media/peer-benchmark/{intel_id}")
     def api_peer_benchmark_thumbnail(intel_id: int, user=Depends(current_user), con=Depends(get_db)):
@@ -315,9 +333,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="未找到对标同行样本图")
         base_dir = app.state.settings.intel_media_dir.resolve()
         target = (base_dir / str(row["image_path"])).resolve()
-        if base_dir not in target.parents or not target.exists() or not target.is_file():
+        if not target.is_relative_to(base_dir) or not _is_within_allowed_roots(target) or not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="对标同行图片文件不存在")
-        return FileResponse(str(target))
+        return FileResponse(str(target), headers=_safe_media_headers)
 
     # ---- Authentication (ADMIN / TECH / BUYER) ----
     @app.get("/api/auth/accounts-hint")
@@ -544,7 +562,19 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 )
             ]
         else:
-            out["site_roi_summary"] = compute_dual_roi_ledger(reg, scoped_sites)
+            raw_roi = compute_dual_roi_ledger(reg, scoped_sites)
+            out["site_roi_summary"] = (
+                {"empty": True}
+                if raw_roi.get("empty")
+                else {
+                    "store_paid_usd": raw_roi.get("store_paid_usd", 0.0),
+                    "wa_paid_usd": raw_roi.get("wa_paid_usd", 0.0),
+                    "total_paid_usd": raw_roi.get("total_paid_usd", 0.0),
+                    "paid_orders_cnt": raw_roi.get("paid_orders_cnt", 0),
+                    "unpaid_checkout_cnt": raw_roi.get("unpaid_checkout_cnt", 0),
+                    "active_csv_spend_usd": raw_roi.get("active_csv_spend_usd", 0.0),
+                }
+            )
             out["skus"] = [
                 dict(r)
                 for r in con.execute(
@@ -614,6 +644,8 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             target_user_id=res.get("user_id_at_time"),
             affected_date_pt=res.get("settlement_date_pt"),
         )
+        if user["role"] != "ADMIN":
+            res = {k: v for k, v in res.items() if k not in SENSITIVE_ORDER_FIELDS}
         return res
 
     @app.post("/api/visitors/ingest")
@@ -671,7 +703,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             enforce_site_scope(user, sid)
         elif user["role"] != "ADMIN":
             allowed = user.get("allowed_site_ids") or []
-            sid = allowed[0] if allowed else None
+            if not allowed:
+                raise HTTPException(status_code=403, detail="当前账号未绑定任何站点")
+            sid = allowed[0]
         return reconcile_all_attributions(con, site_id=sid)
 
     # ---- Store Link Options, Compliance Check & Store Link Issuance (Iron Law #2 + Zero-Reupload Lab Bridge) ----
@@ -706,6 +740,8 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
         raw_img = await file.read() if file is not None else b""
+        if file is not None and not raw_img:
+            raise HTTPException(status_code=400, detail="上传的图片文件为空")
         if not raw_img and not lab_analysis_id.strip():
             raise HTTPException(status_code=400, detail="请上传待检查的广告图片文件，或携带审图实验室 lab_analysis_id 免重传发号")
         try:
@@ -1017,7 +1053,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 description_text=description_text,
                 source_cr_id=source_cr_id.strip() or None,
                 source_adlib_id=source_adlib_id.strip() or None,
-                image_bytes=img_bytes or None,
+                image_bytes=img_bytes,
                 filename=(file.filename if file else "draft.png") or "draft.png",
             )
         except ValueError as exc:
@@ -1290,7 +1326,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     def api_coaching_history(user_id: str, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_user_scope(user, user_id)
-        return {"ok": True, "user_id": user_id, "history": get_buyer_growth_history(con, user_id, limit=30)}
+        return {"ok": True, "user_id": user_id, "history": get_buyer_growth_history(con, user_id, limit=30, viewer_role=user["role"])}
 
     # ---- Calibration & Cross-Site Safe Remix ----
     @app.post("/api/admin/calibrate-rubric")
@@ -1561,14 +1597,25 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     async def api_admin_create_user(request: Request, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN")
         body = await request.json()
+        role = str(body.get("role") or "BUYER").strip().upper()
+        if role != "BUYER":
+            raise HTTPException(status_code=400, detail="此接口仅允许创建或编辑一线投手(BUYER)账号")
         existing_uid = str(body.get("user_id") or "").strip()
         existing = con.execute("SELECT * FROM users_and_buyers WHERE user_id = ?", (existing_uid,)).fetchone() if existing_uid else None
 
         if existing:
             prev = dict(existing)
+            if str(prev.get("role") or "").upper() != "BUYER":
+                raise HTTPException(status_code=400, detail="此接口仅允许创建或编辑一线投手(BUYER)账号")
             bcode = str(body.get("buyer_code") or prev["buyer_code"]).strip().upper()
             dname = str(body.get("display_name") or prev["display_name"]).strip()
             uname = str(body.get("username") or prev["username"]).strip()
+            dup_other = con.execute(
+                "SELECT user_id FROM users_and_buyers WHERE (LOWER(username) = LOWER(?) OR UPPER(buyer_code) = UPPER(?)) AND user_id != ?",
+                (uname, bcode, existing_uid),
+            ).fetchone()
+            if dup_other:
+                raise HTTPException(status_code=400, detail="该投手短码或登录名已存在")
             pwd_raw = str(body.get("password") or "").strip()
             pwd_hash = hash_password(pwd_raw) if pwd_raw else prev["password_hash"]
             quota = int(body["weekly_explore_quota"]) if body.get("weekly_explore_quota") is not None else int(prev["weekly_explore_quota"] or 2)
@@ -1591,13 +1638,18 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         if not bcode:
             raise HTTPException(status_code=400, detail="请输入投手短码（如 ZS）")
         dname = str(body.get("display_name") or bcode).strip()
-        role = str(body.get("role") or "BUYER").strip().upper()
         pwd = str(body.get("password") or "buyer123").strip() or "buyer123"
         uid = existing_uid or f"u_{bcode.lower()}"
         uname = str(body.get("username") or bcode).strip()
+        dup = con.execute(
+            "SELECT user_id FROM users_and_buyers WHERE user_id = ? OR LOWER(username) = LOWER(?) OR UPPER(buyer_code) = UPPER(?)",
+            (uid, uname, bcode),
+        ).fetchone()
+        if dup:
+            raise HTTPException(status_code=400, detail="该投手短码或登录名已存在")
         con.execute(
             """
-            INSERT OR REPLACE INTO users_and_buyers (
+            INSERT INTO users_and_buyers (
                 user_id, username, buyer_code, display_name, role, password_hash,
                 weekly_explore_quota, weekly_explore_used, shift_schedule_json, persona_tags_json,
                 onboarding_done, is_active, created_at
@@ -2003,9 +2055,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN", "TECH")
         base_dir = app.state.settings.intel_media_dir.resolve()
         target = (base_dir / subpath).resolve()
-        if base_dir not in target.parents or not target.exists() or not target.is_file():
+        if not target.is_relative_to(base_dir) or not _is_within_allowed_roots(target) or not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="未找到同行原图文件")
-        return FileResponse(str(target))
+        return FileResponse(str(target), headers=_safe_media_headers)
 
     # ---- Strict RBAC Guards on Financial / Executive Alias Routes (`TECH` strictly 403!) ----
     @app.get("/api/data")

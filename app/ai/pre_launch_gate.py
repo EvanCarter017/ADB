@@ -29,7 +29,12 @@ from ..engines.horse_race_engine import (
 from ..engines.rubric_calibrator import get_enforcement_phase_status
 from ..integrations.store_link_api import StoreLinkAPIClient
 from ..settings import AppSettings
-from ..utils.image_hash import compute_bytes_md5_and_phash, extract_embedded_text, phash_similarity
+from ..utils.image_hash import (
+    compute_bytes_md5_and_phash,
+    extract_embedded_text,
+    phash_similarity,
+    validate_raster_image_upload,
+)
 from ..utils.tz_clock import get_dual_clock_status
 from .llm_router import LLMRouter
 
@@ -115,6 +120,7 @@ def audit_and_prepare_link_package(
 
     if not image_bytes:
         raise ValueError("请上传广告素材图片，或从【素材解析与改优】点击免重传直通生链")
+    canon_ext = validate_raster_image_upload(image_bytes, filename)
 
     cc = (target_country or "US").strip().upper()
     c_rule = reg.get_country_rule(cc)
@@ -493,7 +499,8 @@ def audit_and_prepare_link_package(
                 )
             )
 
-    safe_fname = f"{uuid.uuid4().hex[:8]}_{re.sub(r'[^A-Za-z0-9._-]+', '_', filename or 'creative.png')}"
+    raw_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(filename or "creative").stem).strip("_") or "creative"
+    safe_fname = f"{uuid.uuid4().hex[:8]}_{raw_stem[:48]}{canon_ext}"
     saved_path = settings.uploads_dir / site_id / safe_fname
     saved_path.parent.mkdir(parents=True, exist_ok=True)
     saved_path.write_bytes(image_bytes)

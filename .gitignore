@@ -12,3 +12,6 @@ __pycache__/
 /_legacy_v21/reports/
 .DS_Store
 Thumbs.db
+*.zip
+/materials/
+/.worktrees/

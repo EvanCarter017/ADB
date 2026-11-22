@@ -17,6 +17,9 @@ SENSITIVE_ORDER_FIELDS = {
     "cogs_basis_key_used",
     "acct_net_profit_usd",
     "cash_net_profit_usd",
+    "shipping_cost_usd",
+    "payment_fee_rate",
+    "reserve_rate",
     "customer_name",
     "customer_email",
     "customer_phone",
@@ -37,7 +40,9 @@ def build_cited_ads(
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
-    if site_ids:
+    if site_ids is not None:
+        if len(site_ids) == 0:
+            return []
         clauses.append(f"v.site_id IN ({','.join('?' * len(site_ids))})")
         params.extend(site_ids)
     if global_cr_ids:
@@ -122,7 +127,9 @@ def build_cited_orders(
 ) -> list[dict[str, Any]]:
     clauses = ["is_internal_test = 0"]
     params: list[Any] = []
-    if site_ids:
+    if site_ids is not None:
+        if len(site_ids) == 0:
+            return []
         clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
         params.extend(site_ids)
     if global_cr_ids:
@@ -198,7 +205,15 @@ def build_cited_visitors(
 ) -> dict[str, Any]:
     clauses: list[str] = []
     params: list[Any] = []
-    if site_ids:
+    if site_ids is not None:
+        if len(site_ids) == 0:
+            return {
+                "total_n": 0,
+                "flagship_device_pct": 0.0,
+                "residential_network_pct": 0.0,
+                "deep_browse_pct": 0.0,
+                "note_cn": "暂无关联访客画像记录",
+            }
         clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
         params.extend(site_ids)
     if global_cr_ids:
@@ -255,7 +270,9 @@ def build_cited_wa_inquiries(
 ) -> list[dict[str, Any]]:
     clauses = ["is_qualified_wholesale = 1"]
     params: list[Any] = []
-    if site_ids:
+    if site_ids is not None:
+        if len(site_ids) == 0:
+            return []
         clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
         params.extend(site_ids)
     if global_cr_ids:

@@ -87,6 +87,58 @@ def phash_similarity(h1: str | None, h2: str | None) -> float:
     return (64 - xor.bit_count()) / 64.0
 
 
+MAX_UPLOAD_IMAGE_BYTES = 15 * 1024 * 1024
+_DISALLOWED_UPLOAD_EXTENSIONS = {
+    ".svg",
+    ".svgz",
+    ".html",
+    ".htm",
+    ".xml",
+    ".js",
+    ".mjs",
+    ".xhtml",
+    ".css",
+    ".php",
+    ".jsp",
+    ".asp",
+    ".aspx",
+    ".pdf",
+}
+_CANONICAL_RASTER_EXT_BY_FORMAT = {
+    "JPEG": ".jpg",
+    "JPG": ".jpg",
+    "PNG": ".png",
+    "WEBP": ".webp",
+    "GIF": ".gif",
+}
+
+
+def validate_raster_image_upload(raw_bytes: bytes, filename: str = "") -> str:
+    """Validate uploaded image bytes as a genuine raster image (<=15MB) and return canonical safe extension."""
+    if not raw_bytes:
+        raise ValueError("仅支持上传 JPG/PNG/WebP/GIF 位图文件")
+    if len(raw_bytes) > MAX_UPLOAD_IMAGE_BYTES:
+        raise ValueError("图片大小超出 15MB 上限")
+    ext = Path(filename or "").suffix.lower()
+    if ext in _DISALLOWED_UPLOAD_EXTENSIONS:
+        raise ValueError("仅支持上传 JPG/PNG/WebP/GIF 位图文件")
+
+    import io
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            fmt = str(img.format or "").upper()
+            img.verify()
+    except Exception as exc:
+        raise ValueError("仅支持上传 JPG/PNG/WebP/GIF 位图文件") from exc
+
+    canon_ext = _CANONICAL_RASTER_EXT_BY_FORMAT.get(fmt)
+    if not canon_ext:
+        raise ValueError("仅支持上传 JPG/PNG/WebP/GIF 位图文件")
+    return canon_ext
+
+
 def extract_embedded_text(raw: bytes, filename: str = "") -> str:
     parts: list[str] = []
     if filename:

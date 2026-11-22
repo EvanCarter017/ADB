@@ -29,6 +29,7 @@ from ..engines.evidence_builder import (
     build_cited_orders,
     build_cited_visitors,
     make_evidence_trace,
+    scrub_evidence_for_role,
 )
 from ..engines.margin_and_breakeven import dynamic_breakeven_cpa
 from ..settings import AppSettings
@@ -454,11 +455,31 @@ def evaluate_buyer_growth_contextual(
         ),
         "dimensions": dims,
         "evidence_trace": overall_trace,
-        "history": get_buyer_growth_history(con, user_id, limit=30),
+        "history": get_buyer_growth_history(con, user_id, limit=30, viewer_role=viewer_role),
     }
 
 
-def get_buyer_growth_history(con: sqlite3.Connection, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
+def _scrub_dimensions_for_role(dims: list[Any], viewer_role: str = "BUYER") -> list[Any]:
+    if str(viewer_role or "").upper() == "ADMIN":
+        return dims
+    cleaned_dims: list[Any] = []
+    for item in dims or []:
+        if isinstance(item, dict):
+            dc = dict(item)
+            if isinstance(dc.get("evidence_trace"), dict):
+                dc["evidence_trace"] = scrub_evidence_for_role(dc["evidence_trace"], viewer_role)
+            cleaned_dims.append(dc)
+        else:
+            cleaned_dims.append(item)
+    return cleaned_dims
+
+
+def get_buyer_growth_history(
+    con: sqlite3.Connection,
+    user_id: str,
+    limit: int = 30,
+    viewer_role: str = "BUYER",
+) -> list[dict[str, Any]]:
     rows = con.execute(
         """
         SELECT eval_id, eval_date_pt, overall_score, dimensions_json, engine_mode, created_at
@@ -476,7 +497,7 @@ def get_buyer_growth_history(con: sqlite3.Connection, user_id: str, limit: int =
                 "eval_id": r["eval_id"],
                 "eval_date_pt": r["eval_date_pt"],
                 "overall_score": float(r["overall_score"]),
-                "dimensions": json.loads(r["dimensions_json"] or "[]"),
+                "dimensions": _scrub_dimensions_for_role(json.loads(r["dimensions_json"] or "[]"), viewer_role),
                 "engine_mode": r["engine_mode"],
                 "created_at": r["created_at"],
             }
@@ -508,9 +529,10 @@ def build_buyer_radar_and_coaching(
             (uid,),
         ).fetchone()
         if latest:
-            dims = json.loads(latest["dimensions_json"] or "[]")
+            dims = _scrub_dimensions_for_role(json.loads(latest["dimensions_json"] or "[]"), viewer_role)
             overall = float(latest["overall_score"])
-            ev_trace = json.loads(latest["evidence_trace_json"] or "{}")
+            raw_ev = json.loads(latest["evidence_trace_json"] or "{}")
+            ev_trace = scrub_evidence_for_role(raw_ev, viewer_role) if isinstance(raw_ev, dict) else {}
             eval_date = latest["eval_date_pt"]
             eng_mode = latest["engine_mode"]
         else:
@@ -549,7 +571,7 @@ def build_buyer_radar_and_coaching(
                 "top_action_step": (weakest["actionable_next_steps"][0] if (weakest and weakest["actionable_next_steps"]) else ""),
                 "dimensions": dims,
                 "evidence_trace": ev_trace,
-                "history": get_buyer_growth_history(reg.con, uid, limit=30),
+                "history": get_buyer_growth_history(reg.con, uid, limit=30, viewer_role=viewer_role),
             }
         )
     cards.sort(key=lambda x: -x["overall_score"])

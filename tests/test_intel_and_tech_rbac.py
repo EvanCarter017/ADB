@@ -31,6 +31,7 @@ from app.db.schema import connect_db
 from app.ingestors.intel_scraper import (
     ensure_scrapers_config,
     fetch_from_configured_provider,
+    get_effective_tech_credentials,
     is_cosmetic_or_supplement_noise,
     run_collection_pipeline,
 )
@@ -378,11 +379,11 @@ def test_1_scrapers_config_defaults_and_static_anti_association_scan(intel_env):
     assert "factory" not in plan["positive_anchor_terms"]
     assert "kit" not in plan["positive_anchor_terms"]
     assert cfg["tech_account"]["username"] == "tech"
-    assert cfg["tech_account"]["password"] == "tech888"
+    assert cfg["tech_account"]["password"] == ""
+    assert get_effective_tech_credentials(settings) == ("tech", "tech888")
 
-    # Also verify workspace production `config/scrapers.local.json` exists and is gitignored
-    prod_cfg_path = ROOT / "config" / "scrapers.local.json"
-    assert prod_cfg_path.exists()
+    # Also verify initialized `scrapers_config_path` exists and `config/scrapers.local.json` is gitignored
+    assert settings.scrapers_config_path.exists()
     gitignore_txt = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "scrapers.local.json" in gitignore_txt or "/config/" in gitignore_txt
 

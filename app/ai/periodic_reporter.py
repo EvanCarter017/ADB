@@ -21,6 +21,7 @@ from ..engines.evidence_builder import (
     build_cited_orders,
     build_cited_visitors,
     make_evidence_trace,
+    scrub_evidence_for_role,
 )
 from ..engines.margin_and_breakeven import dynamic_breakeven_cpa
 from ..settings import AppSettings
@@ -285,8 +286,13 @@ def _parse_report_row(r: sqlite3.Row, viewer_role: str = "BUYER") -> dict[str, A
             d[col.replace("_json", "")] = json.loads(d.get(col) or "{}")
         except ValueError:
             d[col.replace("_json", "")] = [] if col in ("site_ids_json", "action_commitments_json") else {}
-    if str(viewer_role or "").upper() != "ADMIN" and isinstance(d.get("sql_truth"), dict):
-        d["sql_truth"] = {k: v for k, v in d["sql_truth"].items() if k != "acct_net_profit_usd"}
+    if str(viewer_role or "").upper() != "ADMIN":
+        if isinstance(d.get("sql_truth"), dict):
+            d["sql_truth"] = {k: v for k, v in d["sql_truth"].items() if k != "acct_net_profit_usd"}
+            d["sql_truth_json"] = json.dumps(d["sql_truth"], ensure_ascii=False)
+        if isinstance(d.get("evidence_trace"), dict):
+            d["evidence_trace"] = scrub_evidence_for_role(d["evidence_trace"], viewer_role)
+            d["evidence_trace_json"] = json.dumps(d["evidence_trace"], ensure_ascii=False)
     return d
 
 
