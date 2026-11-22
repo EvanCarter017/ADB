@@ -17,10 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
-from ..engines.competitor_quant_engine import (
-    build_compliance_cleaned_remix_brief,
-    compute_competitor_formula_leaderboard,
-)
 from ..engines.evidence_builder import (
     build_cited_ads,
     build_cited_orders,
@@ -78,7 +74,6 @@ def _query_top3_peer_benchmarks(
     *,
     combined_text: str,
     top_sku_codes: list[str],
-    source_adlib_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch Top 3 longest-running genuine peer ads from `intel_creatives WHERE archived = 0`."""
     rows = [
@@ -103,8 +98,7 @@ def _query_top3_peer_benchmarks(
     want_coa = bool(re.search(r"coa|hplc|99%|janoshik", low))
     want_factory = bool(re.search(r"factory|cleanroom|lyophilized|wholesale|bulk", low))
 
-    def _relevance(r: dict[str, Any]) -> tuple[int, int, int]:
-        pinned = 1 if (source_adlib_id and str(source_adlib_id) in (str(r["id"]), str(r["ext_ad_id"]))) else 0
+    def _relevance(r: dict[str, Any]) -> tuple[int, int]:
         r_blob = f"{r.get('headline') or ''} {r.get('ad_text') or ''} {r.get('sku_match_plan') or ''} {r.get('visual_category') or ''}"
         r_low = r_blob.lower()
         match_pts = 0
@@ -115,7 +109,7 @@ def _query_top3_peer_benchmarks(
             match_pts += 2
         if want_factory and ("工厂" in r_blob or "factory" in r_low or "bulk" in r_low):
             match_pts += 2
-        return (pinned, match_pts, int(r.get("max_running_days") or 0))
+        return (match_pts, int(r.get("max_running_days") or 0))
 
     rows.sort(key=_relevance, reverse=True)
     selected = rows[:3]
@@ -341,21 +335,18 @@ def analyze_creative_standalone(
     headline_text: str = "",
     description_text: str = "",
     source_cr_id: str | None = None,
-    source_adlib_id: str | None = None,
     image_bytes: bytes | None = None,
     filename: str = "draft.png",
 ) -> dict[str, Any]:
     """Run zero-quota creative diagnosis with Top-3 `intel_creatives` peer side-by-side verification and persist to `creative_lab_analyses`."""
     reg = DynamicRegistry(con)
     mode = str(scene_mode or "PRE_LAUNCH_DRAFT").strip().upper()
-    if mode not in ("PRE_LAUNCH_DRAFT", "LIVE_CREATIVE_DIAGNOSIS", "COMPETITOR_TEARDOWN"):
+    if mode not in ("PRE_LAUNCH_DRAFT", "LIVE_CREATIVE_DIAGNOSIS"):
         mode = "PRE_LAUNCH_DRAFT"
 
     analysis_id = f"LAB_{uuid.uuid4().hex[:10]}"
     mem_block, mem_ids = build_personal_memory_prompt_block(con, user_id, limit=6)
     domain_block = build_domain_rules_prompt_block(con, limit=6)
-    comp_board = compute_competitor_formula_leaderboard(con)
-    top_formula = comp_board["formulas"][0] if comp_board["formulas"] else None
 
     site = reg.get_site(site_id) if site_id else None
     if not site:
@@ -396,7 +387,6 @@ def analyze_creative_standalone(
         con,
         combined_text=combined_for_peer,
         top_sku_codes=top_sku_codes,
-        source_adlib_id=source_adlib_id,
     )
     for pb in peer_benchmarks[:3]:
         cited_benchmarks.append(
@@ -518,93 +508,6 @@ def analyze_creative_standalone(
             },
         }
 
-    elif mode == "COMPETITOR_TEARDOWN":
-        comp_ad = None
-        if source_adlib_id:
-            row_ad = con.execute(
-                """
-                SELECT *
-                FROM intel_creatives
-                WHERE ext_ad_id = ? OR CAST(id AS TEXT) = ?
-                LIMIT 1
-                """,
-                (str(source_adlib_id), str(source_adlib_id)),
-            ).fetchone()
-            if row_ad:
-                comp_ad = dict(row_ad)
-                if not saved_rel_path and comp_ad.get("image_path"):
-                    abs_peer = settings.intel_media_dir / str(comp_ad["image_path"])
-                    if abs_peer.exists() and not image_bytes:
-                        image_bytes = abs_peer.read_bytes()
-
-        ref_formula = top_formula or {
-            "formula_title_cn": "多瓶套装阵列 + 纯度检测报告背书 + HPLC质检批次号",
-            "visual_composition_cn": "多瓶套装阵列",
-            "opening_hook_cn": "纯度检测报告背书",
-            "primary_trust_anchor": "HPLC质检批次号",
-            "sample_ads": (
-                [{"ad_title": comp_ad.get("headline") or "", "ad_content": comp_ad.get("ad_text") or ""}]
-                if comp_ad
-                else []
-            ),
-        }
-        remix = build_compliance_cleaned_remix_brief(reg, formula=ref_formula, target_site_id=eff_site_id)
-        comp_text = f"{(comp_ad or {}).get('headline','')} {(comp_ad or {}).get('ad_text','')} {primary_text}"
-        violations, duplicates = _scan_compliance_and_duplicates(reg, site_id=eff_site_id, combined_text=comp_text, image_md5=img_md5, image_phash=img_phash)
-        keep_good, must_fix, ai_edit_prompt = _build_structured_comparison_directives(
-            brand=brand,
-            top_sku_codes=top_sku_codes,
-            peer_benchmarks=peer_benchmarks,
-            has_coa=True,
-            has_direct_buy=True,
-            has_three_slots=True,
-            violations=violations,
-            duplicates=duplicates,
-        )
-        cited_benchmarks.append(
-            {
-                "label": f"拆解来源: {(comp_ad or {}).get('page_name') or '上传同行截图'}",
-                "value": f"在投 {(comp_ad or {}).get('max_running_days') or '-'} 天 · 已自动配入当前高热高利货盘 {', '.join(top_sku_codes)}",
-            }
-        )
-        four_dims = [
-            {"dim": "1. 同行核心痛点切入", "score": 88, "note": f"打中【{ref_formula.get('opening_hook_cn','直购信任')}】买家心理"},
-            {"dim": "2. 画面结构骨架", "score": 86, "note": f"主体采用【{ref_formula.get('visual_composition_cn','产品阵列实拍')}】"},
-            {"dim": "3. 本土差异化重构安全度", "score": 95, "note": "已输出全新拍摄角度与色温重构单，避开同图限流"},
-            {"dim": "4. 合规词库清洗状态", "score": 100, "note": f"已剥离 {len(remix['stripped_risky_terms_from_competitor'])} 处同行高危词，确保本队账号安全"},
-        ]
-        inferred_l1 = _infer_draft_l1_tags(comp_text, top_sku_codes)
-        summary_reason = (
-            f"已完成同行素材拆解借力：提取核心骨架【{ref_formula['formula_title_cn']}】，并排调出 {len(peer_benchmarks)} 张百天级同行真图，"
-            f"自动匹配当前货盘推荐款 {', '.join(top_sku_codes)}，输出差异化重做指令与 3 套安全高转化文案。"
-        )
-        result_obj = {
-            "scene_mode": mode,
-            "headline_verdict_cn": f"同行素材结构拆解完成 · 已结合高利热销品 {', '.join(top_sku_codes)} 生成差异化重做方案",
-            "compliance_warnings": violations,
-            "duplicate_comparisons": duplicates,
-            "peer_benchmarks": peer_benchmarks,
-            "keep_good_points": keep_good,
-            "must_fix_points": must_fix,
-            "ai_image_edit_prompt": ai_edit_prompt,
-            "four_dim_breakdown": four_dims,
-            "visual_tweak_instructions": [remix["visual_shoot_instruction_cn"], remix["andromeda_diversification_rule"]],
-            "copy_prescriptions": remix["compliant_copy_options"],
-            "stripped_risky_terms": remix["stripped_risky_terms_from_competitor"],
-            "recommended_skus": remix["recommended_skus"],
-            "inferred_l1": inferred_l1,
-            "prefill_for_link_page": {
-                "lab_analysis_id": analysis_id,
-                "uploaded_thumbnail_url": f"/api/media/lab/{analysis_id}" if saved_rel_path else None,
-                "site_id": eff_site_id,
-                "target_country": target_country,
-                "primary_text": remix["compliant_copy_options"][0]["primary_text"],
-                "headline_text": remix["compliant_copy_options"][0]["headline_text"],
-                "description_text": remix["compliant_copy_options"][0]["description_text"],
-                **inferred_l1,
-            },
-        }
-
     else:  # PRE_LAUNCH_DRAFT
         combined = "\n".join(filter(None, [primary_text, headline_text, description_text, embedded_txt]))
         violations, duplicates = _scan_compliance_and_duplicates(reg, site_id=eff_site_id, combined_text=combined, image_md5=img_md5, image_phash=img_phash)
@@ -631,13 +534,6 @@ def analyze_creative_standalone(
             {"dim": "4. 文案三槽位完整度与画面匹配", "score": 92 if has_three_slots else 64, "note": "链接卡片三槽位已填全" if has_three_slots else "标题或副标题留空，建议补全提升点击率"},
         ]
 
-        if top_formula:
-            cited_benchmarks.append(
-                {
-                    "label": f"对照外部长寿赢家公式（富集 {top_formula['lift_ratio']}x）",
-                    "value": top_formula["formula_title_cn"],
-                }
-            )
         settled_avg = con.execute(
             "SELECT COUNT(*) AS n, AVG(ctr_link_pct) AS avg_ctr FROM v_ad_canonical_latest WHERE global_cr_id IS NOT NULL"
         ).fetchone()
@@ -812,9 +708,9 @@ def analyze_creative_standalone(
     con.execute(
         """
         INSERT INTO creative_lab_analyses (
-            analysis_id, user_id, site_id, scene_mode, source_cr_id, source_adlib_id,
+            analysis_id, user_id, site_id, scene_mode, source_cr_id,
             image_path, image_md5, image_phash, input_payload_json, result_json, evidence_trace_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             analysis_id,
@@ -822,7 +718,6 @@ def analyze_creative_standalone(
             eff_site_id,
             mode,
             source_cr_id,
-            source_adlib_id,
             saved_rel_path,
             img_md5,
             img_phash,

@@ -69,12 +69,6 @@ from .db.seed import seed_demo_operational_records, seed_factory_defaults
 from .engines.auto_lifecycle import AutoLifecycleController, ensure_buyer_reports_fast
 from .engines.cockpit_builder import build_admin_overview_charts, build_buyer_cockpit
 from .engines.evidence_builder import SENSITIVE_ORDER_FIELDS
-from .engines.competitor_quant_engine import (
-    compute_competitor_formula_leaderboard,
-    promote_competitor_formula_to_domain_memory,
-    sync_external_sku_heat_to_catalog,
-    tag_competitor_winners_and_contrast,
-)
 from .engines.intraday_clinic import diagnose_intraday_diff
 from .engines.margin_and_breakeven import (
     compute_dual_roi_ledger,
@@ -118,7 +112,6 @@ from .ingestors.legacy_archive_importer import (
     import_legacy_folder,
     reconcile_and_migrate_workspace_legacy_data,
 )
-from .ingestors.meta_adlib_ingestor import ingest_adlib_file_bytes
 from .ingestors.sku_sheet_importer import (
     confirm_sku_sheet_import,
     export_sku_catalog_csv_bytes,
@@ -1026,7 +1019,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         headline_text: str = Form(""),
         description_text: str = Form(""),
         source_cr_id: str = Form(""),
-        source_adlib_id: str = Form(""),
         file: UploadFile | None = File(None),
         user=Depends(current_user),
         con=Depends(get_db),
@@ -1052,7 +1044,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 headline_text=headline_text,
                 description_text=description_text,
                 source_cr_id=source_cr_id.strip() or None,
-                source_adlib_id=source_adlib_id.strip() or None,
                 image_bytes=img_bytes,
                 filename=(file.filename if file else "draft.png") or "draft.png",
             )
@@ -1262,55 +1253,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     def api_sku_market_demand(country_code: str = "US", days: int = 30, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN", "BUYER")
         return rank_skus_by_market_demand_and_margin(DynamicRegistry(con), country_code=country_code, days=days, viewer_role=user["role"])
-
-    # ---- Module 12: External Competitor Ad Library Quant Engine ----
-    @app.post("/api/adlib/import")
-    async def api_adlib_import(
-        source_tool: str = Form("AUTO"),
-        file: UploadFile = File(...),
-        user=Depends(current_user),
-        con=Depends(get_db),
-    ):
-        enforce_roles(user, "ADMIN")
-        raw = await file.read()
-        try:
-            return ingest_adlib_file_bytes(app.state.settings, con, raw, filename=file.filename or "ads.json", source_tool=source_tool)
-        except TableParseError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-
-    @app.post("/api/adlib/tag-winners")
-    async def api_adlib_tag_winners(request: Request, user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN")
-        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
-        return tag_competitor_winners_and_contrast(
-            app.state.settings,
-            con,
-            limit=int(body.get("limit") or 60),
-            retag_all=bool(body.get("retag_all", False)),
-        )
-
-    @app.get("/api/adlib/formulas")
-    def api_adlib_formulas(user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN", "BUYER")
-        return compute_competitor_formula_leaderboard(con)
-
-    @app.post("/api/adlib/sync-sku-heat")
-    def api_adlib_sync_sku_heat(user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN")
-        return sync_external_sku_heat_to_catalog(DynamicRegistry(con))
-
-    @app.post("/api/adlib/promote-formula")
-    async def api_adlib_promote_formula(request: Request, user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN")
-        body = await request.json()
-        try:
-            return promote_competitor_formula_to_domain_memory(
-                DynamicRegistry(con),
-                formula_id=str(body.get("formula_id") or ""),
-                target_site_id=body.get("target_site_id"),
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
 
     # ---- Module 13: AI Contextual 5-Dimension Buyer Growth Diagnosis ----
     @app.post("/api/coaching/evaluate/{user_id}")

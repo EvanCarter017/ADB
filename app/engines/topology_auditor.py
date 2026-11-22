@@ -22,6 +22,8 @@ RETIRED_DEAD_TABLES = (
 RETIRED_DUAL_HEAD_FILES = (
     "engines/vso_leaderboard.py",
     "ai/cross_site_cloner.py",
+    "engines/competitor_quant_engine.py",
+    "ingestors/meta_adlib_ingestor.py",
 )
 
 # Canonical topology manifest for all 29 active business tables (plain Chinese descriptions with zero financial keywords)
@@ -102,7 +104,7 @@ def audit_data_topology_health(con: sqlite3.Connection, *, app_dir: Path | None 
             for dead_t in RETIRED_DEAD_TABLES:
                 if re.search(rf"\b{re.escape(dead_t)}\b", src):
                     dead_code_references.append(f"{rel_mod}->{dead_t}")
-            for dead_m in ("vso_leaderboard", "cross_site_cloner"):
+            for dead_m in ("vso_leaderboard", "cross_site_cloner", "competitor_quant_engine", "meta_adlib_ingestor"):
                 if re.search(rf"\b{re.escape(dead_m)}\b", src):
                     dead_code_references.append(f"{rel_mod}->{dead_m}")
 

@@ -7,7 +7,6 @@
     wb: null,
     cockpit: null,
     adminCharts: null,
-    adlibBoard: null,
     activeTab: null,
     previewUserId: "",
     cockpitRange: "7d_pt",
@@ -487,7 +486,6 @@
       } else if (tabKey === "creative_lab") {
         const h = await api("/api/creative-lab/history");
         STATE.labHistory = h.history || [];
-        if (!STATE.adlibBoard) STATE.adlibBoard = await api("/api/adlib/formulas");
       } else if (tabKey === "review_rules" || tabKey === "my_review_growth") {
         const [s, rec] = await Promise.all([
           api("/api/review/sessions"),
@@ -1269,7 +1267,6 @@
     const sites = STATE.wb.sites || [];
     const crs = STATE.wb.creatives_vault || [];
     const res = STATE.labLastResult;
-    if (STATE.labMode === "COMPETITOR_TEARDOWN") STATE.labMode = "PRE_LAUNCH_DRAFT";
 
     main.innerHTML = `
       <div class="row-between">

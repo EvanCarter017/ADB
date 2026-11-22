@@ -18,7 +18,6 @@ from ..ai.memory_vault import create_domain_rule_proposal, upsert_personal_memor
 from ..ai.periodic_reporter import generate_periodic_report
 from ..auth import hash_password
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
-from ..engines.competitor_quant_engine import tag_competitor_winners_and_contrast
 from ..engines.evidence_builder import make_evidence_trace
 from ..ingestors.store_sync import ingest_unified_order, ingest_visitor_profile
 from ..settings import AppSettings
@@ -665,19 +664,40 @@ def seed_v31_demo_enhancements(settings: AppSettings, con: sqlite3.Connection) -
 
     # 3. Seed Sample External Peer Ads directly into `intel_creatives` (Single External Competitor Table) if empty
     if not con.execute("SELECT 1 FROM intel_creatives LIMIT 1").fetchone():
-        from ..ingestors.meta_adlib_ingestor import ingest_adlib_file_bytes
-
-        comp_ads_payload = [
-            {"adArchiveId": "comp_ev_101", "pageName": "ApexBioLabs Direct", "country": "US", "adContent": "RT40 & TR30 10-Vial Blister Kits back in US warehouse. >=99% HPLC COA batch verified, 5-8 days discreet tracked shipping. View tiered multi-kit pricing online.", "adTitle": "RT40 & TR30 10-Vial Kits · >=99% COA", "adDescription": "Fast US Warehouse · Multi-Kit Savings", "adCallToActionType": "SHOP_NOW", "linkUrl": "https://apexbiolabs.example.com/shop", "startDate": "2026-10-08", "isActive": True, "daysRunning": 44, "collationCount": 6},
-            {"adArchiveId": "comp_ev_102", "pageName": "NorthStar Peptide Supply", "country": "US", "adContent": "Fresh batch RT60 & RT40 10-vial kits in cold storage. Download batch HPLC COA report right on our website. Fast 5-8 day US dispatch.", "adTitle": "NorthStar · >=99% Purity Verified Kits", "adDescription": "Cold-Chain Stocked · Direct Online Pricing", "adCallToActionType": "SHOP_NOW", "linkUrl": "https://northstarpep.example.com/kits", "startDate": "2026-10-12", "isActive": True, "daysRunning": 40, "collationCount": 5},
-            {"adArchiveId": "comp_ev_103", "pageName": "LabCore Direct", "country": "US", "adContent": "Skip middleman markups on BB20 & TR30 10-vial kits. Every batch third-party HPLC tested >=99% purity. Ships from US warehouse with tracking.", "adTitle": "LabCore · Direct Research Restock", "adDescription": ">=99% HPLC COA · Free Shipping $300+", "adCallToActionType": "SHOP_NOW", "linkUrl": "https://labcoredirect.example.com/products", "startDate": "2026-10-22", "isActive": True, "daysRunning": 30, "collationCount": 4},
-            {"adArchiveId": "comp_sc_201", "pageName": "HelixVial Research", "country": "US", "adContent": "New RT40 & CGL10 10-vial kits available with batch COA and tiered bulk discounts online. 5-8 day delivery.", "adTitle": "HelixVial · Batch Tested 10-Vial Kits", "adDescription": "Transparent Tiered Pricing · Shop Now", "adCallToActionType": "SHOP_NOW", "linkUrl": "https://helixvial.example.com/catalog", "startDate": "2026-11-02", "isActive": True, "daysRunning": 19, "collationCount": 3},
-            {"adArchiveId": "comp_ch_301", "pageName": "QuickFlash Deals", "country": "US", "adContent": "50% OFF flash promo bundle! Amazing low price deals today only, hurry before sold out!", "adTitle": "Flash Promo Bundle 50% OFF", "adDescription": "Limited Time Offer", "adCallToActionType": "LEARN_MORE", "startDate": "2026-11-10", "endDate": "2026-11-13", "isActive": False, "daysRunning": 3, "collationCount": 1},
-            {"adArchiveId": "comp_ch_302", "pageName": "GenericVial Shop", "country": "US", "adContent": "Compare our generic vials vs others. Big promo sale bundle this weekend!", "adTitle": "Compare & Save Bundle", "adDescription": "Weekend Promo", "adCallToActionType": "LEARN_MORE", "startDate": "2026-11-11", "endDate": "2026-11-14", "isActive": False, "daysRunning": 3, "collationCount": 1},
-            {"adArchiveId": "comp_ob_401", "pageName": "NewBrand Test", "country": "US", "adContent": "Just launched testing new GHK50 vial kit in US.", "adTitle": "New GHK50 Kit", "adDescription": "Shop Online", "adCallToActionType": "SHOP_NOW", "startDate": "2026-11-18", "isActive": True, "daysRunning": 3, "collationCount": 1},
+        seed_media_dir = settings.intel_media_dir / "seed"
+        seed_media_dir.mkdir(parents=True, exist_ok=True)
+        peer_samples = [
+            ("comp_ev_101", "ApexBioLabs Direct", "apexbiolabs.example.com", "https://apexbiolabs.example.com/shop", "RT40 & TR30 10-Vial Blister Kits back in US warehouse. >=99% HPLC COA batch verified, 5-8 days discreet tracked shipping. View tiered multi-kit pricing online.", "RT40 & TR30 10-Vial Kits · >=99% COA", "SHOP_NOW", 6, "2026-10-08", 44, "HPLC与第三方COA谱图背书", "STOREFRONT_LP", "独立站直购", "纯度检测报告背书 · 本土仓物流时效", "RT40, TR30", 0, "EVERGREEN_WINNER"),
+            ("comp_ev_102", "NorthStar Peptide Supply", "northstarpep.example.com", "https://northstarpep.example.com/kits", "Fresh batch RT60 & RT40 10-vial kits in cold storage. Download batch HPLC COA report right on our website. Fast 5-8 day US dispatch.", "NorthStar · >=99% Purity Verified Kits", "SHOP_NOW", 5, "2026-10-12", 40, "HPLC与第三方COA谱图背书", "STOREFRONT_LP", "独立站直购", "美仓现货极速达 · HPLC质检批次号", "RT40, RT60", 0, "EVERGREEN_WINNER"),
+            ("comp_ev_103", "LabCore Direct", "labcoredirect.example.com", "https://labcoredirect.example.com/products", "Skip middleman markups on BB20 & TR30 10-vial kits. Every batch third-party HPLC tested >=99% purity. Ships from US warehouse with tracking.", "LabCore · Direct Research Restock", "SHOP_NOW", 4, "2026-10-22", 30, "HPLC与第三方COA谱图背书", "STOREFRONT_LP", "独立站直购", "科研直采省中间商 · 免运费门槛", "BB20, TR30", 0, "EVERGREEN_WINNER"),
+            ("comp_sc_201", "HelixVial Research", "helixvial.example.com", "https://helixvial.example.com/catalog", "New RT40 & CGL10 10-vial kits available with batch COA and tiered bulk discounts online. 5-8 day delivery.", "HelixVial · Batch Tested 10-Vial Kits", "SHOP_NOW", 3, "2026-11-02", 19, "西林瓶与整盒Kit实拍", "STOREFRONT_LP", "独立站直购", "阶梯批发价直击 · 本土仓物流时效", "CGL10, RT40", 0, "SCALING_POTENTIAL"),
+            ("comp_ch_301", "QuickFlash Deals", "", "", "50% OFF flash promo bundle! Amazing low price deals today only, hurry before sold out!", "Flash Promo Bundle 50% OFF", "LEARN_MORE", 1, "2026-11-10", 3, "其他画面形式", "INQUIRY_FORM", "外部导入样本", "满赠限时优惠", "", 1, "SHORT_LIVED_CHURN"),
+            ("comp_ch_302", "GenericVial Shop", "", "", "Compare our generic vials vs others. Big promo sale bundle this weekend!", "Compare & Save Bundle", "LEARN_MORE", 1, "2026-11-11", 3, "B2B批发阶梯与询盘转化", "INQUIRY_FORM", "外部导入样本", "满赠限时优惠", "", 1, "SHORT_LIVED_CHURN"),
+            ("comp_ob_401", "NewBrand Test", "", "", "Just launched testing new GHK50 vial kit in US.", "New GHK50 Kit", "SHOP_NOW", 1, "2026-11-18", 3, "西林瓶与整盒Kit实拍", "INQUIRY_FORM", "外部导入样本", "新上架测试", "GHK50", 0, "OBSERVING"),
         ]
-        ingest_adlib_file_bytes(settings, con, json.dumps(comp_ads_payload, ensure_ascii=False).encode("utf-8"), filename="seed_intel.json", source_tool="SEED_DEMO")
-        tag_competitor_winners_and_contrast(settings, con, limit=20)
+        for idx, (ext_id, page_name, domain, link_url, ad_text, headline, cta, coll_cnt, started_at, days_run, vis_cat, f_type, f_badge, hook_ang, sku_plan, archived, tier) in enumerate(peer_samples, start=1):
+            abs_img = seed_media_dir / f"{ext_id}.png"
+            im = Image.new("RGB", (360, 360), (18 + idx * 23, 42 + idx * 17, 78 + idx * 13))
+            draw = ImageDraw.Draw(im)
+            for gy in range(8):
+                for gx in range(8):
+                    if ((gx * 5 + gy * 11 + idx * 7) % 3) == 0:
+                        draw.polygon([(gx * 45, gy * 45), (gx * 45 + 42, gy * 45 + 10), (gx * 45 + 14, gy * 45 + 42)], fill=(232, 240, 248))
+            draw.ellipse([220 - idx * 18, 30 + idx * 15, 330 - idx * 10, 140 + idx * 15], fill=(40 + idx * 25, 165, 130))
+            im.save(abs_img, format="PNG")
+            md5_hex, phash_hex = compute_bytes_md5_and_phash(abs_img.read_bytes())
+            funnel_meta = json.dumps({"longevity_tier": tier, "is_active": 0 if archived else 1, "funnel_type": f_type, "funnel_badge": f_badge}, ensure_ascii=False)
+            con.execute(
+                """
+                INSERT OR IGNORE INTO intel_creatives (
+                    cluster_key, ext_ad_id, provider, keyword, countries_json, page_name, landing_domain, link_url,
+                    ad_text, headline, cta, collation_count, image_path, md5, phash, started_at, max_running_days,
+                    seen_ads_count, seen_ad_ids_json, visual_category, funnel_type, funnel_badge, hook_angle,
+                    sku_match_plan, funnel_intel_json, ai_tagged, archived, first_seen_at, last_seen_at
+                ) VALUES (?, ?, 'SEED_DEMO', 'Lyophilized Peptides', '["US"]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                """,
+                (f"seed:{ext_id}", ext_id, page_name, domain, link_url, ad_text, headline, cta, coll_cnt, f"seed/{ext_id}.png", md5_hex, phash_hex, started_at, days_run, json.dumps([ext_id]), vis_cat, f_type, f_badge, hook_ang, sku_plan, funnel_meta, archived, now, now),
+            )
 
     # 4. Seed Initial Growth Evaluations & Periodic Reports for demo buyers if empty
     if not con.execute("SELECT 1 FROM buyer_growth_evaluations LIMIT 1").fetchone():
