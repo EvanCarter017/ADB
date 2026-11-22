@@ -1,6 +1,5 @@
 """Dual-Leaderboard Creative Horse-Racing Engine, Cold-Start/Legacy Cohort Isolation Protocol,
-14-D Visitor S/A-Tier Purification, Promotion State Machine & Cross-Site Heterogeneous Clone Workorders
-(`app/engines/horse_race_engine.py`).
+14-D Visitor S/A-Tier Purification & Promotion State Machine (`app/engines/horse_race_engine.py`).
 
 Core Guarantees:
 1. Outbound CTR & Click-to-Visit Rate have STRICTLY 0% positive weight in both `Score_Personal` and `Score_Global`
@@ -93,13 +92,6 @@ L2B_SELLING_POINTS = [
     "免海关扣货",
     "批量阶梯返点",
     "WhatsApp直连",
-]
-
-REMIX_SCENE_ROTATION = [
-    ("无菌实验室台", "上下背书条", "极地冷白层流实验台 45° 微距俯拍 + 顶部纯度批次编码条"),
-    ("美仓打包物流箱", "中心主视觉", "本土美仓冷链防震箱开箱视角 + 中央 10 支吸塑盒陈列"),
-    ("HPLC-COA检测谱图", "痛点分栏对照", "左栏 >=99% HPLC 色谱峰图背书 + 右栏盲标冻干西林瓶特写"),
-    ("纯色科技底", "阶梯价目表", "深空灰极简科技底 + 整盒多档批发阶梯权益对照卡"),
 ]
 
 
@@ -1356,10 +1348,7 @@ def build_horse_race_war_room(
     ]
     unv_total_spend = round(sum(float(r["spend_usd"] or 0.0) for r in unv_snapshots), 2)
 
-    # Clone Workorders & Weekly 30% Cross-Site Orthogonal Exploration Rate
-    workorders = list_clone_workorders(reg.con, site_ids=site_ids, viewer_role=viewer_role)
-    pending_wo_cnt = sum(1 for w in workorders if w["status"] == "PENDING_REMIX")
-
+    # Weekly 30% Cross-Site Orthogonal Exploration Rate
     # Orthogonal exploration: share of `standard_abo` creatives whose `concept_id` spans >= 3 distinct sites (or >= total_active_sites if <3)
     active_sites_all = reg.list_sites(active_only=True)
     min_orth_sites = min(3, max(2, len(active_sites_all)))
@@ -1413,8 +1402,6 @@ def build_horse_race_war_room(
             "cpqi_target_usd": cpqi_target,
         },
         "clone_and_orthogonal": {
-            "pending_workorders_count": pending_wo_cnt,
-            "total_workorders_count": len(workorders),
             "orthogonal_explore_pct": orth_pct,
             "orthogonal_target_pct": 30.0,
             "needs_new_external_concepts": orth_pct < 30.0,
@@ -1437,7 +1424,6 @@ def build_horse_race_war_room(
             "legacy_unverified_snapshots": unv_snapshots,
             "legacy_unverified_total_spend_usd": unv_total_spend,
         },
-        "clone_workorders": workorders,
         "feature_enums": {
             "l1_product_lines": L1_PRODUCT_LINES,
             "l1_offer_structures": L1_OFFER_STRUCTURES,
@@ -1463,7 +1449,7 @@ def _empty_war_room_payload(cpqi_target: float, gateway_shield: dict[str, Any]) 
             "abo_slots": {"active_abo_count": 0, "max_safe_slots": 3, "within_per_site_limit": True, "abo_budget_share_pct": 0.0, "target_share_range": "20%~30%"},
             "seed_radar": {"protected_48h_count": 0, "b2b_high_potential_count": 0, "link_anomaly_hold_count": 0},
             "ready_to_promote": {"winner_count": 0, "cpqi_target_usd": cpqi_target},
-            "clone_and_orthogonal": {"pending_workorders_count": 0, "total_workorders_count": 0, "orthogonal_explore_pct": 0.0, "orthogonal_target_pct": 30.0, "needs_new_external_concepts": True},
+            "clone_and_orthogonal": {"orthogonal_explore_pct": 0.0, "orthogonal_target_pct": 30.0, "needs_new_external_concepts": True},
         },
         "staging_slots_by_site": {},
         "tab1_personal_horse_race": [],
@@ -1475,7 +1461,6 @@ def _empty_war_room_payload(cpqi_target: float, gateway_shield: dict[str, Any]) 
             "legacy_unverified_snapshots": [],
             "legacy_unverified_total_spend_usd": 0.0,
         },
-        "clone_workorders": [],
         "feature_enums": {
             "l1_product_lines": L1_PRODUCT_LINES,
             "l1_offer_structures": L1_OFFER_STRUCTURES,
@@ -1490,7 +1475,7 @@ def _empty_war_room_payload(cpqi_target: float, gateway_shield: dict[str, Any]) 
     }
 
 
-# ---- Promotion State Machine (`Stage A` vs `Stage B/C`), Blacklist & Heterogeneous Clone Workorders ----
+# ---- Promotion State Machine (`Stage A` vs `Stage B/C`) & Blacklist ----
 
 def promote_creative_to_main(
     reg: DynamicRegistry,
@@ -1550,13 +1535,6 @@ def promote_creative_to_main(
         """,
         (locked_pid, now, global_cr_id),
     )
-
-    # Also mark any linked cross-site clone workorder as PROMOTED_MAIN
-    if cv["source_clone_order_id"]:
-        reg.con.execute(
-            "UPDATE cross_site_clone_workorders SET status = 'PROMOTED_MAIN', updated_at_gmt = ? WHERE workorder_id = ?",
-            (now, cv["source_clone_order_id"]),
-        )
 
     if ic_7d < 50 and paid_7d < 10:
         stage = "STAGE_A_SHALLOW_ICEBREAK"
@@ -1641,367 +1619,6 @@ def confirm_falsified_to_blacklist(
         "can_remix": False,
         "note": f"已归入【Tab 4 已证伪避坑黑名单（{clean_reason}）】，全库 MD5 + pHash >85% 防复投锁已激活，永久禁用改款。",
     }
-
-
-def assert_creative_eligible_for_remix(con: sqlite3.Connection, seed_global_cr_id: str) -> dict[str, Any]:
-    """Enforce Section 1.5 Iron Law: Falsified / Blacklisted / Unverified creatives MUST NEVER issue Remix/Clone packages!"""
-    row = con.execute("SELECT * FROM creatives_vault WHERE global_cr_id = ?", (seed_global_cr_id,)).fetchone()
-    if not row:
-        raise ValueError(f"未找到源素材: {seed_global_cr_id}")
-    cv = dict(row)
-    cohort = str(cv.get("cohort_mode") or "standard_abo")
-    lc_state = str(cv.get("lifecycle_state") or "TESTING")
-    if lc_state == "BLACKLISTED" or cohort == "legacy_falsified":
-        raise ValueError(f"素材 {seed_global_cr_id} 已被证伪拉黑，严禁派发改款工单！")
-    if cohort == "legacy_unverified":
-        raise ValueError(f"素材 {seed_global_cr_id} 属于历史未确权隔离记录，严禁派发改款工单！")
-
-    # Also block if it has >= $50 spend with 0 checkouts, 0 WA, and 0 purchases
-    sp_row = con.execute(
-        """
-        SELECT COALESCE(SUM(spend_usd), 0) AS sp,
-               COALESCE(SUM(checkouts_initiated), 0) AS ic,
-               COALESCE(SUM(fb_purchases), 0) AS pur
-        FROM v_ad_canonical_latest
-        WHERE global_cr_id = ? AND country_code IN ('US', 'PR')
-        """,
-        (seed_global_cr_id,),
-    ).fetchone()
-    ord_row = con.execute(
-        "SELECT COUNT(*) AS n FROM unified_orders WHERE attributed_cr_id = ? AND is_internal_test = 0",
-        (seed_global_cr_id,),
-    ).fetchone()
-    wa_row = con.execute(
-        "SELECT COALESCE(SUM(COALESCE(qualified_leads_cnt, 1)), 0) AS n FROM whatsapp_inquiries_ledger WHERE global_cr_id = ? AND is_qualified_wholesale = 1",
-        (seed_global_cr_id,),
-    ).fetchone()
-    sp = float(sp_row["sp"] or 0.0)
-    total_conv = int(sp_row["ic"] or 0) + int(sp_row["pur"] or 0) + int(ord_row["n"] or 0) + max(int(wa_row["n"] or 0), int(cv.get("wa_high_intent_leads") or 0))
-    if sp >= 50.0 and total_conv == 0 and lc_state != "TOP10_ACTIVE" and cohort != "legacy_winner":
-        raise ValueError(f"素材 {seed_global_cr_id} 花费 ${sp:.1f} 且 0 结账 / 0 询盘 / 0 实付（已证伪败图），严禁派发改款！")
-    return cv
-
-
-def dispatch_heterogeneous_clone_workorders(
-    reg: DynamicRegistry,
-    seed_global_cr_id: str,
-    *,
-    selected_sku_codes: list[str] | None = None,
-) -> dict[str, Any]:
-    """Dispatch non-image-leaking Structural Recipe Clone Workorders to all OTHER active sites (`30% ABO` entry required)."""
-    cv = assert_creative_eligible_for_remix(reg.con, seed_global_cr_id)
-    src_site_id = cv["site_id"]
-    all_sites = reg.list_sites(active_only=True)
-    target_sites = [s for s in all_sites if s["site_id"] != src_site_id]
-
-    inferred = infer_l1_and_l2b_features(cv.get("primary_text") or "", cv.get("headline_text") or "")
-    concept_id = cv.get("concept_id") or inferred["concept_id"]
-    src_scene = cv.get("l2b_scene_setting") or inferred["l2b_scene_setting"]
-    src_layout = cv.get("l2b_layout_type") or inferred["l2b_layout_type"]
-    try:
-        src_pts = json.loads(cv.get("l2b_selling_points_json") or "[]") or inferred["l2b_selling_points"]
-    except ValueError:
-        src_pts = inferred["l2b_selling_points"]
-
-    # Fetch why-it-won data digest
-    war = build_horse_race_war_room(reg, site_ids=[src_site_id], viewer_role="ADMIN")
-    all_src_cards = war["tab1_personal_horse_race"] + war["tab3_main_and_legacy_winners"]
-    seed_card = next((x for x in all_src_cards if x["global_cr_id"] == seed_global_cr_id), None)
-    win_digest = (
-        f"源站相对增益 Lift {seed_card['lift_vs_site']}x · CPQI ${seed_card['cpqi_usd'] or '-'} · 实付 {seed_card['paid_orders_cnt']} 单 · B2B画像 {seed_card['b2b_persona_score']} 分"
-        if seed_card
-        else "已验证高转化赢家基因"
-    )
-
-    sku_rows = [
-        r["sku_code"]
-        for r in reg.con.execute(
-            "SELECT sku_code FROM sku_catalog_margins WHERE is_promoted_focus = 1 ORDER BY is_manual_pinned DESC, retail_price_usd DESC LIMIT 8"
-        ).fetchall()
-    ]
-    sku_pool = [s.strip().upper() for s in (selected_sku_codes or sku_rows) if s.strip()] or ["RT40", "TR20", "RT20"]
-
-    now = utc_now_iso()
-    created_orders: list[dict[str, Any]] = []
-    # Pick target scenes/layouts strictly DIFFERENT from source scene/layout to prevent fake-washing!
-    diff_rotations = [r for r in REMIX_SCENE_ROTATION if r[0] != src_scene or r[1] != src_layout] or REMIX_SCENE_ROTATION
-
-    for idx, ts in enumerate(target_sites):
-        tsid = ts["site_id"]
-        req_scene, req_layout, visual_guide = diff_rotations[idx % len(diff_rotations)]
-        picked_skus = [sku_pool[(idx + k) % len(sku_pool)] for k in range(min(3, len(sku_pool)))]
-
-        b_row = reg.con.execute(
-            "SELECT user_id FROM site_buyer_assignments WHERE site_id = ? AND effective_to_gmt IS NULL AND assignment_role = 'PRIMARY_BUYER' LIMIT 1",
-            (tsid,),
-        ).fetchone()
-        assigned_uid = b_row["user_id"] if b_row else None
-
-        wo_id = f"WO_{seed_global_cr_id}_{tsid}_{uuid.uuid4().hex[:6].upper()}"
-        # SECURITY IRON LAW: internal winner `recipe` NEVER includes `thumbnail_url` or `file_path` of the source creative!
-        recipe = {
-            "concept_id": concept_id,
-            "why_won_digest_cn": win_digest,
-            "l1_formula": {
-                "product_line": cv.get("l1_product_line") or inferred["l1_product_line"],
-                "offer_structure": cv.get("l1_offer_structure") or inferred["l1_offer_structure"],
-                "target_tier": cv.get("l1_target_tier") or inferred["l1_target_tier"],
-            },
-            "source_l2b_avoid_copying": {
-                "scene_setting": src_scene,
-                "layout_type": src_layout,
-            },
-            "required_heterogeneous_l2b": {
-                "product_display": cv.get("l2b_product_display") or inferred["l2b_product_display"],
-                "target_scene_setting": req_scene,
-                "target_layout_type": req_layout,
-                "core_selling_points": src_pts,
-            },
-            "target_brand": ts["current_brand_name"],
-            "target_domain": ts["active_clean_domain"],
-            "rotated_skus": picked_skus,
-            "anti_association_rules": [
-                "严禁索要或直接投流源站冠军原图文件（工单已物理剥离源站原图下载）",
-                f"底图场景必须重构为【{req_scene}】、版式切换为【{req_layout}】（{visual_guide}）",
-                "过 3 秒安检门要求全库 pHash 相似度 <= 85%，且严禁仅调 2% 色温/微裁边的假洗图",
-                "过审后必须先排入本站 30% ABO 新图赛马池独立跑赢 CPQI <= $35 后，方可晋升本站 70% 主力",
-            ],
-        }
-        reg.con.execute(
-            """
-            INSERT INTO cross_site_clone_workorders (
-                workorder_id, seed_global_cr_id, source_site_id, target_site_id, assigned_user_id,
-                concept_id, source_kind, status, recipe_json, created_at_gmt, updated_at_gmt
-            ) VALUES (?, ?, ?, ?, ?, ?, 'INTERNAL_WINNER_CLONE', 'PENDING_REMIX', ?, ?, ?)
-            """,
-            (wo_id, seed_global_cr_id, src_site_id, tsid, assigned_uid, concept_id, json.dumps(recipe, ensure_ascii=False), now, now),
-        )
-        created_orders.append(
-            {
-                "workorder_id": wo_id,
-                "source_kind": "INTERNAL_WINNER_CLONE",
-                "seed_global_cr_id": seed_global_cr_id,
-                "source_site_id": src_site_id,
-                "target_site_id": tsid,
-                "target_site_name": ts["site_display_name"],
-                "assigned_buyer_name": ts.get("primary_buyer_name") or "待指派",
-                "concept_id": concept_id,
-                "status": "PENDING_REMIX",
-                "recipe": recipe,
-                "created_at_gmt": now,
-            }
-        )
-
-    reg.con.commit()
-    return {
-        "ok": True,
-        "seed_global_cr_id": seed_global_cr_id,
-        "concept_id": concept_id,
-        "dispatched_count": len(created_orders),
-        "target_sites_count": len(created_orders),
-        "workorders": created_orders,
-    }
-
-
-def dispatch_external_peer_imitate_workorders(
-    reg: DynamicRegistry,
-    intel_id: int,
-    *,
-    target_site_ids: list[str] | None = None,
-    selected_sku_codes: list[str] | None = None,
-) -> dict[str, Any]:
-    """Dispatch `EXTERNAL_PEER_IMITATE` workorders from `intel_creatives` directly into target buyers' 16:00 queue & Link Issuance page."""
-    peer_row = reg.con.execute("SELECT * FROM intel_creatives WHERE id = ?", (int(intel_id),)).fetchone()
-    if not peer_row:
-        raise ValueError(f"未找到外部同行情报卡片: #{intel_id}")
-    peer = dict(peer_row)
-    if int(peer.get("archived") or 0) == 1:
-        raise ValueError(f"同行卡片 #{intel_id} 已归档剔除，不可派发仿拍工单")
-
-    all_sites = reg.list_sites(active_only=True)
-    if target_site_ids:
-        wanted = {s.strip() for s in target_site_ids if s.strip()}
-        target_sites = [s for s in all_sites if s["site_id"] in wanted]
-    else:
-        target_sites = all_sites[:1]
-    if not target_sites:
-        raise ValueError("未找到可用的目标派单站点")
-
-    inferred = infer_l1_and_l2b_features(peer.get("ad_text") or "", peer.get("headline") or "")
-    concept_id = f"EXT_{intel_id}_{inferred['concept_id']}"[:48]
-
-    known_skus = [
-        r["sku_code"].upper()
-        for r in reg.con.execute(
-            "SELECT sku_code FROM sku_catalog_margins WHERE is_promoted_focus = 1 ORDER BY is_manual_pinned DESC, retail_price_usd DESC"
-        ).fetchall()
-    ]
-    matched_peer_skus = [
-        sk for sk in known_skus
-        if re.search(rf"(?<![A-Za-z0-9]){re.escape(sk)}(?![A-Za-z0-9])", f"{peer.get('sku_match_plan','')} {peer.get('headline','')} {peer.get('ad_text','')}", re.I)
-    ]
-    sku_pool = [s.strip().upper() for s in (selected_sku_codes or matched_peer_skus or known_skus[:3]) if s.strip()] or ["RT40", "TR30"]
-
-    ref_media_url = f"/api/media/peer-benchmark/{int(intel_id)}"
-    now = utc_now_iso()
-    created_orders: list[dict[str, Any]] = []
-
-    for idx, ts in enumerate(target_sites):
-        tsid = ts["site_id"]
-        req_scene, req_layout, visual_guide = REMIX_SCENE_ROTATION[idx % len(REMIX_SCENE_ROTATION)]
-        picked_skus = [sku_pool[(idx + k) % len(sku_pool)] for k in range(min(3, len(sku_pool)))]
-        sku_txt = ", ".join(picked_skus)
-        brand = ts["current_brand_name"]
-        domain = ts["active_clean_domain"]
-
-        b_row = reg.con.execute(
-            "SELECT user_id FROM site_buyer_assignments WHERE site_id = ? AND effective_to_gmt IS NULL AND assignment_role = 'PRIMARY_BUYER' LIMIT 1",
-            (tsid,),
-        ).fetchone()
-        assigned_uid = b_row["user_id"] if b_row else None
-
-        draft_copy = {
-            "primary_text": (
-                f"[{brand}] {sku_txt} 10-Vial Lyophilized Kits in cold storage — >=99% Batch HPLC COA verified. "
-                f"Transparent multi-kit tiered pricing & direct online checkout on {domain} (5-8 days tracked delivery)."
-            ),
-            "headline_text": f"{brand} · {sku_txt} 10-Vial Kits · >=99% COA",
-            "description_text": "Cold-Storage Verified · 5-8 Days US Dispatch · Apple Pay & Klarna",
-            "peer_original_headline": str(peer.get("headline") or ""),
-            "peer_original_text": str(peer.get("ad_text") or "")[:320],
-        }
-        recipe = {
-            "concept_id": concept_id,
-            "source_kind": "EXTERNAL_PEER_IMITATE",
-            "peer_page_name": str(peer.get("page_name") or "海外同行赢家"),
-            "peer_running_days": int(peer.get("max_running_days") or 0),
-            "peer_funnel_badge": str(peer.get("funnel_badge") or "独立站直购"),
-            "why_won_digest_cn": (
-                f"外部同行【{peer.get('page_name') or 'Peer'}】已连续在投 {int(peer.get('max_running_days') or 0)} 天"
-                f"（{peer.get('funnel_badge') or '长寿验证'} · {peer.get('hook_angle') or '高意向钩子'}）"
-            ),
-            "adaptation_guide_cn": str(peer.get("adaptation_guide") or f"拆解同行钩子骨架，使用本站品牌 {brand} 与 {sku_txt} 重新布景实拍/AI异构重做"),
-            "l1_formula": {
-                "product_line": inferred["l1_product_line"],
-                "offer_structure": inferred["l1_offer_structure"],
-                "target_tier": inferred["l1_target_tier"],
-            },
-            "required_heterogeneous_l2b": {
-                "product_display": inferred["l2b_product_display"],
-                "target_scene_setting": req_scene,
-                "target_layout_type": req_layout,
-                "core_selling_points": inferred["l2b_selling_points"],
-            },
-            "target_brand": brand,
-            "target_domain": domain,
-            "rotated_skus": picked_skus,
-            "anti_association_rules": [
-                "严禁直接上传同行原图投流（3秒安检门对同行原图 pHash > 90% 自动硬拦截）",
-                f"保留同行长寿视觉钩子，但台面与构图须切换为【{req_scene} · {req_layout}】（{visual_guide}）",
-                f"瓶贴与文案仅允许使用本站品牌「{brand}」及在售品 {sku_txt}",
-                "生成 Cxxxx 追踪链接后排入本站 30% ABO 测图槽（美西 04:00 PT 启动）",
-            ],
-        }
-        wo_id = f"WO_PEER{int(intel_id)}_{tsid}_{uuid.uuid4().hex[:6].upper()}"
-        reg.con.execute(
-            """
-            INSERT INTO cross_site_clone_workorders (
-                workorder_id, seed_global_cr_id, source_site_id, target_site_id, assigned_user_id,
-                concept_id, source_kind, source_intel_id, reference_media_url, draft_copy_json,
-                status, recipe_json, created_at_gmt, updated_at_gmt
-            ) VALUES (?, NULL, NULL, ?, ?, ?, 'EXTERNAL_PEER_IMITATE', ?, ?, ?, 'PENDING_REMIX', ?, ?, ?)
-            """,
-            (
-                wo_id,
-                tsid,
-                assigned_uid,
-                concept_id,
-                int(intel_id),
-                ref_media_url,
-                json.dumps(draft_copy, ensure_ascii=False),
-                json.dumps(recipe, ensure_ascii=False),
-                now,
-                now,
-            ),
-        )
-        created_orders.append(
-            {
-                "workorder_id": wo_id,
-                "source_kind": "EXTERNAL_PEER_IMITATE",
-                "source_intel_id": int(intel_id),
-                "reference_media_url": ref_media_url,
-                "draft_copy": draft_copy,
-                "seed_global_cr_id": None,
-                "source_site_id": None,
-                "source_site_name": f"外部同行 · {peer.get('page_name') or ('#' + str(intel_id))}",
-                "target_site_id": tsid,
-                "target_site_name": ts["site_display_name"],
-                "assigned_buyer_name": ts.get("primary_buyer_name") or "待指派",
-                "concept_id": concept_id,
-                "status": "PENDING_REMIX",
-                "recipe": recipe,
-                "created_at_gmt": now,
-            }
-        )
-
-    reg.con.commit()
-    return {
-        "ok": True,
-        "source_kind": "EXTERNAL_PEER_IMITATE",
-        "source_intel_id": int(intel_id),
-        "dispatched_count": len(created_orders),
-        "target_sites_count": len(created_orders),
-        "workorders": created_orders,
-    }
-
-
-def list_clone_workorders(
-    con: sqlite3.Connection,
-    *,
-    site_ids: list[str] | None = None,
-    viewer_role: str = "ADMIN",
-) -> list[dict[str, Any]]:
-    clauses = ["1=1"]
-    params: list[Any] = []
-    if viewer_role != "ADMIN" and site_ids is not None:
-        if not site_ids:
-            return []
-        clauses.append(f"w.target_site_id IN ({','.join('?' * len(site_ids))})")
-        params.extend(site_ids)
-    elif site_ids is not None and site_ids:
-        clauses.append(f"(w.target_site_id IN ({','.join('?' * len(site_ids))}) OR w.source_site_id IN ({','.join('?' * len(site_ids))}))")
-        params.extend(site_ids * 2)
-
-    rows = con.execute(
-        f"""
-        SELECT w.*, ts.site_display_name AS target_site_name,
-               COALESCE(ss.site_display_name, CASE WHEN w.source_kind = 'EXTERNAL_PEER_IMITATE' THEN '外部情报库派单' ELSE '内部胜图克隆' END) AS source_site_name,
-               u.display_name AS assigned_buyer_name
-        FROM cross_site_clone_workorders w
-        JOIN sites ts ON ts.site_id = w.target_site_id
-        LEFT JOIN sites ss ON ss.site_id = w.source_site_id
-        LEFT JOIN users_and_buyers u ON u.user_id = w.assigned_user_id
-        WHERE {' AND '.join(clauses)}
-        ORDER BY CASE WHEN w.status = 'PENDING_REMIX' THEN 0 ELSE 1 END, w.created_at_gmt DESC
-        LIMIT 50
-        """,
-        params,
-    ).fetchall()
-
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        d = dict(r)
-        d["source_kind"] = str(d.get("source_kind") or "INTERNAL_WINNER_CLONE")
-        try:
-            d["recipe"] = json.loads(d.pop("recipe_json", "{}") or "{}")
-        except ValueError:
-            d["recipe"] = {}
-        try:
-            d["draft_copy"] = json.loads(d.pop("draft_copy_json", "{}") or "{}")
-        except ValueError:
-            d["draft_copy"] = {}
-        out.append(d)
-    return out
 
 
 # ---- Lossless Legacy Cohort Reclassification & `legacy_import/` Folder Importer ----
@@ -2815,7 +2432,6 @@ def build_site_1600_battle_blueprints(
                 "per_abo_adset_budget_usd": per_abo_usd,
                 "per_abo_messaging_budget_usd": per_abo_msg_usd,
                 "scheduled_start_time_pt": f"{schedule_pt} PT",
-                "pending_workorders_cnt": 0,
                 "pause_immediately_ads": [
                     {
                         "ad_id": a["ad_id"],

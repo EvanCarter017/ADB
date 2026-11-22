@@ -403,7 +403,7 @@ def test_v31_6_evidence_trace_creative_lab_and_contextual_growth(v31_env):
     app, _ = v31_env
     gh = _login(app, "GH", "buyer123")
 
-    # 1. Zero-quota standalone Creative Lab across all 3 scenes (NEVER consumes weekly_explore_used!)
+    # 1. Zero-quota standalone Creative Lab across active scenes (NEVER consumes weekly_explore_used!)
     quota_before = gh.get("/api/auth/me").json()["user"]["weekly_explore_used"]
     lab1 = gh.post(
         "/api/creative-lab/analyze",
@@ -419,6 +419,7 @@ def test_v31_6_evidence_trace_creative_lab_and_contextual_growth(v31_env):
     ).json()
     assert lab1["ok"] is True and lab1["quota_consumed"] == 0
     assert len(lab1["result"]["copy_prescriptions"]) == 3
+    assert len(lab1["result"]["peer_benchmarks"]) >= 1
     assert lab1["evidence_trace"]["summary_reason_cn"]
 
     lab2 = gh.post(
@@ -427,13 +428,6 @@ def test_v31_6_evidence_trace_creative_lab_and_contextual_growth(v31_env):
     ).json()
     assert lab2["ok"] is True
     assert len(lab2["evidence_trace"]["cited_ads"]) >= 1
-
-    lab3 = gh.post(
-        "/api/creative-lab/analyze",
-        data={"scene_mode": "COMPETITOR_TEARDOWN", "site_id": "s0008", "source_adlib_id": "comp_ev_101"},
-    ).json()
-    assert lab3["ok"] is True
-    assert len(lab3["result"]["copy_prescriptions"]) == 3
     assert gh.get("/api/auth/me").json()["user"]["weekly_explore_used"] == quota_before
 
     # 2. Creative leaderboard & Review Hub carry traceable evidence_trace citing ad_id / global_cr_id / order_id
@@ -648,96 +642,36 @@ def test_v31_9_decoupled_cost_retail_short_full_name_and_dual_currency(v31_env):
     assert kpv["effective_cost_cny"] == 180.0  # $25 * 7.20 = 180 CNY
 
 
-# ---- 8. Offline External Ad Library Import, Longevity Tiering, Lift Ratio, SKU Heat Sync & Compliance Remix ----
-def test_v31_8_external_adlib_offline_import_quant_lift_and_feedback(v31_env):
+# ---- 8. Retired Legacy AdLib Endpoints Return 404 & Unified `intel_creatives` Peer Heat Works ----
+def test_v31_8_retired_adlib_endpoints_404_and_intel_peer_comparison(v31_env):
     app, _ = v31_env
     admin = _login(app, "admin", "peptides888")
+    gh = _login(app, "GH", "buyer123")
 
-    # 1. Import Apify JSON (35-day 5-collation evergreen winner with risky competitor medical word + 3-day inactive churn)
-    apify_payload = [
-        {
-            "adArchiveId": "apify_win_9001",
-            "pageName": "UltraBioDirect",
-            "country": "US",
-            "adContent": "RT60 & CGL10 10-Vial Blister Kits in US warehouse. >=99% HPLC COA batch verified, 5-8 days fast shipping. Slimming research supply.",
-            "adTitle": "RT60 & CGL10 10-Vial Kits · >=99% COA",
-            "adDescription": "US Warehouse · 5-8 Days Delivery",
-            "adCallToActionType": "SHOP_NOW",
-            "isActive": True,
-            "daysRunning": 35,
-            "collationCount": 5,
-        },
-        {
-            "adArchiveId": "apify_churn_9002",
-            "pageName": "SpamFlashShop",
-            "country": "US",
-            "adContent": "Flash promo bundle 60% off today only!",
-            "adTitle": "Promo Bundle Sale",
-            "isActive": False,
-            "daysRunning": 3,
-            "collationCount": 1,
-        },
-        {
-            "adArchiveId": "apify_obs_9003",
-            "pageName": "BrandNewTest",
-            "country": "US",
-            "adContent": "Just launched testing.",
-            "adTitle": "New Test",
-            "isActive": True,
-            "daysRunning": 4,
-            "collationCount": 1,
-        },
-    ]
-    r_apify = admin.post(
-        "/api/adlib/import",
-        data={"source_tool": "APIFY"},
-        files={"file": ("apify_batch.json", json.dumps(apify_payload).encode("utf-8"), "application/json")},
+    for method, ep in [
+        ("POST", "/api/adlib/import"),
+        ("POST", "/api/adlib/tag-winners"),
+        ("GET", "/api/adlib/formulas"),
+        ("POST", "/api/adlib/sync-sku-heat"),
+        ("POST", "/api/adlib/promote-formula"),
+    ]:
+        r = admin.get(ep) if method == "GET" else admin.post(ep, json={})
+        assert r.status_code == 404, f"Expected 404 on retired {method} {ep}, got {r.status_code}"
+
+    # Seeded `intel_creatives` Creative Lab peer comparison & dynamic SKU peer heat work cleanly without legacy AdLib engine
+    lab = gh.post(
+        "/api/creative-lab/analyze",
+        data={"scene_mode": "PRE_LAUNCH_DRAFT", "site_id": "s0008", "primary_text": "RT40 & CGL10 10-vial kits >=99% HPLC COA"},
+        files={"file": ("draft_peer.png", _make_png(29), "image/png")},
     ).json()
-    assert r_apify["ok"] is True
-    assert r_apify["tier_breakdown"]["EVERGREEN_WINNER"] == 1
-    assert r_apify["tier_breakdown"]["SHORT_LIVED_CHURN"] == 1
-    assert r_apify["tier_breakdown"]["OBSERVING"] == 1
+    peers = lab["result"]["peer_benchmarks"]
+    assert len(peers) >= 3
+    assert gh.get(peers[0]["media_url"]).status_code == 200
 
-    # 2. Import Klipio CSV batch
-    klipio_csv = (
-        "ad_archive_id,page_name,body,title,is_active,days_running,collation_count\n"
-        "klipio_win_9010,BioVialLab,CGL10 10-vial kits >=99% HPLC COA verified ships from US warehouse in 5-8 days.,CGL10 10-Vial Kits COA,true,32,4\n"
-    ).encode("utf-8")
-    r_klipio = admin.post(
-        "/api/adlib/import",
-        data={"source_tool": "KLIPIO"},
-        files={"file": ("klipio_meta.csv", klipio_csv, "text/csv")},
-    ).json()
-    assert r_klipio["ok"] is True
-    assert r_klipio["tier_breakdown"]["EVERGREEN_WINNER"] == 1
-
-    # 3. Trigger 5-enum tagging (skips OBSERVING noise)
-    r_tag = admin.post("/api/adlib/tag-winners", json={"limit": 50}).json()
-    assert r_tag["ok"] is True
-    assert r_tag["tagged_count"] >= 3
-    assert r_tag["skipped_observing_count"] >= 2
-
-    # 4. Query Lift Ratio Formula Leaderboard
-    board = admin.get("/api/adlib/formulas").json()
-    assert len(board["formulas"]) >= 1
-    top_f = board["formulas"][0]
-    assert top_f["lift_ratio"] > 1.0
-    assert top_f["evidence_trace"]["summary_reason_cn"]
-
-    # 5. Feedback Pathway ①: Sync Top Evergreen SKU heat back to `sku_catalog_margins.external_market_heat`
-    sync_r = admin.post("/api/adlib/sync-sku-heat").json()
-    assert sync_r["ok"] is True
-    assert sync_r["updated_count"] >= 1
-    cgl = next(s for s in admin.get("/api/workbench").json()["sku_catalog"] if s["sku_code"] == "CGL10")
-    assert cgl["external_market_heat"] in ("HOT_EXPLOSIVE", "RISING")
-
-    # 6. Feedback Pathway ②: Promote formula -> domain_rule_memory + compliance-scrubbed remix brief (no "slimming"!)
-    promo = admin.post("/api/adlib/promote-formula", json={"formula_id": top_f["formula_id"], "target_site_id": "s0008"}).json()
-    assert promo["ok"] is True
-    assert promo["domain_rule"]["status"] == "ACTIVE"
-    brief_txt = json.dumps(promo["differentiated_remix_brief"]["compliant_copy_options"], ensure_ascii=False).lower()
-    assert "slimming" not in brief_txt
-    assert "weight loss" not in brief_txt
+    demand = gh.get("/api/skus/market-demand?country_code=US&days=30").json()
+    rt40 = next(x for x in demand["all_skus"] if x["sku_code"] == "RT40")
+    assert rt40["external_peer_ads_cnt"] >= 2
+    assert rt40["external_market_heat"] in ("HOT_EXPLOSIVE", "RISING")
 
 
 def test_v31_10_zero_touch_auto_reports_and_auto_memory_archiving(v31_env):

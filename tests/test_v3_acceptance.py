@@ -429,17 +429,13 @@ def test_7_intraday_isolation_14d_stitch_calibration_and_dynamic_remix(test_env)
     assert o_stitch["attribution_method"] == "FINGERPRINT_STITCH"
     assert o_stitch["attributed_cr_id"] == "s0010_C0002"
 
-    c5 = admin.post("/api/admin/clone-1-to-n", json={"seed_global_cr_id": "s0008_C0005"}).json()
-    assert c5["target_sites_count"] == 5
+    assert admin.post("/api/admin/clone-1-to-n", json={"seed_global_cr_id": "s0008_C0005"}).status_code == 404
 
     r_add_site = admin.post(
         "/api/admin/sites",
         json={"site_display_name": "站11 · Evan新站", "current_brand_name": "EvoPept", "active_clean_domain": "evopept-lab.com", "daily_budget_cap_usd": 260.0},
     ).json()
     assert r_add_site["site_id"] == "s0011"
-
-    c6 = admin.post("/api/admin/clone-1-to-n", json={"seed_global_cr_id": "s0008_C0005"}).json()
-    assert c6["target_sites_count"] == 6
 
     cal = admin.post("/api/admin/calibrate-rubric", json={"force_settle": True}).json()
     assert cal["ok"] is True

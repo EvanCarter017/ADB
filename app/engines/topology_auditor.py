@@ -1,9 +1,9 @@
 """Read-Only Full-Site Data Topology Connectivity Auditor (`app/engines/topology_auditor.py`).
 Implements Surgery 6 (DoD Hard Gate):
 - Dynamically scans live SQLite `sqlite_master` tables and `app/` Python modules to guarantee:
-  1) Zero retired dead tables (`competitor_ads_library`, `competitor_creative_tags`, `rag_case_memory`) remain in SQLite or business engines;
-  2) Zero retired dual-head scoring modules (`vso_leaderboard.py`, `cross_site_cloner.py`) remain on disk or imported;
-  3) Every active business table has verified upstream write modules AND downstream business read modules (0 write-only islands, 0 unreferenced tables).
+  1) Zero retired dead tables remain in SQLite or business engines;
+  2) Zero retired dual-head or superseded engines remain on disk or imported;
+  3) Every active business table (all 28 canonical tables) has verified upstream write modules AND downstream business read modules (0 write-only islands, 0 unreferenced tables).
 - Strict TECH RBAC Guarantee: Never emits financial amounts, currency symbols, or restricted financial keywords.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ RETIRED_DEAD_TABLES = (
     "competitor_ads_library",
     "competitor_creative_tags",
     "rag_case_memory",
+    "cross_site_clone_workorders",
 )
 
 RETIRED_DUAL_HEAD_FILES = (
@@ -26,7 +27,7 @@ RETIRED_DUAL_HEAD_FILES = (
     "ingestors/meta_adlib_ingestor.py",
 )
 
-# Canonical topology manifest for all 29 active business tables (plain Chinese descriptions with zero financial keywords)
+# Canonical topology manifest for all 28 active business tables (plain Chinese descriptions with zero financial keywords)
 CANONICAL_TOPOLOGY_ROLES: dict[str, dict[str, str]] = {
     "sites": {"stage": "基础配置与多站矩阵底座", "role_cn": "独立站点域名、双桥接口与每日预算额度配置"},
     "users_and_buyers": {"stage": "基础配置与多站矩阵底座", "role_cn": "管理员、技术运维、投手与客服账号权限主表"},
@@ -47,9 +48,7 @@ CANONICAL_TOPOLOGY_ROLES: dict[str, dict[str, str]] = {
     "visitor_profiles_14d": {"stage": "三大实盘真值水源", "role_cn": "独立站双桥同步 14/15 维洁净访客画像与意向分层会话"},
     "unified_orders": {"stage": "三大实盘真值水源", "role_cn": "独立站结账单与私域成交单统一主账本"},
     "whatsapp_inquiries_ledger": {"stage": "三大实盘真值水源", "role_cn": "有效批发向私域聊天询盘唯一明细台账"},
-    "horse_race_staging_alias": {"stage": "唯一裁决与工单派发闭环", "role_cn": ""},
-    "cross_site_clone_workorders": {"stage": "唯一裁决与工单派发闭环", "role_cn": "跨站冠军异构克隆与外部同行仿拍统一待办工单池"},
-    "site_winner_staging_slots": {"stage": "唯一裁决与工单派发闭环", "role_cn": "稳产期胜图满三组队晋升暂存槽"},
+    "site_winner_staging_slots": {"stage": "唯一裁决与晋升闭环", "role_cn": "稳产期胜图满三组队晋升暂存槽"},
     "scoring_rubric_weights": {"stage": "复盘报告与操盘铁律进化", "role_cn": "上新预检动态特征权重与校准快照"},
     "buyer_periodic_reports": {"stage": "复盘报告与操盘铁律进化", "role_cn": "双流防幻觉日报、周报、月报与待办承诺追踪"},
     "buyer_memory_vault": {"stage": "复盘报告与操盘铁律进化", "role_cn": "投手个人长期舒适区与避坑习惯记忆库"},
@@ -59,7 +58,6 @@ CANONICAL_TOPOLOGY_ROLES: dict[str, dict[str, str]] = {
     "ai_review_messages": {"stage": "复盘报告与操盘铁律进化", "role_cn": "复盘对话消息流与证据链快照"},
     "buyer_growth_evaluations": {"stage": "复盘报告与操盘铁律进化", "role_cn": "投手五维情境能力成长评估快照"},
 }
-CANONICAL_TOPOLOGY_ROLES.pop("horse_race_staging_alias", None)
 
 FORBIDDEN_TECH_TOKENS_RE = re.compile(r"(\$|spend|revenue|profit|cogs|gross_paid|roas|\broi\b)", re.IGNORECASE)
 
@@ -167,6 +165,7 @@ def audit_data_topology_health(con: sqlite3.Connection, *, app_dir: Path | None 
         "active_tables_count": len(db_tables),
         "active_views": [_scrub_tech_safe_text(v) for v in db_views],
         "retired_dead_tables_purged": len(lingering_dead_tables) == 0,
+        "retired_tables_absent": [_scrub_tech_safe_text(t) for t in RETIRED_DEAD_TABLES if t not in db_tables],
         "lingering_dead_tables": lingering_dead_tables,
         "retired_dual_engines_purged": len(lingering_retired_files) == 0,
         "lingering_retired_files": lingering_retired_files,

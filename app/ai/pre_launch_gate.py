@@ -22,7 +22,6 @@ from typing import Any
 
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
 from ..engines.horse_race_engine import (
-    color_signature_similarity,
     compute_image_color_signature,
     infer_l1_and_l2b_features,
 )
@@ -85,7 +84,6 @@ def audit_and_prepare_link_package(
     l1_offer_structure: str | None = None,
     l1_target_tier: str | None = None,
     concept_id: str | None = None,
-    source_clone_order_id: str | None = None,
     l2b_scene_override: str | None = None,
     l2b_layout_override: str | None = None,
 ) -> dict[str, Any]:
@@ -386,19 +384,7 @@ def audit_and_prepare_link_package(
         "remark": str(ai_pkg.get("remark") or f"{motif}_{sku_tag_str}_{post_format}")[:80],
     }
 
-    # ---- L1 + L2B 3-Layer Structured Feature Extraction & Anti-Fake-Wash Gate ----
-    parent_seed_id = None
-    wo_row = None
-    if source_clone_order_id:
-        wo_row = con.execute(
-            "SELECT * FROM cross_site_clone_workorders WHERE workorder_id = ?",
-            (source_clone_order_id.strip(),),
-        ).fetchone()
-        if wo_row:
-            parent_seed_id = wo_row["seed_global_cr_id"]
-            if not concept_id:
-                concept_id = wo_row["concept_id"]
-
+    # ---- L1 + L2B 3-Layer Structured Feature Extraction & Unconditional Peer Anti-Theft Gate ----
     ai_l2b_raw = (ai_resp or {}).get("l2b_slots") if isinstance((ai_resp or {}).get("l2b_slots"), dict) else {}
     if l2b_scene_override:
         ai_l2b_raw = {**ai_l2b_raw, "scene_setting": l2b_scene_override}
@@ -417,55 +403,31 @@ def audit_and_prepare_link_package(
         ai_l2b=ai_l2b_raw,
     )
 
-    # Anti-Fake-Wash Gate (`防假洗图占赛马位门禁`) when submitting against a cross-site clone workorder
-    if parent_seed_id:
-        seed_row = con.execute(
-            "SELECT global_cr_id, image_phash, color_signature_json, l2b_scene_setting, l2b_layout_type, primary_text, headline_text FROM creatives_vault WHERE global_cr_id = ?",
-            (parent_seed_id,),
-        ).fetchone()
-        if seed_row:
-            seed_sim = phash_similarity(phash_hex, seed_row["image_phash"]) if (phash_hex and seed_row["image_phash"]) else 0.0
-            try:
-                seed_csig = json.loads(seed_row["color_signature_json"] or "[]")
-            except ValueError:
-                seed_csig = []
-            col_sim = color_signature_similarity(color_sig, seed_csig)
-            seed_inf = infer_l1_and_l2b_features(seed_row["primary_text"] or "", seed_row["headline_text"] or "")
-            seed_scene = seed_row["l2b_scene_setting"] or seed_inf["l2b_scene_setting"]
-            seed_layout = seed_row["l2b_layout_type"] or seed_inf["l2b_layout_type"]
-            same_scene_and_layout = (
-                three_layer["l2b_scene_setting"] == seed_scene and three_layer["l2b_layout_type"] == seed_layout
+    # Unconditional pHash + MD5 anti-theft gate against active `intel_creatives`
+    active_peers = con.execute(
+        "SELECT id, page_name, md5, phash FROM intel_creatives WHERE archived = 0"
+    ).fetchall()
+    for peer_row in active_peers:
+        peer_md5 = str(peer_row["md5"] or "").strip()
+        peer_ph = str(peer_row["phash"] or "").strip()
+        peer_sim = (
+            1.0
+            if (peer_md5 and peer_md5 == md5_hex)
+            else (
+                phash_similarity(phash_hex, peer_ph)
+                if (phash_hex and peer_ph and peer_ph != "0000000000000000")
+                else 0.0
             )
-            if seed_sim > 0.85 or (col_sim >= 0.94 and same_scene_and_layout):
-                hard_violations.append(
-                    {
-                        "code": "FAKE_WASH_SAME_LAYOUT",
-                        "match": f"源图 {parent_seed_id} (pHash {seed_sim*100:.1f}% / 色彩分布 {col_sim*100:.1f}%)",
-                        "reason": (
-                            f"防假洗图门禁拦截：当前改款与源站图 {parent_seed_id} 场景【{seed_scene}】与版式【{seed_layout}】未做实质重构"
-                            f"（禁止仅调 2% 色温/微裁边占用本站宝贵的 3 个 ABO 测试名额），请切换底图场景或构图后重传！"
-                        ),
-                    }
-                )
-    elif wo_row and str(wo_row["source_kind"] or "") == "EXTERNAL_PEER_IMITATE" and wo_row["source_intel_id"]:
-        peer_row = con.execute(
-            "SELECT id, page_name, md5, phash FROM intel_creatives WHERE id = ?",
-            (int(wo_row["source_intel_id"]),),
-        ).fetchone()
-        if peer_row:
-            peer_sim = (
-                1.0
-                if (peer_row["md5"] and peer_row["md5"] == md5_hex)
-                else (phash_similarity(phash_hex, peer_row["phash"]) if (phash_hex and peer_row["phash"]) else 0.0)
+        )
+        if peer_sim > 0.88:
+            hard_violations.append(
+                {
+                    "code": "DIRECT_PEER_IMAGE_THEFT",
+                    "match": f"同行原图 #{peer_row['id']} ({peer_row['page_name'] or 'Peer'} · 相似度 {peer_sim*100:.1f}%)",
+                    "reason": "防盗图硬拦截：严禁直接上传未重构的外部同行原图占测试槽！请先对照同行长寿图更换台面、视角与本站品牌瓶贴后再上传。",
+                }
             )
-            if peer_sim > 0.90:
-                hard_violations.append(
-                    {
-                        "code": "FAKE_WASH_RAW_COMPETITOR_IMAGE",
-                        "match": f"同行原图 #{peer_row['id']} ({peer_row['page_name']} · 相似度 {peer_sim*100:.1f}%)",
-                        "reason": "防搬运门禁拦截：严禁直接上传未重构的外部同行原图占测试槽！请按仿拍工单改图指南换台面、换视角重新实拍或 AI 异构重做后再传。",
-                    }
-                )
+            break
 
     phase = phase_info["phase"]
     pass_line = float(phase_info["dynamic_pass_score"])
@@ -552,17 +514,17 @@ def audit_and_prepare_link_package(
             visual_motif, featured_skus_json, trust_badges_json, rubric_version_used,
             ai_pre_score, is_exploration_bypass, ai_audit_json,
             cohort_mode, concept_id, l1_product_line, l1_offer_structure, l1_target_tier,
-            l2b_product_display, l2b_scene_setting, l2b_layout_type, l2b_selling_points_json, source_clone_order_id,
+            l2b_product_display, l2b_scene_setting, l2b_layout_type, l2b_selling_points_json,
             lifecycle_state, created_at
         ) VALUES (
-            ?, ?, ?, NULL, ?,
+            ?, ?, ?, NULL, NULL,
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
             ?, 0, ?,
             'standard_abo', ?, ?, ?, ?,
-            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
             ?, ?
         )
         """,
@@ -570,7 +532,6 @@ def audit_and_prepare_link_package(
             draft_id,
             site_id,
             user_id,
-            parent_seed_id,
             cc,
             media_type or "STATIC_IMAGE",
             post_format or "LINK_CARD",
@@ -603,7 +564,6 @@ def audit_and_prepare_link_package(
             three_layer["l2b_scene_setting"],
             three_layer["l2b_layout_type"],
             json.dumps(three_layer["l2b_selling_points"], ensure_ascii=False),
-            source_clone_order_id.strip() if source_clone_order_id else None,
             lifecycle,
             now,
         ),
@@ -794,15 +754,6 @@ def confirm_and_issue_store_link(
             draft_cr_id,
         ),
     )
-    if cv.get("source_clone_order_id"):
-        con.execute(
-            """
-            UPDATE cross_site_clone_workorders
-            SET status = 'SUBMITTED_ABO', submitted_cr_id = ?, updated_at_gmt = ?
-            WHERE workorder_id = ?
-            """,
-            (global_cr_id, utc_now_iso(), cv["source_clone_order_id"]),
-        )
     if linked_lab_id:
         con.execute(
             "UPDATE creative_lab_analyses SET spawned_global_cr_id = ? WHERE analysis_id = ?",

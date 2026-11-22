@@ -125,10 +125,9 @@ def test_dod_1_legacy_cohort_isolation_zero_prior_pollution_and_3s_phash_gate(hr
     assert [x["global_cr_id"] for x in tab4_bl] == ["s0008_C8802"]
     assert tab4_bl[0]["can_remix"] is False
 
-    # Backend API strictly blocks Remix / Clone on falsified `s0008_C8802` AND unverified `s0008_C8803` (HTTP 400)
-    assert admin.post("/api/horse-race/dispatch-clones", json={"seed_global_cr_id": "s0008_C8802"}).status_code == 400
-    assert admin.post("/api/admin/clone-1-to-n", json={"seed_global_cr_id": "s0008_C8802"}).status_code == 400
-    assert admin.post("/api/horse-race/dispatch-clones", json={"seed_global_cr_id": "s0008_C8803"}).status_code == 400
+    # Retired OA clone workorder routes return 404
+    assert admin.post("/api/horse-race/dispatch-clones", json={"seed_global_cr_id": "s0008_C8802"}).status_code == 404
+    assert admin.post("/api/admin/clone-1-to-n", json={"seed_global_cr_id": "s0008_C8802"}).status_code == 404
 
     # 3-Second Vault MD5 + pHash (>85%) block when buyer tries re-uploading tweaked version of dead/old image
     t0 = time.perf_counter()
@@ -286,26 +285,28 @@ def test_dod_2_cold_start_zero_ctr_weight_clean_visit_cap_and_persona_ranking(hr
     assert admin.get("/api/horse-race/war-room").status_code == 200
 
 
-# ---- DoD #3: Promotion, Cross-Site Lift Top 10, Non-Image-Leaking Clone Workorders, Anti-Fake-Wash & TECH 403 ----
-def test_dod_3_promotion_lift_top10_clone_workorders_anti_fake_wash_and_tech_403(hr_env):
+# ---- DoD #3: Promotion, Cross-Site Lift Top 10, Cross-Site pHash Anti-Collision & TECH 403 ----
+def test_dod_3_promotion_lift_top10_cross_site_phash_and_tech_403(hr_env):
     app, _ = hr_env
     admin = _login(app, "admin", "peptides888")
     gh = _login(app, "GH", "buyer123")
     lm = _login(app, "LM", "buyer123")
     tech = _login(app, "tech", "tech888")
 
-    # 1. TECH strictly receives HTTP 403 on ALL financial & horse-race endpoints!
+    # 1. TECH strictly receives HTTP 403 on ALL financial & horse-race endpoints, and retired OA endpoints return 404!
     for method, ep in [
         ("GET", "/api/horse-race/war-room"),
         ("POST", "/api/horse-race/promote"),
         ("POST", "/api/horse-race/blacklist"),
-        ("POST", "/api/horse-race/dispatch-clones"),
-        ("GET", "/api/horse-race/workorders"),
         ("POST", "/api/wa-inquiries/ingest"),
         ("POST", "/api/admin/legacy-migrate"),
     ]:
         r = tech.get(ep) if method == "GET" else tech.post(ep, json={})
         assert r.status_code == 403, f"TECH must receive 403 on {method} {ep}, got {r.status_code}"
+
+    assert admin.post("/api/horse-race/dispatch-clones", json={}).status_code == 404
+    assert admin.get("/api/horse-race/workorders").status_code == 404
+    assert admin.post("/api/admin/clone-1-to-n", json={}).status_code == 404
 
     # 2. Create a winning creative on `s0008` ($60 spend, 2 checkouts + 1 wholesale $500 WA inquiry -> I=3, CPQI=$20 <= $35!)
     seed_img = _make_distinct_img(707)
@@ -339,6 +340,7 @@ def test_dod_3_promotion_lift_top10_clone_workorders_anti_fake_wash_and_tech_403
     ).status_code == 200
 
     war_admin = admin.get("/api/horse-race/war-room").json()
+    assert "clone_workorders" not in war_admin
     top10 = war_admin["tab2_global_top10"]
     assert any(x["global_cr_id"] == win_cr_id for x in top10)
     win_entry = next(x for x in top10 if x["global_cr_id"] == win_cr_id)
@@ -353,22 +355,7 @@ def test_dod_3_promotion_lift_top10_clone_workorders_anti_fake_wash_and_tech_403
     assert prom["pixel_stage"] == "STAGE_A_SHALLOW_ICEBREAK"
     assert prom["post_id_locked"] == "122099_887766"
 
-    # 4. Dispatch Cross-Site Heterogeneous Clone Workorders from `s0008` winner to all other active sites (including `s0009` LM)
-    disp = admin.post("/api/horse-race/dispatch-clones", json={"seed_global_cr_id": win_cr_id}).json()
-    assert disp["ok"] is True
-    assert disp["dispatched_count"] >= 4  # Remaining active sites in 5+ site matrix
-
-    # Verify LM (`s0009`) receives ONLY `s0009`'s workorder and ZERO raw source image paths/URLs!
-    lm_wos = lm.get("/api/horse-race/workorders").json()["workorders"]
-    assert len(lm_wos) == 1
-    lm_wo = lm_wos[0]
-    assert lm_wo["target_site_id"] == "s0009"
-    wo_txt = json.dumps(lm_wo, ensure_ascii=False)
-    assert "/api/media/creative/" not in wo_txt
-    assert "uploads/" not in wo_txt
-    assert lm_wo["recipe"]["l1_formula"]["offer_structure"] == "阶梯批发报价"
-
-    # 5. Anti-Fake-Wash Gate: LM tries submitting a 2% brightness fake-washed image OR same color+layout -> HARD BLOCK!
+    # 4. Cross-site pHash collision gate: LM (`s0009`) tries submitting a 2% brightness copy of `s0008` image -> HARD BLOCK!
     fake_wash_img = _make_distinct_img(707, brightness=1.02)
     bad_sub = lm.post(
         "/api/creatives/pre-audit",
@@ -379,15 +366,13 @@ def test_dod_3_promotion_lift_top10_clone_workorders_anti_fake_wash_and_tech_403
             "primary_text": "HPLC >=99% COA 10-vial kits wholesale tiered pricing on our website.",
             "headline_text": "Shop Direct",
             "description_text": "Fast Dispatch",
-            "source_clone_order_id": lm_wo["workorder_id"],
         },
         files={"file": ("fake_wash.png", fake_wash_img, "image/png")},
     ).json()
     assert bad_sub["verdict"] == "HARD_GATE_BLOCK"
-    bad_codes = {v["code"] for v in bad_sub["hard_gate_violations"]}
-    assert bad_codes & {"CROSS_SITE_PHASH_COLLISION", "FAKE_WASH_SAME_LAYOUT"}
+    assert any(v["code"] == "CROSS_SITE_PHASH_COLLISION" for v in bad_sub["hard_gate_violations"])
 
-    # 6. LM uploads a genuinely restructured heterogeneous creative (`pHash <= 85%` + new scene) -> PASSES & marks workorder `SUBMITTED_ABO`!
+    # 5. LM uploads a genuinely distinct creative (`pHash <= 80%`) -> PASSES & issues store link!
     genuinely_new_img = _make_distinct_img(919)
     ok_sub = lm.post(
         "/api/creatives/pre-audit",
@@ -398,16 +383,9 @@ def test_dod_3_promotion_lift_top10_clone_workorders_anti_fake_wash_and_tech_403
             "primary_text": "Cold-chain US warehouse packed 10-vial kits — shop online with fast dispatch.",
             "headline_text": "Cold Chain Stock",
             "description_text": "Tracked Delivery",
-            "source_clone_order_id": lm_wo["workorder_id"],
-            "l2b_scene_override": lm_wo["recipe"]["required_heterogeneous_l2b"]["target_scene_setting"],
-            "l2b_layout_override": lm_wo["recipe"]["required_heterogeneous_l2b"]["target_layout_type"],
         },
         files={"file": ("hetero_new.png", genuinely_new_img, "image/png")},
     ).json()
     assert ok_sub["can_issue_link"] is True
     lm_iss = lm.post("/api/creatives/confirm-link", json={"draft_cr_id": ok_sub["draft_cr_id"]}).json()
     assert lm_iss["ok"] is True
-
-    lm_wos_after = lm.get("/api/horse-race/workorders").json()["workorders"]
-    assert lm_wos_after[0]["status"] == "SUBMITTED_ABO"
-    assert lm_wos_after[0]["submitted_cr_id"] == lm_iss["global_cr_id"]

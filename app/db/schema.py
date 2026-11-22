@@ -446,7 +446,7 @@ CREATE TABLE IF NOT EXISTS creative_lab_analyses (
     analysis_id              TEXT PRIMARY KEY,
     user_id                  TEXT NOT NULL REFERENCES users_and_buyers(user_id),
     site_id                  TEXT,
-    scene_mode               TEXT NOT NULL, -- PRE_LAUNCH_DRAFT / LIVE_CREATIVE_DIAGNOSIS / COMPETITOR_TEARDOWN
+    scene_mode               TEXT NOT NULL, -- PRE_LAUNCH_DRAFT / LIVE_CREATIVE_DIAGNOSIS
     source_cr_id             TEXT,
     source_adlib_id          TEXT,
     spawned_global_cr_id     TEXT,
@@ -599,29 +599,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_inquiries_ledger (
 CREATE INDEX IF NOT EXISTS ix_wil_site_cr
 ON whatsapp_inquiries_ledger(site_id, global_cr_id, settlement_date_pt);
 
--- 31. 统一测图与异构改图工单池（兼容 INTERNAL_WINNER_CLONE 内部跨站胜图克隆 & EXTERNAL_PEER_IMITATE 外部爆款派单仿拍）
-CREATE TABLE IF NOT EXISTS cross_site_clone_workorders (
-    workorder_id             TEXT PRIMARY KEY,
-    seed_global_cr_id        TEXT REFERENCES creatives_vault(global_cr_id),
-    source_site_id           TEXT REFERENCES sites(site_id),
-    target_site_id           TEXT NOT NULL REFERENCES sites(site_id),
-    assigned_user_id         TEXT REFERENCES users_and_buyers(user_id),
-    concept_id               TEXT NOT NULL,
-    source_kind              TEXT NOT NULL DEFAULT 'INTERNAL_WINNER_CLONE', -- INTERNAL_WINNER_CLONE / EXTERNAL_PEER_IMITATE
-    source_intel_id          INTEGER,
-    reference_media_url      TEXT DEFAULT '',
-    draft_copy_json          TEXT DEFAULT '{}',
-    status                   TEXT NOT NULL DEFAULT 'PENDING_REMIX', -- PENDING_REMIX / SUBMITTED_ABO / PROMOTED_MAIN / CANCELLED
-    submitted_cr_id          TEXT REFERENCES creatives_vault(global_cr_id),
-    recipe_json              TEXT NOT NULL DEFAULT '{}',
-    created_at_gmt           TEXT NOT NULL,
-    updated_at_gmt           TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS ix_cscw_target_status
-ON cross_site_clone_workorders(target_site_id, status, created_at_gmt DESC);
-
--- 32. 阶段 B/C 本命站待组队胜图槽（攒满 3 张新建独立 Winner_Scale_CBO，不动稳产老组）
+-- 31. 阶段 B/C 本命站待组队胜图槽（攒满 3 张新建独立 Winner_Scale_CBO，不动稳产老组）
 CREATE TABLE IF NOT EXISTS site_winner_staging_slots (
     slot_id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     site_id                  TEXT NOT NULL REFERENCES sites(site_id),
@@ -666,59 +644,21 @@ def _ensure_column(con: sqlite3.Connection, table_name: str, col_name: str, col_
 
 
 def _migrate_unified_workorders_and_purge_dead_tables(con: sqlite3.Connection) -> None:
-    """Idempotently drop retired 0-row dead tables and relax FK/NOT NULL on `cross_site_clone_workorders` for external peer imitate workorders."""
-    for dead_tbl in ("competitor_creative_tags", "competitor_ads_library", "rag_case_memory"):
-        con.execute(f"DROP TABLE IF EXISTS {dead_tbl}")
+    """Idempotently drop retired dead tables and ensure schema extension columns exist."""
+    con.execute("PRAGMA foreign_keys=OFF")
+    try:
+        for dead_tbl in (
+            "competitor_creative_tags",
+            "competitor_ads_library",
+            "rag_case_memory",
+            "cross_site_clone_workorders",
+        ):
+            con.execute(f"DROP TABLE IF EXISTS {dead_tbl}")
+    finally:
+        con.execute("PRAGMA foreign_keys=ON")
 
     _ensure_column(con, "creative_lab_analyses", "spawned_global_cr_id", "TEXT")
     _ensure_column(con, "whatsapp_inquiries_ledger", "qualified_leads_cnt", "INTEGER NOT NULL DEFAULT 1")
-
-    _ensure_column(con, "cross_site_clone_workorders", "source_kind", "TEXT NOT NULL DEFAULT 'INTERNAL_WINNER_CLONE'")
-    _ensure_column(con, "cross_site_clone_workorders", "source_intel_id", "INTEGER")
-    _ensure_column(con, "cross_site_clone_workorders", "reference_media_url", "TEXT DEFAULT ''")
-    _ensure_column(con, "cross_site_clone_workorders", "draft_copy_json", "TEXT DEFAULT '{}'")
-
-    info = {str(r["name"]): dict(r) for r in con.execute("PRAGMA table_info(cross_site_clone_workorders)").fetchall()}
-    seed_notnull = int((info.get("seed_global_cr_id") or {}).get("notnull") or 0)
-    src_notnull = int((info.get("source_site_id") or {}).get("notnull") or 0)
-    if seed_notnull == 1 or src_notnull == 1:
-        con.executescript(
-            """
-            DROP TABLE IF EXISTS cross_site_clone_workorders_v32;
-            CREATE TABLE cross_site_clone_workorders_v32 (
-                workorder_id             TEXT PRIMARY KEY,
-                seed_global_cr_id        TEXT REFERENCES creatives_vault(global_cr_id),
-                source_site_id           TEXT REFERENCES sites(site_id),
-                target_site_id           TEXT NOT NULL REFERENCES sites(site_id),
-                assigned_user_id         TEXT REFERENCES users_and_buyers(user_id),
-                concept_id               TEXT NOT NULL,
-                source_kind              TEXT NOT NULL DEFAULT 'INTERNAL_WINNER_CLONE',
-                source_intel_id          INTEGER,
-                reference_media_url      TEXT DEFAULT '',
-                draft_copy_json          TEXT DEFAULT '{}',
-                status                   TEXT NOT NULL DEFAULT 'PENDING_REMIX',
-                submitted_cr_id          TEXT REFERENCES creatives_vault(global_cr_id),
-                recipe_json              TEXT NOT NULL DEFAULT '{}',
-                created_at_gmt           TEXT NOT NULL,
-                updated_at_gmt           TEXT NOT NULL
-            );
-            INSERT INTO cross_site_clone_workorders_v32 (
-                workorder_id, seed_global_cr_id, source_site_id, target_site_id, assigned_user_id,
-                concept_id, source_kind, source_intel_id, reference_media_url, draft_copy_json,
-                status, submitted_cr_id, recipe_json, created_at_gmt, updated_at_gmt
-            )
-            SELECT
-                workorder_id, seed_global_cr_id, source_site_id, target_site_id, assigned_user_id,
-                concept_id, COALESCE(source_kind, 'INTERNAL_WINNER_CLONE'), source_intel_id,
-                COALESCE(reference_media_url, ''), COALESCE(draft_copy_json, '{}'),
-                status, submitted_cr_id, recipe_json, created_at_gmt, updated_at_gmt
-            FROM cross_site_clone_workorders;
-            DROP TABLE cross_site_clone_workorders;
-            ALTER TABLE cross_site_clone_workorders_v32 RENAME TO cross_site_clone_workorders;
-            CREATE INDEX IF NOT EXISTS ix_cscw_target_status
-            ON cross_site_clone_workorders(target_site_id, status, created_at_gmt DESC);
-            """
-        )
 
 
 def _sync_wa_ledger_from_legacy_scalar(con: sqlite3.Connection) -> None:
@@ -794,7 +734,6 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
     _ensure_column(con, "creatives_vault", "post_id_locked", "TEXT")
     _ensure_column(con, "creatives_vault", "promoted_at_gmt", "TEXT")
     _ensure_column(con, "creatives_vault", "falsified_reason", "TEXT")
-    _ensure_column(con, "creatives_vault", "source_clone_order_id", "TEXT")
 
     _ensure_column(con, "ad_insights_snapshots", "cohort_mode", "TEXT NOT NULL DEFAULT 'standard_abo'")
     _ensure_column(con, "ad_insights_snapshots", "reach", "INTEGER NOT NULL DEFAULT 0")

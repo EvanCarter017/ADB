@@ -1899,7 +1899,6 @@
     const aboS = sc.abo_slots || {};
     const seedS = sc.seed_radar || {};
     const promS = sc.ready_to_promote || {};
-    const cloneS = sc.clone_and_orthogonal || {};
     const gw = hr.gateway_outage_shield || {};
     const priors = Object.values(hr.site_priors || {});
     const sites = STATE.wb.sites || [];
@@ -3142,7 +3141,7 @@
         </div>
         <div class="kpi-grid">
           <div class="recessed-box small"><strong>活跃主干表数：</strong><span class="mono">${topo.active_tables_count}</span> 张</div>
-          <div class="recessed-box small"><strong>废弃孤岛表清退：</strong><span class="${topo.retired_dead_tables_purged ? "pill-ok" : "pill-err"}">${topo.retired_dead_tables_purged ? "已物理清除 3 张死表" : "存在残留"}</span></div>
+          <div class="recessed-box small"><strong>废弃孤岛表清退：</strong><span class="${topo.retired_dead_tables_purged ? "pill-ok" : "pill-err"}">${topo.retired_dead_tables_purged ? "已物理清除 4 张死表" : "存在残留"}</span></div>
           <div class="recessed-box small"><strong>旧双头引擎清退：</strong><span class="${topo.retired_dual_engines_purged ? "pill-ok" : "pill-err"}">${topo.retired_dual_engines_purged ? "唯一赛马单脑运行" : "存在双轨残留"}</span></div>
           <div class="recessed-box small"><strong>有进无出/无源孤表：</strong><span class="mono">${(topo.isolated_write_only_tables || []).length + (topo.orphan_no_writer_tables || []).length}</span> 张</div>
         </div>

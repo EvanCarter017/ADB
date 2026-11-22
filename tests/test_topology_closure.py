@@ -1,16 +1,16 @@
 """End-to-End Automated Verification Suite for Single-Backbone Data Topology Closure (`tests/test_topology_closure.py`).
 
-Covers all 6 Surgeries & DoD Acceptance Gates:
+Covers all 6 Surgeries & DoD Acceptance Gates (Clean 28-Table OA-Free Architecture):
 1. Surgery 6 (`audit_data_topology_health`):
-   - Zero retired dead tables (`competitor_ads_library`, `competitor_creative_tags`, `rag_case_memory`) in SQLite or code;
-   - Zero retired dual-head engines (`vso_leaderboard.py`, `cross_site_cloner.py`) on disk or imported;
-   - Zero write-only isolated tables & zero orphan tables across all 29 active business tables;
+   - Zero retired dead tables (`competitor_ads_library`, `competitor_creative_tags`, `rag_case_memory`, `cross_site_clone_workorders`) in SQLite or code;
+   - Zero retired dual-head / superseded engines (`vso_leaderboard.py`, `cross_site_cloner.py`, `competitor_quant_engine.py`, `meta_adlib_ingestor.py`) on disk or imported;
+   - Zero write-only isolated tables & zero orphan tables across all 28 active business tables;
    - Strict TECH RBAC zero-financial desensitization (`$`, `spend`, `revenue`, `profit`, `cogs`, `gross_paid`, `roi`, `roas` absent).
 2. Surgeries 1–5 Full Closed-Loop Backbone E2E Test:
    `intel_creatives` (peer scrape)
      -> Penetration 1: `sku_market_demand.py` lights up external SKU heat (`RT40` / `NAD100`)
-     -> Penetration 2: `POST /api/intel/dispatch-imitate` dispatches `EXTERNAL_PEER_IMITATE` workorder to Buyer `GH` (`s0008`), serving `/api/media/peer-benchmark/{id}` (`200 OK`) while keeping `/intel-media/*` (`403`) & blocking raw peer image theft (`RAW_CLONE_IMAGE_BLOCKED`)
-     -> Penetration 3 + Surgery 3: Buyer `GH` runs `/api/creative-lab/analyze` with newly shot image -> gets side-by-side `peer_benchmarks`, `keep_good_points`, `must_fix_points`, `ai_image_edit_prompt`, and `lab_analysis_id` -> calls `/api/creatives/pre-audit` WITHOUT re-uploading `file` -> `confirm-link` issues `s0008_Cxxxx`, closes workorder (`SUBMITTED_ABO`), and back-links `creative_lab_analyses.spawned_global_cr_id`
+     -> Penetration 2: `/api/media/peer-benchmark/{id}` serves controlled benchmark (`200 OK`) while keeping `/intel-media/*` (`403`) & unconditionally blocking raw peer image theft (`DIRECT_PEER_IMAGE_THEFT`)
+     -> Penetration 3 + Surgery 3: Buyer `GH` runs `/api/creative-lab/analyze` with newly shot image -> gets side-by-side `peer_benchmarks`, `keep_good_points`, `must_fix_points`, `ai_image_edit_prompt`, and `lab_analysis_id` -> calls `/api/creatives/pre-audit` WITHOUT re-uploading `file` -> `confirm-link` issues `s0008_Cxxxx` and back-links `creative_lab_analyses.spawned_global_cr_id`
      -> Surgery 4 & 5: Meta CSV (`$42` spend) + Store `AdBrain_Bridge` pull (`15-dim` clinic visitors + `$396` paid order + clue-free historical order stamped `UNATTRIBUTED_LEGACY`) + granular WhatsApp inquiry (`qualified_leads_cnt=2` into `whatsapp_inquiries_ledger` synced to `creatives_vault.wa_high_intent_leads`)
      -> Surgery 2: Asserts 100% identical `verdict_code`, `cpqi_usd`, and `verdict_badge_cn` across ALL 5 downstream views + Creative Lab History back-link!
 """
@@ -76,8 +76,9 @@ def test_1_topology_auditor_zero_islands_and_tech_desensitization(topo_env):
     admin = _login(app, "admin", "peptides888")
     gh = _login(app, "GH", "buyer123")
 
-    # BUYER must be 403 on TECH topology health
+    # BUYER must be 403 on TECH/ADMIN topology audit endpoints
     assert gh.get("/api/tech/topology-health").status_code == 403
+    assert gh.get("/api/admin/topology-audit").status_code == 403
 
     topo_resp = tech.get("/api/tech/topology-health")
     assert topo_resp.status_code == 200, topo_resp.text
@@ -85,7 +86,8 @@ def test_1_topology_auditor_zero_islands_and_tech_desensitization(topo_env):
 
     assert topo["ok"] is True
     assert topo["healthy"] is True, f"Topology unhealthy: {json.dumps(topo, ensure_ascii=False, indent=2)}"
-    assert topo["active_tables_count"] == 29
+    assert topo["active_tables_count"] == 28
+    assert "cross_site_clone_workorders" in topo["retired_tables_absent"]
     assert topo["retired_dead_tables_purged"] is True
     assert topo["retired_dual_engines_purged"] is True
     assert topo["lingering_dead_tables"] == []
@@ -102,8 +104,12 @@ def test_1_topology_auditor_zero_islands_and_tech_desensitization(topo_env):
         assert restricted not in tech_ov_raw, f"TECH leak '{restricted}' in /api/tech/overview"
         assert restricted not in topo_raw, f"TECH leak '{restricted}' in /api/tech/topology-health"
 
-    # Admin can also inspect topology health
+    # Admin can also inspect topology health via both routes
     assert admin.get("/api/tech/topology-health").status_code == 200
+    adm_topo = admin.get("/api/admin/topology-audit")
+    assert adm_topo.status_code == 200
+    assert adm_topo.json()["healthy"] is True
+    assert adm_topo.json()["active_tables_count"] == 28
 
 
 def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env, monkeypatch):
@@ -112,7 +118,7 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
     gh = _login(app, "GH", "buyer123")
 
     # -------------------------------------------------------------------------
-    # Step 1 (Surgery 1 Penetration #1): Ingest external peer ad into `intel_creatives`
+    # Step 1 (Surgery 1 Penetration #1): Insert external peer ad into `intel_creatives`
     # with real local image + RT40 & NAD100 text -> lights up `sku_market_demand`
     # -------------------------------------------------------------------------
     peer_img_bytes = _make_distinct_image(707)
@@ -120,57 +126,50 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
     intel_media_dir.mkdir(parents=True, exist_ok=True)
     (intel_media_dir / "peer_rt40_nad100.png").write_bytes(peer_img_bytes)
 
-    peer_payload = [
-        {
-            "adArchiveId": "peer_arch_9901",
-            "pageName": "SummitPeptide Lab Direct",
-            "country": "US",
-            "adContent": "US warehouse restocked: RT40 40mg*10vials & NAD100 100mg*10vials lyophilized blister kits. >=99% Janoshik HPLC COA verified. Tiered clinic wholesale pricing online.",
-            "adTitle": "RT40 & NAD100 10-Vial Kits · >=99% HPLC COA",
-            "adDescription": "Cold-Chain US Dispatch · Tiered Clinic Pricing",
-            "adCallToActionType": "SHOP_NOW",
-            "linkUrl": "https://summitpeptidelab.example.com/catalog",
-            "startDate": "2026-10-01",
-            "isActive": True,
-            "daysRunning": 48,
-            "collationCount": 6,
-        }
-    ]
-    imp_res = admin.post(
-        "/api/adlib/import",
-        data={"source_tool": "APIFY"},
-        files={"file": ("peer_feed.json", json.dumps(peer_payload).encode("utf-8"), "application/json")},
-    )
-    assert imp_res.status_code == 200, imp_res.text
-
-    # Attach real local image + pHash onto the `intel_creatives` row so pHash anti-theft & benchmark proxy work
+    from app.config.dynamic_registry import DynamicRegistry, utc_now_iso
     from app.db.schema import connect_db
+    from app.engines.sku_market_demand import sync_external_sku_heat_from_intel
     from app.utils.image_hash import compute_bytes_md5_and_phash
     from app.utils.tz_clock import today_pt_str
 
     today_pt = today_pt_str()
-    _, peer_phash = compute_bytes_md5_and_phash(peer_img_bytes)
+    now_iso = utc_now_iso()
+    peer_md5, peer_phash = compute_bytes_md5_and_phash(peer_img_bytes)
     con = connect_db(app.state.settings.db_path)
     try:
-        peer_row = con.execute("SELECT id FROM intel_creatives WHERE ext_ad_id = 'peer_arch_9901'").fetchone()
-        assert peer_row is not None
-        intel_id = int(peer_row["id"])
-        con.execute(
+        cur = con.execute(
             """
-            UPDATE intel_creatives
-            SET image_path = 'peer_rt40_nad100.png', phash = ?, visual_category = 'HPLC/Janoshik检测报告背书',
-                hook_angle = '48天长寿诊所阶梯批发+HPLC检测双背书', adaptation_guide = '实拍我方冷链泡沫盒与COA报告同框，严禁盗用原图'
-            WHERE id = ?
+            INSERT INTO intel_creatives (
+                cluster_key, ext_ad_id, provider, keyword, countries_json,
+                page_name, landing_domain, link_url, ad_text, headline, cta,
+                collation_count, image_path, md5, phash, started_at,
+                max_running_days, seen_ads_count, seen_ad_ids_json,
+                visual_category, funnel_type, funnel_badge, hook_angle, sku_match_plan,
+                adaptation_guide, ai_tagged, archived, first_seen_at, last_seen_at
+            ) VALUES (
+                'searchapi:peer_arch_9901', 'peer_arch_9901', 'SEARCHAPI', 'RT40', '["US"]',
+                'SummitPeptide Lab Direct', 'summitpeptidelab.example.com', 'https://summitpeptidelab.example.com/catalog',
+                'US warehouse restocked: RT40 40mg*10vials & NAD100 100mg*10vials lyophilized blister kits. >=99% Janoshik HPLC COA verified. Tiered clinic wholesale pricing online.',
+                'RT40 & NAD100 10-Vial Kits · >=99% HPLC COA', 'SHOP_NOW',
+                6, 'peer_rt40_nad100.png', ?, ?, '2026-10-01',
+                48, 6, '["peer_arch_9901"]',
+                'HPLC与第三方COA谱图背书', 'STOREFRONT_LP', '独立站直购', '48天长寿诊所阶梯批发+HPLC检测双背书', 'RT40, NAD100',
+                '实拍我方冷链泡沫盒与COA报告同框，严禁盗用原图', 1, 0, ?, ?
+            )
             """,
-            (peer_phash, intel_id),
+            (peer_md5, peer_phash, now_iso, now_iso),
         )
+        intel_id = int(cur.lastrowid)
+        sync_external_sku_heat_from_intel(DynamicRegistry(con))
         con.commit()
     finally:
         con.close()
 
-    # Sync & verify `sku_market_demand` lights up external peer heat for `RT40` and `NAD100`
-    sync_heat = admin.post("/api/adlib/sync-sku-heat")
-    assert sync_heat.status_code == 200
+    # Retired AdLib / OA workorder routes return 404
+    assert admin.post("/api/adlib/import").status_code == 404
+    assert admin.post("/api/intel/dispatch-imitate", json={"intel_id": intel_id}).status_code == 404
+    assert gh.get("/api/horse-race/workorders").status_code == 404
+
     demand = gh.get("/api/skus/market-demand?country_code=US&days=30").json()
     rt40_item = next((x for x in demand["all_skus"] if x["sku_code"] == "RT40"), None)
     assert rt40_item is not None
@@ -179,29 +178,12 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
     assert rt40_item["external_heat_score"] >= 45.0
 
     # -------------------------------------------------------------------------
-    # Step 2 (Surgery 1 Penetration #2): Admin clicks `派给投手仿拍` -> creates
-    # `EXTERNAL_PEER_IMITATE` workorder in Buyer `GH` (`s0008`) queue
+    # Step 2 (Surgery 1 Penetration #2): Controlled peer thumbnail proxy (`200 OK`)
+    # while `/intel-media/*` stays `403`, plus unconditional `DIRECT_PEER_IMAGE_THEFT` block!
     # -------------------------------------------------------------------------
-    disp = admin.post(
-        "/api/intel/dispatch-imitate",
-        json={"intel_id": intel_id, "target_site_ids": ["s0008"], "selected_sku_codes": ["RT40", "NAD100"]},
-    )
-    assert disp.status_code == 200, disp.text
-    disp_data = disp.json()
-    assert disp_data["dispatched_count"] == 1
-    wo_id = disp_data["workorders"][0]["workorder_id"]
-
-    # Buyer `GH` sees the `EXTERNAL_PEER_IMITATE` workorder, can view `/api/media/peer-benchmark/{id}`,
-    # while direct `/intel-media/peer_rt40_nad100.png` remains strictly 403!
-    gh_wos = gh.get("/api/horse-race/workorders").json()["workorders"]
-    my_wo = next((w for w in gh_wos if w["workorder_id"] == wo_id), None)
-    assert my_wo is not None
-    assert my_wo["source_kind"] == "EXTERNAL_PEER_IMITATE"
-    assert my_wo["reference_media_url"] == f"/api/media/peer-benchmark/{intel_id}"
     assert gh.get(f"/api/media/peer-benchmark/{intel_id}").status_code == 200
     assert gh.get("/intel-media/peer_rt40_nad100.png").status_code == 403
 
-    # Anti-theft check: if Buyer tries to upload the raw peer image directly, 3s gate MUST block it!
     stolen_try = gh.post(
         "/api/creatives/pre-audit",
         data={
@@ -212,17 +194,16 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
             "l1_product_line": "冻干瓶组合套盒",
             "l1_offer_structure": "阶梯批发报价",
             "l1_target_tier": "诊所/实验室 B2B",
-            "source_clone_order_id": wo_id,
-            "primary_text": my_wo["draft_copy"]["primary_text"],
-            "headline_text": my_wo["draft_copy"]["headline_text"],
-            "description_text": my_wo["draft_copy"]["description_text"],
+            "primary_text": "Direct US warehouse dispatch for RT40 & NAD100 10-vial kits. >=99% HPLC batch COA verified.",
+            "headline_text": "RT40 & NAD100 10-Vial Kits · >=99% COA",
+            "description_text": "US Cold-Chain · Tiered Clinic Wholesale",
         },
         files={"file": ("stolen_peer.png", peer_img_bytes, "image/png")},
     )
     assert stolen_try.status_code == 200, stolen_try.text
     stolen_audit = stolen_try.json()
     assert stolen_audit["can_issue_link"] is False
-    assert any(v["code"] == "FAKE_WASH_RAW_COMPETITOR_IMAGE" for v in stolen_audit["hard_gate_violations"])
+    assert any(v["code"] == "DIRECT_PEER_IMAGE_THEFT" for v in stolen_audit["hard_gate_violations"])
 
     # -------------------------------------------------------------------------
     # Step 3 (Surgery 1 Penetration #3 + Surgery 3): Buyer shoots a fresh image,
@@ -263,7 +244,6 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
             "l1_product_line": "冻干瓶组合套盒",
             "l1_offer_structure": "阶梯批发报价",
             "l1_target_tier": "诊所/实验室 B2B",
-            "source_clone_order_id": wo_id,
             "lab_analysis_id": lab_id,
             "primary_text": lab_json["result"]["prefill_for_link_page"]["primary_text"],
             "headline_text": lab_json["result"]["prefill_for_link_page"]["headline_text"],
@@ -290,12 +270,6 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
     issued = conf_res.json()
     cr_id = issued["global_cr_id"]
     cr_code = issued["store_cr_code"]
-
-    # Verify workorder closed (`SUBMITTED_ABO`) and `creative_lab_analyses.spawned_global_cr_id` back-linked!
-    gh_wos_after = gh.get("/api/horse-race/workorders").json()["workorders"]
-    closed_wo = next(w for w in gh_wos_after if w["workorder_id"] == wo_id)
-    assert closed_wo["status"] == "SUBMITTED_ABO"
-    assert closed_wo["submitted_cr_id"] == cr_id
     assert issued["spawned_from_lab_analysis_id"] == lab_id
 
     # -------------------------------------------------------------------------

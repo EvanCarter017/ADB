@@ -88,10 +88,7 @@ from .engines.horse_race_engine import (
     build_site_1600_battle_blueprints,
     build_unified_leaderboard_view,
     confirm_falsified_to_blacklist,
-    dispatch_external_peer_imitate_workorders,
-    dispatch_heterogeneous_clone_workorders,
     evaluate_running_ads_unified,
-    list_clone_workorders,
     promote_creative_to_main,
 )
 from .engines.sku_market_demand import rank_skus_by_market_demand_and_margin
@@ -723,7 +720,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         l1_offer_structure: str = Form(""),
         l1_target_tier: str = Form(""),
         concept_id: str = Form(""),
-        source_clone_order_id: str = Form(""),
         l2b_scene_override: str = Form(""),
         l2b_layout_override: str = Form(""),
         file: UploadFile | None = File(None),
@@ -757,7 +753,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 l1_offer_structure=l1_offer_structure or None,
                 l1_target_tier=l1_target_tier or None,
                 concept_id=concept_id or None,
-                source_clone_order_id=source_clone_order_id or None,
                 l2b_scene_override=l2b_scene_override or None,
                 l2b_layout_override=l2b_layout_override or None,
             )
@@ -1289,23 +1284,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN")
         return rollback_weights_to_initial(DynamicRegistry(con))
 
-    @app.post("/api/admin/clone-1-to-n")
-    async def api_admin_clone_1_to_n(request: Request, user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN")
-        body = await request.json()
-        seed_id = str(body.get("seed_global_cr_id") or "").strip()
-        if not seed_id:
-            raise HTTPException(status_code=400, detail="请指定要改款的爆款素材编号")
-        try:
-            return dispatch_heterogeneous_clone_workorders(
-                DynamicRegistry(con),
-                seed_id,
-                selected_sku_codes=body.get("selected_sku_codes"),
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-
-    # ---- Dual-Leaderboard Horse-Racing Engine, Promotion, Blacklist & Heterogeneous Clone Workorders (`TECH` -> 403) ----
+    # ---- Dual-Leaderboard Horse-Racing Engine, Promotion & Blacklist (`TECH` -> 403) ----
     @app.get("/api/horse-race/war-room")
     def api_horse_race_war_room(
         site_id: str = "",
@@ -1370,28 +1349,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-
-    @app.post("/api/horse-race/dispatch-clones")
-    async def api_horse_race_dispatch_clones(request: Request, user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN")
-        body = await request.json()
-        seed_id = str(body.get("seed_global_cr_id") or "").strip()
-        if not seed_id:
-            raise HTTPException(status_code=400, detail="请指定冠军母本素材编号")
-        try:
-            return dispatch_heterogeneous_clone_workorders(
-                DynamicRegistry(con),
-                seed_id,
-                selected_sku_codes=body.get("selected_sku_codes"),
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-
-    @app.get("/api/horse-race/workorders")
-    def api_horse_race_workorders(user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN", "BUYER")
-        scoped = None if user["role"] == "ADMIN" else (user.get("allowed_site_ids") or [])
-        return {"ok": True, "workorders": list_clone_workorders(con, site_ids=scoped, viewer_role=user["role"])}
 
     @app.post("/api/wa-inquiries/ingest")
     async def api_ingest_wa_inquiry(request: Request, user=Depends(current_user), con=Depends(get_db)):
@@ -1864,6 +1821,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         return get_tech_console_overview(app.state.settings, con)
 
     @app.get("/api/tech/topology-health")
+    @app.get("/api/admin/topology-audit")
     def api_tech_topology_health(user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "TECH", "ADMIN")
         return audit_data_topology_health(con)
@@ -1963,23 +1921,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
-
-    @app.post("/api/intel/dispatch-imitate")
-    async def api_intel_dispatch_imitate(request: Request, user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN")
-        body = await request.json()
-        intel_id = int(body.get("intel_id") or body.get("id") or 0)
-        if intel_id <= 0:
-            raise HTTPException(status_code=400, detail="请指定要派发仿拍的外部同行卡片 ID")
-        try:
-            return dispatch_external_peer_imitate_workorders(
-                DynamicRegistry(con),
-                intel_id,
-                target_site_ids=body.get("target_site_ids"),
-                selected_sku_codes=body.get("selected_sku_codes"),
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/intel/synthesize")
     async def api_intel_synthesize(request: Request, user=Depends(current_user), con=Depends(get_db)):
