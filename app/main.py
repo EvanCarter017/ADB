@@ -464,23 +464,28 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             for c in reg.list_country_rules(active_only=True)
         }
 
-        creatives_list = [
-            dict(r)
-            for r in con.execute(
-                f"""
-                SELECT global_cr_id, site_id, store_cr_code, target_country, post_format,
-                       hook_tag, selling_point_tag, landing_type, landing_value,
-                       suggested_ad_name, tracking_url, url_needs_meta_sync,
-                       ai_pre_score, is_exploration_bypass, alpha_score, lifecycle_state, created_at
-                FROM creatives_vault
-                {"WHERE site_id IN (" + ",".join("?" * len(scoped_sites)) + ")" if scoped_sites is not None else ""}
-                ORDER BY created_at DESC
-                LIMIT 60
-                """,
-                scoped_sites or [],
-            ).fetchall()
-            if scoped_sites != []
-        ]
+        if scoped_sites == []:
+            creatives_list = []
+        else:
+            cv_where = "WHERE store_cr_code IS NOT NULL AND lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED')"
+            if scoped_sites is not None:
+                cv_where += f" AND site_id IN ({','.join('?' * len(scoped_sites))})"
+            creatives_list = [
+                dict(r)
+                for r in con.execute(
+                    f"""
+                    SELECT global_cr_id, site_id, store_cr_code, target_country, post_format,
+                           hook_tag, selling_point_tag, landing_type, landing_value,
+                           suggested_ad_name, tracking_url, url_needs_meta_sync,
+                           ai_pre_score, is_exploration_bypass, alpha_score, lifecycle_state, created_at
+                    FROM creatives_vault
+                    {cv_where}
+                    ORDER BY created_at DESC
+                    LIMIT 200
+                    """,
+                    scoped_sites or [],
+                ).fetchall()
+            ]
 
         out: dict[str, Any] = {
             "user": user,

@@ -24,47 +24,53 @@ from ..engines.evidence_builder import (
     make_evidence_trace,
     scrub_evidence_for_role,
 )
+from ..engines.horse_race_engine import infer_l1_and_l2b_features
 from ..engines.sku_market_demand import rank_skus_by_market_demand_and_margin
 from ..settings import AppSettings
 from ..utils.image_hash import (
     compute_bytes_md5_and_phash,
     extract_embedded_text,
-    phash_similarity,
     validate_raster_image_upload,
 )
+from .compliance_scanner import scan_deterministic_compliance_and_duplicates
 from .llm_router import LLMRouter, scrub_pii_payload
 from .memory_vault import build_domain_rules_prompt_block, build_personal_memory_prompt_block
 
 
 def _infer_draft_l1_tags(combined_text: str, top_sku_codes: list[str]) -> dict[str, Any]:
     low = (combined_text or "").lower()
-    if any(k in low for k in ("nad+", "nad100", "nad500", "ghk", "epitalon", "ss-31", "mots")):
-        prod_line = "NAD+/抗衰修复线"
-    elif any(k in low for k in ("bpc", "tb-500", "tb500", "kpv")):
-        prod_line = "BPC/关节组织修复线"
-    elif any(k in low for k in ("lipo-c", "lipoc", "glutathione")):
-        prod_line = "LIPO-C/代谢辅酶线"
-    else:
-        prod_line = "GLP减重核心线(TR/RT/SM)"
+    l1_features = infer_l1_and_l2b_features(combined_text or "", "")
 
-    if any(k in low for k in ("wholesale", "bulk", "10 kit", "50 kit", "100 kit", "moq", "distributor")):
-        offer = "批发整箱阶梯报价"
-        tier = "B2B诊所与批发商"
-    elif any(k in low for k in ("tier", "bundle", "multi-kit", "save", "3 kit")):
-        offer = "多盒阶梯套装直购"
-        tier = "高频复购科研客"
+    if re.search(r"coa|99%|hplc|cold|冷链|纯度", low):
+        hook_tag = "冷链纯度"
+    elif re.search(r"ship|dispatch|5-8\s*day|fast|warehouse|发货", low):
+        hook_tag = "发货速度"
+    elif re.search(r"tier|wholesale|bulk|save|阶梯", low):
+        hook_tag = "价格阶梯"
+    elif re.search(r"stock|restock|inventory|现货", low):
+        hook_tag = "现货库存"
     else:
-        offer = "10支整盒现货直购"
-        tier = "高客单官网直购客"
+        hook_tag = "工厂源头"
 
-    hook_tag = "COA纯度背书" if re.search(r"coa|99%|hplc", low) else ("美仓现货极速达" if re.search(r"us\s*warehouse|5-8\s*day", low) else "源头科研直采")
+    if re.search(r"coa|99%|hplc|purity|纯度", low):
+        selling_point_tag = "纯度"
+    elif re.search(r"cold|lyophilized|冷链", low):
+        selling_point_tag = "冷链"
+    elif re.search(r"discreet|privacy|隐私", low):
+        selling_point_tag = "隐私包装"
+    elif re.search(r"tier|save|wholesale|price|性价比", low):
+        selling_point_tag = "性价比"
+    else:
+        selling_point_tag = "信任"
+
     return {
-        "l1_product_line": prod_line,
-        "l1_offer_structure": offer,
-        "l1_target_tier": tier,
+        "concept_id": l1_features["concept_id"],
+        "l1_product_line": l1_features["l1_product_line"],
+        "l1_offer_structure": l1_features["l1_offer_structure"],
+        "l1_target_tier": l1_features["l1_target_tier"],
         "hook_tag": hook_tag,
-        "format_tag": "10支西林瓶阵列实拍",
-        "selling_point_tag": "HPLC质检+本土冷链",
+        "format_tag": "单图",
+        "selling_point_tag": selling_point_tag,
         "featured_skus": top_sku_codes[:3] or ["RT40", "TR30"],
     }
 
@@ -176,8 +182,12 @@ def _build_structured_comparison_directives(
     if not keep_good:
         keep_good.append(f"产品方向对准本站在售核心款（{sku_str}），主体品类正确")
 
-    for v in violations[:2]:
+    hard_vs = [v for v in violations if v.get("severity") == "必改红线"]
+    soft_vs = [v for v in violations if v.get("severity") != "必改红线"]
+    for v in hard_vs[:4]:
         must_fix.append(f"【违规必改】出现「{v['match']}」（{v['reason']}）→ 直接删掉或换成简写代号瓶贴")
+    for v in soft_vs[:2]:
+        must_fix.append(f"【转化优化】出现「{v['match']}」（{v['reason']}）→ 改为官网透明直购表达")
     for dup in duplicates[:1]:
         must_fix.append(f"【撞图必改】与库内 {dup['matched_global_cr_id']} 相似度 {dup['similarity_pct']}% → 用下方 AI 改图指令更换台面背景、俯拍角度与光线")
     if not has_coa:
@@ -208,73 +218,34 @@ def _scan_compliance_and_duplicates(
     combined_text: str,
     image_md5: str | None,
     image_phash: str | None,
+    page_name_used: str = "",
 ) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
-    con = reg.con
-    violations: list[dict[str, str]] = []
-    duplicates: list[dict[str, Any]] = []
-
-    for entry in reg.list_lexicon(site_id=site_id, active_only=True):
-        if entry["entry_type"] == "BAD_PAGE_REGEX":
-            continue
-        pat = entry["pattern_text"]
-        try:
-            m = re.search(pat, combined_text, re.IGNORECASE)
-        except re.error:
-            m = re.search(re.escape(pat), combined_text, re.IGNORECASE)
-        if m:
-            violations.append(
-                {
-                    "severity": "必改红线" if entry["severity"] == "HARD_BLOCK" else "转化提醒",
-                    "code": entry["entry_type"],
-                    "match": m.group(0),
-                    "reason": entry.get("reason_note") or "命中合规词库规则",
-                }
-            )
-
-    if image_md5 or image_phash:
-        max_cross = reg.get_float("phash_cross_site_max_sim", 0.80)
-        bl_min = reg.get_float("phash_blacklist_min_sim", 0.85)
-        rows = con.execute(
-            """
-            SELECT c.global_cr_id, c.site_id, s.site_display_name, c.file_md5, c.image_phash,
-                   c.lifecycle_state, c.alpha_score, c.primary_text
-            FROM creatives_vault c
-            LEFT JOIN sites s ON s.site_id = c.site_id
-            WHERE c.lifecycle_state <> 'DRAFT'
-            """
-        ).fetchall()
-        for r in rows:
-            sim = (
-                1.0
-                if (image_md5 and r["file_md5"] == image_md5)
-                else (phash_similarity(image_phash, r["image_phash"]) if image_phash and r["image_phash"] else 0.0)
-            )
-            is_bl = r["lifecycle_state"] == "BLACKLISTED"
-            is_other_site = bool(site_id and r["site_id"] != site_id)
-            if (is_bl and sim >= bl_min) or (is_other_site and sim >= max_cross) or sim >= 0.90:
-                reason = (
-                    "与全局已证伪停用废图高度雷同，请更换全新构图避免重复空烧"
-                    if is_bl
-                    else (
-                        f"与兄弟站点 {r['site_display_name'] or r['site_id']} 在投图高度相似，跨站混用有防关联风险"
-                        if is_other_site
-                        else "与本站历史素材高度重复"
-                    )
-                )
-                duplicates.append(
-                    {
-                        "matched_global_cr_id": r["global_cr_id"],
-                        "matched_site_id": r["site_id"],
-                        "matched_site_name": r["site_display_name"] or r["site_id"],
-                        "matched_lifecycle_state": r["lifecycle_state"],
-                        "similarity_pct": round(sim * 100.0, 1),
-                        "thumbnail_url": f"/api/media/creative/{r['global_cr_id']}",
-                        "historical_score": float(r["alpha_score"] or 0.0),
-                        "reason_cn": reason,
-                    }
-                )
-    duplicates.sort(key=lambda x: -x["similarity_pct"])
-    return violations, duplicates[:4]
+    scan = scan_deterministic_compliance_and_duplicates(
+        reg,
+        site_id=site_id,
+        combined_text=combined_text,
+        page_name_used=page_name_used,
+        md5_hex=image_md5,
+        phash_hex=image_phash,
+    )
+    violations: list[dict[str, str]] = [
+        {
+            "severity": "必改红线",
+            "code": hv["code"],
+            "match": hv["match"],
+            "reason": hv["reason"],
+        }
+        for hv in scan["hard_violations"]
+    ] + [
+        {
+            "severity": "转化提醒",
+            "code": sp["code"],
+            "match": sp["match"],
+            "reason": sp["reason"],
+        }
+        for sp in scan["soft_penalties"]
+    ]
+    return violations, list(scan["duplicates"])
 
 
 def _three_copy_prescriptions(brand: str, domain: str, skus: list[str], lang_tag: str = "英文") -> list[dict[str, str]]:
@@ -480,10 +451,12 @@ def analyze_creative_standalone(
         ]
         copy_prescriptions = _three_copy_prescriptions(brand, domain, top_sku_codes, c_rule.get("default_lang_tag") or "英文")
         inferred_l1 = _infer_draft_l1_tags(comb, top_sku_codes)
-        summary_reason = f"针对在投素材 {source_cr_id} 联合读取原图、三段文案、Top {len(peer_benchmarks)} 同行长寿真图与实盘数据（花费 ${tot_spend:.2f}、点击率 {ctr}%、点击进站率 {visit_rate}%、实付 {paid_n} 单）：{fault_title}。"
+        hard_cnt = sum(1 for v in violations if v.get("severity") == "必改红线")
+        live_verdict_cn = f"触发 {hard_cnt} 项必改红线 · {fault_title}" if hard_cnt > 0 else fault_title
+        summary_reason = f"针对在投素材 {source_cr_id} 联合读取原图、三段文案、Top {len(peer_benchmarks)} 同行长寿真图与实盘数据（花费 ${tot_spend:.2f}、点击率 {ctr}%、点击进站率 {visit_rate}%、实付 {paid_n} 单）：{live_verdict_cn}。"
         result_obj: dict[str, Any] = {
             "scene_mode": mode,
-            "headline_verdict_cn": fault_title,
+            "headline_verdict_cn": live_verdict_cn,
             "fault_type": fault_type,
             "compliance_warnings": violations,
             "duplicate_comparisons": duplicates,
@@ -547,11 +520,13 @@ def analyze_creative_standalone(
         visual_tweaks = list(must_fix[:3])
         copy_prescriptions = _three_copy_prescriptions(brand, domain, top_sku_codes, c_rule.get("default_lang_tag") or "英文")
         inferred_l1 = _infer_draft_l1_tags(combined, top_sku_codes)
-        verdict_cn = (
-            f"发现 {len(violations)} 项合规风险 / {len(duplicates)} 处撞图预警，请先对照右侧同行长寿真图修改"
-            if (violations or duplicates)
-            else "上新前草稿体检通过：已并排核验外部长寿同行真图，可直接免重传生成投放链接"
-        )
+        hard_cnt = sum(1 for v in violations if v.get("severity") == "必改红线")
+        if hard_cnt > 0:
+            verdict_cn = f"触发 {hard_cnt} 项必改红线（共 {len(violations)} 项合规预警 / {len(duplicates)} 处撞图），严禁直接投放，请先按必改清单修正"
+        elif violations or duplicates:
+            verdict_cn = f"发现 {len(violations)} 项合规风险 / {len(duplicates)} 处撞图预警，请先对照右侧同行长寿真图修改"
+        else:
+            verdict_cn = "上新前草稿体检通过：已并排核验外部长寿同行真图，可直接免重传生成投放链接"
         summary_reason = (
             f"零配额独立体检完成：已并排调取 {len(peer_benchmarks)} 张外部长寿同行真图，检查 {len(reg.list_lexicon(site_id=eff_site_id, active_only=True))} 条合规词库与全库 pHash，"
             f"命中 {len(violations)} 条合规提醒、{len(duplicates)} 张相似图，并结合 {len(mem_ids)} 条个人长期记忆输出改图 Prompt 与 3 套文案。"
@@ -659,14 +634,23 @@ def analyze_creative_standalone(
         if ai_out:
             result_obj["ai_live_powered"] = True
             result_obj["ai_model_used"] = router.public_status()["model"]
+            det_hard_fixes = [f for f in result_obj["must_fix_points"] if f.startswith("【违规必改】") or f.startswith("【撞图必改】")]
             if ai_out.get("headline_verdict_cn"):
-                result_obj["headline_verdict_cn"] = str(ai_out["headline_verdict_cn"])
+                ai_verdict = str(ai_out["headline_verdict_cn"]).replace("体检通过", "存在必改项" if hard_cnt > 0 else "体检通过")
+                if hard_cnt > 0 and "必改" not in ai_verdict and "违规" not in ai_verdict:
+                    ai_verdict = f"触发 {hard_cnt} 项必改红线：{ai_verdict}"
+                result_obj["headline_verdict_cn"] = ai_verdict
             if ai_out.get("detected_elements_summary_cn"):
                 result_obj["detected_elements_summary_cn"] = str(ai_out["detected_elements_summary_cn"])
             if isinstance(ai_out.get("keep_good_points"), list) and ai_out["keep_good_points"]:
                 result_obj["keep_good_points"] = [str(x) for x in ai_out["keep_good_points"][:4]]
             if isinstance(ai_out.get("must_fix_points"), list) and ai_out["must_fix_points"]:
-                result_obj["must_fix_points"] = [str(x) for x in ai_out["must_fix_points"][:5]]
+                merged_fixes = list(det_hard_fixes)
+                for x in ai_out["must_fix_points"]:
+                    sx = str(x)
+                    if sx not in merged_fixes:
+                        merged_fixes.append(sx)
+                result_obj["must_fix_points"] = merged_fixes[:6]
                 result_obj["visual_tweak_instructions"] = result_obj["must_fix_points"][:3]
             if ai_out.get("ai_image_edit_prompt"):
                 result_obj["ai_image_edit_prompt"] = str(ai_out["ai_image_edit_prompt"])

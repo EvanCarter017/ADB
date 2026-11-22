@@ -1405,9 +1405,9 @@
           ...basePre,
           lab_analysis_id: basePre.lab_analysis_id || res.analysis_id,
           uploaded_thumbnail_url: res.uploaded_thumbnail_url || "",
-          l1_product_line: res.result?.inferred_l1?.product_line || "",
-          l1_offer_structure: res.result?.inferred_l1?.offer_structure || "",
-          l1_target_tier: res.result?.inferred_l1?.target_tier || "",
+          l1_product_line: res.result?.inferred_l1?.l1_product_line || basePre.l1_product_line || "",
+          l1_offer_structure: res.result?.inferred_l1?.l1_offer_structure || basePre.l1_offer_structure || "",
+          l1_target_tier: res.result?.inferred_l1?.l1_target_tier || basePre.l1_target_tier || "",
         };
         toast("已挂载图片与第 1 套推荐文案 → 进入生成投放链接页");
         switchTab("issue_link");
@@ -1423,6 +1423,9 @@
           ...basePre,
           lab_analysis_id: basePre.lab_analysis_id || res?.analysis_id,
           uploaded_thumbnail_url: res?.uploaded_thumbnail_url || "",
+          l1_product_line: res?.result?.inferred_l1?.l1_product_line || basePre.l1_product_line || "",
+          l1_offer_structure: res?.result?.inferred_l1?.l1_offer_structure || basePre.l1_offer_structure || "",
+          l1_target_tier: res?.result?.inferred_l1?.l1_target_tier || basePre.l1_target_tier || "",
           primary_text: picked.primary_text,
           headline_text: picked.headline_text,
           description_text: picked.description_text,
@@ -1470,7 +1473,7 @@
         </div>
         <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
           ${data.uploaded_thumbnail_url ? `<div><div class="small muted">本次上传图</div><img class="thumb-md" src="${esc(data.uploaded_thumbnail_url)}"></div>` : ""}
-          <div><div class="small muted">库内历史图 (${esc(d.matched_global_cr_id)})</div><img class="thumb-md" src="${esc(d.thumbnail_url)}"></div>
+          ${d.thumbnail_url ? `<div><div class="small muted">库内历史图 (${esc(d.matched_global_cr_id)})</div><img class="thumb-md" src="${esc(d.thumbnail_url)}"></div>` : ""}
           <div class="small" style="flex:1; min-width:160px;">${esc(d.reason_cn)}</div>
         </div>
       </div>

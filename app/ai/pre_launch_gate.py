@@ -31,14 +31,16 @@ from ..settings import AppSettings
 from ..utils.image_hash import (
     compute_bytes_md5_and_phash,
     extract_embedded_text,
-    phash_similarity,
     validate_raster_image_upload,
 )
 from ..utils.tz_clock import get_dual_clock_status
+from .compliance_scanner import (
+    PCT_OFF_RE,
+    SKU_TOKEN_RE,
+    scan_deterministic_compliance_and_duplicates,
+)
 from .llm_router import LLMRouter
 
-PCT_OFF_RE = re.compile(r"(\d{1,2})\s*%\s*off", re.IGNORECASE)
-SKU_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,4}\d{1,3})(?![A-Za-z0-9])")
 DIRECT_BUY_RE = re.compile(r"\b(shop|buy|order|restock|checkout|pricing on our website|in stock|ready to ship)\b", re.I)
 
 
@@ -129,159 +131,19 @@ def audit_and_prepare_link_package(
     md5_hex, phash_hex = compute_bytes_md5_and_phash(image_bytes)
     embedded_txt = extract_embedded_text(image_bytes, filename)
     combined_text = "\n".join(filter(None, [primary_text, headline_text, description_text, embedded_txt]))
-
-    hard_violations: list[dict[str, str]] = []
-    soft_penalties: list[dict[str, str]] = []
-
-    # ---- L2A Compliance Check 1: Cross-Site pHash (>0.80), Global Vault Duplicate (>0.85) & Blacklist ----
-    max_cross_sim = reg.get_float("phash_cross_site_max_sim", 0.80)
-    bl_min_sim = reg.get_float("phash_blacklist_min_sim", 0.85)
     color_sig = compute_image_color_signature(image_bytes)
 
-    peer_creatives = con.execute(
-        """
-        SELECT global_cr_id, site_id, file_md5, image_phash, color_signature_json,
-               lifecycle_state, cohort_mode, l2b_scene_setting, l2b_layout_type
-        FROM creatives_vault
-        WHERE lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED')
-        """
-    ).fetchall()
-
-    for pc in peer_creatives:
-        sim = phash_similarity(phash_hex, pc["image_phash"]) if (phash_hex and pc["image_phash"] and pc["image_phash"] != "0000000000000000") else 0.0
-        if pc["site_id"] != site_id:
-            if pc["file_md5"] == md5_hex or sim > max_cross_sim:
-                sim_pct = 100.0 if pc["file_md5"] == md5_hex else round(sim * 100, 1)
-                hard_violations.append(
-                    {
-                        "code": "CROSS_SITE_PHASH_COLLISION",
-                        "match": f"{pc['global_cr_id']} (相似度 {sim_pct}%)",
-                        "reason": f"跨站点撞图必改项：与站点 {pc['site_id']} 素材 {pc['global_cr_id']} 画面相似度达 {sim_pct}%（上限 {max_cross_sim*100:.0f}%），严禁多站混用同源图导致关联风险。",
-                    }
-                )
-                break
-        if (pc["lifecycle_state"] == "BLACKLISTED" or pc["cohort_mode"] == "legacy_falsified") and (pc["file_md5"] == md5_hex or sim > bl_min_sim):
-            sim_pct = 100.0 if pc["file_md5"] == md5_hex else round(sim * 100, 1)
-            hard_violations.append(
-                {
-                    "code": "BLACKLISTED_WASTE_CREATIVE",
-                    "match": f"{pc['global_cr_id']} (相似度 {sim_pct}%)",
-                    "reason": f"命中全队已证伪停用废图库 ({pc['global_cr_id']}，相似度 {sim_pct}% > 85%)，严禁重复空烧历史确认不出单的废图。",
-                }
-            )
-            break
-        if pc["site_id"] == site_id and (pc["file_md5"] == md5_hex or sim > bl_min_sim):
-            sim_pct = 100.0 if pc["file_md5"] == md5_hex else round(sim * 100, 1)
-            hard_violations.append(
-                {
-                    "code": "DUPLICATE_VAULT_CREATIVE",
-                    "match": f"{pc['global_cr_id']} (相似度 {sim_pct}%)",
-                    "reason": f"命中资产底库同图防重门禁：与已入库素材 {pc['global_cr_id']} 相似度达 {sim_pct}%（>85%），禁止把历史老图或在跑同图重复上传占赛马位。",
-                }
-            )
-            break
-
-    # Bare syringe / needle deterministic block
-    m_needle = re.search(r"\b(syringe|syringes|needle|needles|hypodermic|subcutaneous)\b|注射器|针头", combined_text, re.I)
-    if m_needle:
-        hard_violations.append(
-            {
-                "code": "BANNED_SYRINGE_VISUAL_OR_TEXT",
-                "match": m_needle.group(0),
-                "reason": "L2A 3秒安检硬拦截：检测到针头/注射器/皮下注射相关高危词或画面标签，请脱敏重传纯盲标西林瓶画面。",
-            }
-        )
-
-    # ---- Compliance Check 2: Dynamic Compliance & Deprecated/Peer Brand Lexicon ----
-    lexicon = reg.list_lexicon(site_id=site_id, active_only=True)
-    for entry in lexicon:
-        etype = entry["entry_type"]
-        pat = entry["pattern_text"]
-        sev = entry["severity"]
-        target_haystack = page_name_used if etype == "BAD_PAGE_REGEX" else combined_text
-        if not target_haystack:
-            continue
-        try:
-            m = re.search(pat, target_haystack, re.IGNORECASE)
-        except re.error:
-            m = re.search(re.escape(pat), target_haystack, re.IGNORECASE)
-        if m:
-            item = {
-                "code": etype,
-                "match": m.group(0),
-                "reason": entry.get("reason_note") or f"命中合规词库规则 [{etype}]",
-            }
-            if sev == "HARD_BLOCK":
-                hard_violations.append(item)
-            else:
-                soft_penalties.append(item)
-
-    for other_site in reg.list_sites(active_only=True):
-        if other_site["site_id"] != site_id and other_site["current_brand_name"]:
-            obrand = other_site["current_brand_name"].strip()
-            if len(obrand) >= 4 and re.search(re.escape(obrand), combined_text, re.I):
-                hard_violations.append(
-                    {
-                        "code": "CROSS_SITE_BRAND_LEAK",
-                        "match": obrand,
-                        "reason": f"跨站串牌必改项：文案或图片出现了兄弟站点 {other_site['site_id']} 的品牌词 '{obrand}'（本站品牌为 '{site['current_brand_name']}'）。",
-                    }
-                )
-
-    # ---- Compliance Check 3: Store Active Promo Integrity ----
-    promos = site.get("active_promos") or {}
-    max_pct_allowed = float(promos.get("max_equiv_discount_pct") or 15.0)
-    allow_free_samples = bool(promos.get("allow_free_samples", False))
-    for m_pct in PCT_OFF_RE.finditer(combined_text):
-        claimed_pct = float(m_pct.group(1))
-        if claimed_pct > max_pct_allowed:
-            hard_violations.append(
-                {
-                    "code": "FAKE_DISCOUNT_OVERCLAIM",
-                    "match": m_pct.group(0),
-                    "reason": f"虚假折扣必改项：宣称 '{m_pct.group(0)}' 超出本站当前真实最高折算力度 ({max_pct_allowed:g}% OFF)。",
-                }
-            )
-    if not allow_free_samples and re.search(r"\bfree\s+samples?\b", combined_text, re.I):
-        hard_violations.append(
-            {
-                "code": "FAKE_FREE_SAMPLE_CLAIM",
-                "match": "FREE SAMPLES",
-                "reason": "本站当前未开启免费小样活动，禁止写 'FREE SAMPLES' 招来低意向白嫖流量。",
-            }
-        )
-
-    # ---- Compliance Check 4: SKU Code & Specification Consistency ----
-    sku_map = {
-        r["sku_code"].upper(): dict(r)
-        for r in con.execute("SELECT sku_code, spec_label, retail_price_usd FROM sku_catalog_margins").fetchall()
-    }
-    known_typos = {"MOST10": "MOTS10", "TRZ30": "TR30", "RTA40": "RT40"}
-    for bad_sku, right_sku in known_typos.items():
-        if re.search(rf"\b{bad_sku}\b", combined_text, re.I):
-            hard_violations.append(
-                {
-                    "code": "SKU_SPELLING_TYPO",
-                    "match": bad_sku,
-                    "reason": f"瓶贴/文案商品代号拼写错误：检测到 '{bad_sku}'（正确应为 '{right_sku}'）。",
-                }
-            )
-
-    detected_skus = sorted({m.group(1).upper() for m in SKU_TOKEN_RE.finditer(combined_text) if m.group(1).upper() in sku_map})
-    for sk in detected_skus:
-        spec_lbl = sku_map[sk]["spec_label"]
-        expected_mg = re.match(r"(\d+)\s*mg", spec_lbl, re.I)
-        if expected_mg:
-            mg_val = expected_mg.group(1)
-            wrong_mg = re.search(rf"\b{sk}\s*[-:]?\s*(\d+)\s*mg\b", combined_text, re.I)
-            if wrong_mg and wrong_mg.group(1) != mg_val:
-                hard_violations.append(
-                    {
-                        "code": "SKU_MG_MISMATCH",
-                        "match": wrong_mg.group(0),
-                        "reason": f"规格毫克数不符：{sk} 标准规格为 {spec_lbl}，文案误写为 {wrong_mg.group(1)}mg。",
-                    }
-                )
+    scan = scan_deterministic_compliance_and_duplicates(
+        reg,
+        site_id=site_id,
+        combined_text=combined_text,
+        page_name_used=page_name_used,
+        md5_hex=md5_hex,
+        phash_hex=phash_hex,
+    )
+    hard_violations: list[dict[str, str]] = list(scan["hard_violations"])
+    soft_penalties: list[dict[str, str]] = list(scan["soft_penalties"])
+    detected_skus: list[str] = list(scan["detected_skus"])
 
     # ---- Optional Dual-Protocol LLM Vision Check ----
     router = LLMRouter(settings)
@@ -403,32 +265,6 @@ def audit_and_prepare_link_package(
         ai_l2b=ai_l2b_raw,
     )
 
-    # Unconditional pHash + MD5 anti-theft gate against active `intel_creatives`
-    active_peers = con.execute(
-        "SELECT id, page_name, md5, phash FROM intel_creatives WHERE archived = 0"
-    ).fetchall()
-    for peer_row in active_peers:
-        peer_md5 = str(peer_row["md5"] or "").strip()
-        peer_ph = str(peer_row["phash"] or "").strip()
-        peer_sim = (
-            1.0
-            if (peer_md5 and peer_md5 == md5_hex)
-            else (
-                phash_similarity(phash_hex, peer_ph)
-                if (phash_hex and peer_ph and peer_ph != "0000000000000000")
-                else 0.0
-            )
-        )
-        if peer_sim > 0.88:
-            hard_violations.append(
-                {
-                    "code": "DIRECT_PEER_IMAGE_THEFT",
-                    "match": f"同行原图 #{peer_row['id']} ({peer_row['page_name'] or 'Peer'} · 相似度 {peer_sim*100:.1f}%)",
-                    "reason": "防盗图硬拦截：严禁直接上传未重构的外部同行原图占测试槽！请先对照同行长寿图更换台面、视角与本站品牌瓶贴后再上传。",
-                }
-            )
-            break
-
     phase = phase_info["phase"]
     pass_line = float(phase_info["dynamic_pass_score"])
 
@@ -468,7 +304,7 @@ def audit_and_prepare_link_package(
     saved_path.write_bytes(image_bytes)
 
     draft_id = f"DRAFT_{site_id}_{uuid.uuid4().hex[:10]}"
-    lifecycle = "HARD_BLOCKED" if hard_violations else "READY_FOR_LINK"
+    lifecycle = "HARD_BLOCKED" if hard_violations else "DRAFT"
 
     optimized_copy = (ai_resp or {}).get("optimized_copy") or {
         "primary_text": (
@@ -663,7 +499,14 @@ def confirm_and_issue_store_link(
         (cv["site_id"], cv["file_md5"], landing_type, landing_value),
     ).fetchone()
     if dup:
-        con.execute("DELETE FROM creatives_vault WHERE global_cr_id = ?", (draft_cr_id,))
+        con.execute(
+            """
+            DELETE FROM creatives_vault
+            WHERE (global_cr_id = ?)
+               OR (site_id = ? AND created_by_user_id = ? AND file_md5 = ? AND store_cr_code IS NULL AND lifecycle_state = 'DRAFT' AND global_cr_id <> ?)
+            """,
+            (draft_cr_id, cv["site_id"], user_id, cv["file_md5"], dup["global_cr_id"]),
+        )
         if linked_lab_id:
             con.execute(
                 "UPDATE creative_lab_analyses SET spawned_global_cr_id = ? WHERE analysis_id = ?",
@@ -734,7 +577,7 @@ def confirm_and_issue_store_link(
             suggested_ad_name = ?,
             tracking_url = ?,
             is_exploration_bypass = ?,
-            lifecycle_state = 'LINK_ISSUED'
+            lifecycle_state = 'TESTING_ABO'
         WHERE global_cr_id = ?
         """,
         (
@@ -753,6 +596,18 @@ def confirm_and_issue_store_link(
             1 if use_exploration_bypass else 0,
             draft_cr_id,
         ),
+    )
+    con.execute(
+        """
+        DELETE FROM creatives_vault
+        WHERE site_id = ?
+          AND created_by_user_id = ?
+          AND file_md5 = ?
+          AND store_cr_code IS NULL
+          AND lifecycle_state = 'DRAFT'
+          AND global_cr_id <> ?
+        """,
+        (cv["site_id"], user_id, cv["file_md5"], global_cr_id),
     )
     if linked_lab_id:
         con.execute(
