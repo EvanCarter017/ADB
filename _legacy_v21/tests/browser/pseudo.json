@@ -1,0 +1,2329 @@
+[
+{
+"goto": "{BASE}/?lang=xx#/team"
+},
+{
+"wait": 800
+},
+{
+"eval": "window.__scan = async () => { if (!window.__data) { const d = await (await fetch('api/data?lang=en', { cache: 'no-store' })).json(); const set = new Set(); (function walk(v) { if (typeof v === 'string') { if (v.length >= 3) { set.add(v); set.add(v.charAt(0).toUpperCase() + v.slice(1)); } } else if (v && typeof v === 'object') Object.values(v).forEach(walk); })(d); window.__data = [...set].sort((a, b) => b.length - a.length); } const strip = s => { for (const tok of window.__data) s = s.split(tok).join(' '); return s; }; const out = new Set(); const add = (s, where) => { const left = (strip(s.replace(/`[^`]*`/g, ' ')).match(/[A-Za-z]{3,}/g) || []).join(' '); if (left) out.add(where + ': ' + s.trim().replace(/\\s+/g, ' ').slice(0, 100)); }; const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode());) { const p = n.parentElement; if (!p || p.closest('script,style,noscript,[translate=no],select#lang')) continue; if (n.textContent.trim()) add(n.textContent, 'text'); } document.querySelectorAll('[aria-label],[title],[placeholder]').forEach(e => ['aria-label', 'title', 'placeholder'].forEach(a => { if (e.getAttribute(a) && !e.closest('[translate=no]')) add(e.getAttribute(a), a); })); add(document.title.replace('adlab', ''), 'page title'); return [...out]; }; true",
+"note": "scanner installed"
+},
+{
+"expect": "document.documentElement.lang==='en' && /[àéíóú]/.test(document.querySelector('h1').textContent)",
+"note": "the test language is on (needs pseudo_language = true in the sandbox settings)"
+},
+{
+"goto": "{BASE}/?lang=xx#/team"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "team: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/team"
+},
+{
+"wait": 350
+},
+{
+"click": "[data-act=owner-edit]"
+},
+{
+"click": "[data-form=owner] button[type=submit]"
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "team: owner decision form"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b1/today"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site b1, today: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b1/budget"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site b1, budget: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b1/tracking"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site b1, tracking: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b1/funnel"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site b1, funnel: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b1/creatives"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site b1, creatives: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b1/coaching"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site b1, coaching: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b1/upload"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site b1, upload: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b1/today"
+},
+{
+"wait": 350
+},
+{
+"click": "[data-act=toggle]"
+},
+{
+"click": "[data-act=reject-open]"
+},
+{
+"click": "[data-form=reject] button[type=submit]"
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "action expanded, reason form open"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b3/today"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site with failing tracking, today"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b3/tracking"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site with failing tracking, tracking"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b3/budget"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "site with failing tracking, budget"
+},
+{
+"goto": "{BASE}/?lang=xx#/site/b4/coaching"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "novice site, coaching"
+},
+{
+"goto": "{BASE}/?lang=xx#/trainee"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "trainee: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/trainee"
+},
+{
+"wait": 350
+},
+{
+"click": "[data-act=case-skip]"
+},
+{
+"click": "[data-form=forecast] button[type=submit]"
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "trainee: reasoning shown, forecast error"
+},
+{
+"goto": "{BASE}/?lang=xx#/feedback"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "feedback: no plain text left"
+},
+{
+"goto": "{BASE}/?lang=xx#/feedback"
+},
+{
+"wait": 350
+},
+{
+"click": "[data-act=note-open]"
+},
+{
+"click": "#composer-form button[type=submit]"
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "note composer open"
+},
+{
+"goto": "{BASE}/?lang=xx#/sites/new"
+},
+{
+"wait": 350
+},
+{
+"click": "[data-form=site] button[type=submit]"
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "add a site: no plain text left"
+},
+{
+"viewport": [
+390,
+800
+]
+},
+{
+"goto": "{BASE}/?lang=xx#/team"
+},
+{
+"wait": 350
+},
+{
+"expect": "(async()=>{const r=await __scan();return r.length===0||r})()",
+"note": "phone: team"
+},
+{
+"viewport": [
+1440,
+900
+]
+},
+{
+"eval": "(()=>{localStorage.clear();return true})()",
+"note": "nothing remembered in this browser"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"wait": 800
+},
+{
+"eval": "window.__scan = async () => { if (!window.__data) { const d = await (await fetch('api/data?lang=en', { cache: 'no-store' })).json(); const set = new Set(); (function walk(v) { if (typeof v === 'string') { if (v.length >= 3) { set.add(v); set.add(v.charAt(0).toUpperCase() + v.slice(1)); } } else if (v && typeof v === 'object') Object.values(v).forEach(walk); })(d); window.__data = [...set].sort((a, b) => b.length - a.length); } const strip = s => { for (const tok of window.__data) s = s.split(tok).join(' '); return s; }; const out = new Set(); const add = (s, where) => { if (!/[A-Za-z]{3,}/.test(s)) return; const left = (strip(s.replace(/`[^`]*`/g, ' ')).match(/[A-Za-z]{3,}/g) || []).join(' '); if (left) out.add(where + ': ' + s.trim().replace(/\\s+/g, ' ').slice(0, 100)); }; const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode());) { const p = n.parentElement; if (!p || p.closest('script,style,noscript,[translate=no],select#lang')) continue; if (n.textContent.trim()) add(n.textContent, 'text'); } document.querySelectorAll('[aria-label],[title],[placeholder]').forEach(e => ['aria-label', 'title', 'placeholder'].forEach(a => { if (e.getAttribute(a) && !e.closest('[translate=no]')) add(e.getAttribute(a), a); })); add(document.title.replace('adlab', ''), 'page title'); return [...out]; }; true",
+"note": "scanner installed again (the same scan; text without three plain letters in a row is passed over at once)"
+},
+{
+"eval": "\n(() => {\n  const PSEUDO = true;\n  const real = window.fetch.bind(window);\n  window.__patch = null;      // function(data): changes the answer of api/data\n  window.__fake = null;       // function(url, options): a Response to give instead of asking the server, or null\n  window.fetch = async (u, o) => {\n    const own = PSEUDO && String(u).includes('lang=en');   // the scan asking for the server's English texts: always answered by the server\n    if (window.__fake && !own) { const f = window.__fake(String(u), o || {}); if (f) return f; }\n    const r = await real(u, o);\n    const data = String(u).startsWith('api/data') && !(o && o.method) && !String(u).includes('raw');\n    if (data) setTimeout(() => { window.__seen = (window.__seen || 0) + 1; }, 0);\n    if (window.__patch && data && r.ok && !own) {\n      const j = await r.json(); window.__patch(j);\n      return new Response(JSON.stringify(j), { status: 200, headers: { 'Content-Type': 'application/json' } });\n    }\n    return r;\n  };\n  // load the data again and draw the screen again (the language select does exactly that)\n  window.__again = async (patch) => {\n    window.__patch = patch || null;\n    const before = window.__seen || 0;\n    document.getElementById('lang').dispatchEvent(new Event('change', { bubbles: true }));\n    for (let i = 0; i < 100 && (window.__seen || 0) === before; i++) await new Promise(r => setTimeout(r, 30));\n    await new Promise(r => setTimeout(r, 200));\n    return (window.__seen || 0) > before;\n  };\n  return true;\n})()\n",
+"note": "helpers for the added states installed"
+},
+{
+"expect": "document.documentElement.lang==='en' && /[àéíóú]/.test(document.querySelector('h1').textContent)",
+"note": "the test language is still on"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"wait": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team"
+},
+{
+"click": "[data-act=tag-type][data-id=format]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, patterns by format"
+},
+{
+"click": "[data-act=tag-type][data-id=hook]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, patterns by hook"
+},
+{
+"click": "[data-act=tag-type][data-id=angle]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, patterns by angle"
+},
+{
+"click": ".btn[data-act=owner-edit]"
+},
+{
+"click": "[data-form=owner] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, owner form with its error"
+},
+{
+"click": "[data-act=owner-cancel]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, owner form cancelled"
+},
+{
+"click": ".btn[data-act=owner-edit]"
+},
+{
+"fill": [
+"[data-form=owner] textarea",
+"12345"
+]
+},
+{
+"click": "[data-form=owner] button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, owner decision recorded"
+},
+{
+"click": ".saved [data-act=owner-edit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, owner decision being changed"
+},
+{
+"click": "[data-act=owner-cancel]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, back"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"eval": "(()=>{document.querySelectorAll('.action-toggle[aria-expanded=false]').forEach(e=>e.click());return true})()",
+"note": "open all"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, every action open"
+},
+{
+"click": "[data-act=reject-open]"
+},
+{
+"click": "[data-form=reject] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, reason form with its error"
+},
+{
+"fill": [
+"[data-form=reject] textarea",
+"12345 67"
+]
+},
+{
+"click": "[data-form=reject] button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, not doing"
+},
+{
+"click": "[data-act=undo]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, reopened"
+},
+{
+"click": "[data-act=done]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, done"
+},
+{
+"click": "[data-act=toast-undo]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, done taken back from the toast"
+},
+{
+"click": "[data-act=done]",
+"settle": 500
+},
+{
+"click": "[data-act=undo]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, done again and undone"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(o.method==='POST') return new Response(JSON.stringify({error:'409'}),{status:409,headers:{'Content-Type':'application/json'}}); return null};return true})()",
+"note": "server refuses"
+},
+{
+"click": "[data-act=done]",
+"settle": 500
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, a change the server refuses"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(o.method==='POST') return new Response('--',{status:502}); return null};return true})()",
+"note": "server breaks"
+},
+{
+"click": "[data-act=done]",
+"settle": 500
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b1 today, a change the server cannot answer"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/creatives",
+"settle": 150
+},
+{
+"click": "[data-act=verdict][data-id=winner]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 creatives, winner"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/creatives",
+"settle": 150
+},
+{
+"click": "[data-act=verdict][data-id=dud]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 creatives, dud"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/creatives",
+"settle": 150
+},
+{
+"click": "[data-act=verdict][data-id=all]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b5 creatives, all"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/upload",
+"settle": 150
+},
+{
+"click": "[data-form=note] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 upload, empty note refused"
+},
+{
+"fill": [
+"#daynote",
+"12345 67"
+]
+},
+{
+"click": "[data-form=note] button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 upload, note saved"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 coaching, with the note"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b4/upload",
+"settle": 150
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(u.startsWith('upload')) return new Promise(()=>{}); return null};return true})()",
+"note": "upload hangs"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"1,2\\n\"],\"11.x1\",{type:\"text/csv\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload 11.x1"
+},
+{
+"wait": 300
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b4 upload, a file being sent"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/upload",
+"settle": 150
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(u.startsWith('upload')) return new Response('--',{status:413}); return null};return true})()",
+"note": "too large"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"1,2\\n\"],\"22.x1\",{type:\"text/csv\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload 22.x1"
+},
+{
+"wait": 500
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 upload, a file too large"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(u.startsWith('upload')) return new Response('--',{status:500}); return null};return true})()",
+"note": "server breaks"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"1,2\\n\"],\"33.x1\",{type:\"text/csv\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload 33.x1"
+},
+{
+"wait": 500
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 upload, the server breaks"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(u.startsWith('upload')) return new Response(JSON.stringify({results:[]}),{status:200}); return null};return true})()",
+"note": "empty answer"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"1,2\\n\"],\"44.x1\",{type:\"text/csv\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload 44.x1"
+},
+{
+"wait": 500
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 upload, nothing reported back"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(u.startsWith('upload')) return new Response(JSON.stringify({results:[{name:'51.csv',kind:'meta',status:'ok',message:'',date_min:'2026-11-10',date_max:'2026-11-16',warnings:[]},{name:'52.csv',kind:'woo',status:'warn',message:'11',date_min:'2026-11-10',date_max:'2026-11-16',warnings:['22','33.','44!']},{name:'53.csv',kind:'behavior',status:'ok',message:'',warnings:[]},{name:'54.png',kind:'creative',status:'ok',message:'55',warnings:[]},{name:'56.txt',kind:'note',status:'ok',message:'',warnings:[]},{name:'57.csv',kind:'unknown',status:'ok',message:'',warnings:[]},{name:'58.csv',kind:'q7',status:'q8',message:'',warnings:[]},{name:'59.csv',kind:'meta',status:'duplicate',message:'',warnings:[]},{name:'60.csv',kind:'meta',status:'duplicate',message:'61',warnings:[]},{name:'62.csv',kind:'meta',status:'error',message:'',warnings:[]},{name:'63.csv',kind:'meta',status:'error',message:'64。',warnings:['65？','66！']}]}),{status:200}); return null};return true})()",
+"note": "made-up answers"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"1,2\\n\"],\"50.x1\",{type:\"text/csv\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload 50.x1"
+},
+{
+"wait": 600
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(()=>{const t=[...document.querySelectorAll('.results li')].find(l=>l.textContent.includes('63.csv')).querySelector('div p:last-child').textContent;return (/64。/.test(t)&&/65？/.test(t)&&/66！$/.test(t)&&!/[。？！][.]/.test(t))||t})()",
+"note": "a sentence that ends in 。？！ gets no second full stop"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b2 upload, made-up answers of every kind"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/upload",
+"settle": 150
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"12\"],\"12.x1\",{type:\"application/octet-stream\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload 12.x1"
+},
+{
+"wait": 1200
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 upload, a file type not accepted"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"Reporting starts,Reporting ends,Campaign name,Ad set name,Ad name,Amount spent (USD),Impressions,Link clicks,Purchases\\n2026-11-10,2026-11-16,Sales,broad,C012_VID_story_h3_v2,348.11,24810,371,14\\n\"],\"no-ids.csv\",{type:\"text/csv\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload no-ids.csv"
+},
+{
+"wait": 1200
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 upload, an export without IDs"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"Day,Campaign name,Campaign ID,Ad set name,Ad set ID,Ad name,Ad ID,Ad set delivery,Ad set budget,Ad set budget type,Amount spent (USD),Impressions,Reach,Link clicks,Landing page views,Content views,Adds to cart,Checkouts initiated,Purchases,Purchases conversion value\\n2026-11-16,Check campaign,120299000000000001,check set,120299000000000002,C901_IMG_check_h1_v1,120299000000000003,Active,20,Daily,18.40,1500,1300,21,17,15,2,1,1,58.00\\n\"],\"check-export.csv\",{type:\"text/csv\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload check-export.csv"
+},
+{
+"wait": 1200
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 upload, a correct export"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"Day,Campaign name,Campaign ID,Ad set name,Ad set ID,Ad name,Ad ID,Ad set delivery,Ad set budget,Ad set budget type,Amount spent (USD),Impressions,Reach,Link clicks,Landing page views,Content views,Adds to cart,Checkouts initiated,Purchases,Purchases conversion value\\n2026-11-16,Check campaign,120299000000000001,check set,120299000000000002,C901_IMG_check_h1_v1,120299000000000003,Active,20,Daily,18.40,1500,1300,21,17,15,2,1,1,58.00\\n\"],\"check-export.csv\",{type:\"text/csv\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload check-export.csv"
+},
+{
+"wait": 1200
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 upload, the same export again"
+},
+{
+"eval": "(()=>{const dt=new DataTransfer();dt.items.add(new File([\"12345 67\"],\"notes.txt\",{type:\"text/plain\"}));const i=document.getElementById('pick');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+"note": "upload notes.txt"
+},
+{
+"wait": 1200
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "b3 upload, a note file"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team, after uploads"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/trainee",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee"
+},
+{
+"click": "[data-form=case] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, empty answer refused"
+},
+{
+"click": "[data-act=case-skip]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, reasoning without answering"
+},
+{
+"click": "[data-act=case-reset]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, back to the question"
+},
+{
+"fill": [
+"#case-answer",
+"12345 67890 12345"
+]
+},
+{
+"click": "[data-form=case] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, answered"
+},
+{
+"click": "[data-form=forecast] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, forecast without a name"
+},
+{
+"fill": [
+"#fc-who",
+"77"
+]
+},
+{
+"click": "[data-form=forecast] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, forecast without a number"
+},
+{
+"fill": [
+"#fc-who",
+"77"
+]
+},
+{
+"fill": [
+"#fc-value",
+"30"
+]
+},
+{
+"click": "[data-form=forecast] button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, forecast logged"
+},
+{
+"eval": "(()=>{const m=document.getElementById('fc-metric');m.selectedIndex=1;const s=document.getElementById('fc-dir');s.selectedIndex=1;return [m.value,s.value]})()",
+"note": "roas, above"
+},
+{
+"fill": [
+"#fc-value",
+"2"
+]
+},
+{
+"click": "[data-form=forecast] button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, a second forecast, above"
+},
+{
+"eval": "(async()=>(await (await fetch('api/data?lang=en&raw',{cache:'no-store'})).json()).forecasts.map(f=>[f.metric,f.op,f.threshold,f.window_days,f.confidence]))()",
+"note": "stored forecasts"
+},
+{
+"expect": "(async()=>{const f=(await (await fetch('api/data?lang=en&raw',{cache:'no-store'})).json()).forecasts.map(x=>x.op);return (f.length===2&&f.includes('below')&&f.includes('above'))||f})()",
+"note": "the forecast is stored as below / above, whatever the language of the form"
+},
+{
+"click": "[data-act=forecast-del]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, forecast removed"
+},
+{
+"click": "[data-act=toast-undo]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "trainee, removal undone"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/feedback",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback"
+},
+{
+"click": "input[data-req=R1][value=alternative]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, a choice saved"
+},
+{
+"fill": [
+"#reqc-R2",
+"12345"
+]
+},
+{
+"wait": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, a comment saved"
+},
+{
+"eval": "document.querySelector('.req h3').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, composer on an element"
+},
+{
+"click": "#composer-form button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, composer error"
+},
+{
+"fill": [
+"#composer-text",
+"12345 67"
+]
+},
+{
+"click": "#composer-form button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, note stored"
+},
+{
+"click": "[data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, composer for the screen"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, composer closed"
+},
+{
+"click": "[data-act=note-del]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, note deleted"
+},
+{
+"click": "[data-act=toast-undo]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "feedback, deletion undone"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\".board tbody tr\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on .board tbody tr of team"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen team"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\".action\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on .action of site/b1/today"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen site/b1/today"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/budget",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\"tr.pair td\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on tr.pair td of site/b1/budget"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen site/b1/budget"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/tracking",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\".checks li h3\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on .checks li h3 of site/b3/tracking"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen site/b3/tracking"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/funnel",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\".funnel-step h3\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on .funnel-step h3 of site/b1/funnel"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen site/b1/funnel"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/creatives",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\"main tbody tr td\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on main tbody tr td of site/b1/creatives"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen site/b1/creatives"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/trainee",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\".case p\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on .case p of trainee"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen trainee"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\".chart svg\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on .chart svg of site/b1/today"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen site/b1/today"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\".refline\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on .refline of site/b1/today"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen site/b1/today"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "document.querySelector(\".decision p\").dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true}))",
+"note": "alt+click"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer on .decision p of team"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"click": ".rail-foot [data-act=note-open]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "composer for the screen team"
+},
+{
+"click": "[data-act=note-cancel]"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/sites/new",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "add a site"
+},
+{
+"click": "[data-form=site] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "add a site, no name"
+},
+{
+"fill": [
+"#ns-name",
+"77 88"
+]
+},
+{
+"click": "[data-form=site] button[type=submit]"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "add a site, no address"
+},
+{
+"fill": [
+"#ns-site",
+"site3.example"
+]
+},
+{
+"click": "[data-form=site] button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "add a site, address already listed"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(o.method==='POST') return new Response('--',{status:503}); return null};return true})()",
+"note": "server breaks"
+},
+{
+"fill": [
+"#ns-site",
+"11.22"
+]
+},
+{
+"click": "[data-form=site] button[type=submit]",
+"settle": 500
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "add a site, the server breaks"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(o.method==='POST') return new Promise(()=>{}); return null};return true})()",
+"note": "server does not answer"
+},
+{
+"fill": [
+"#ns-site",
+"11.33"
+]
+},
+{
+"click": "[data-form=site] button[type=submit]",
+"settle": 400
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "add a site, being added"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/sites/new",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "add a site, form again"
+},
+{
+"fill": [
+"#ns-site",
+"https://www.11-22.example/shop?x=1"
+]
+},
+{
+"click": "[data-form=site] button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "add a site, added"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "team with the new site"
+},
+{
+"click": ".board tbody tr:last-child a.site-link"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "new site, upload"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(o.method==='POST') return new Response(JSON.stringify({error:'409'}),{status:409}); return null};return true})()",
+"note": "server refuses"
+},
+{
+"click": "[data-act=site-remove]",
+"settle": 500
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "new site, removal refused by the server"
+},
+{
+"click": "[data-act=site-remove]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "new site, removed"
+},
+{
+"click": "[data-act=toast-undo]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "new site, back from the toast"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"click": ".board tbody tr:last-child a.site-link"
+},
+{
+"click": "[data-act=site-remove]",
+"settle": 500
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(o.method==='POST') return new Response(JSON.stringify({error:'409'}),{status:409}); return null};return true})()",
+"note": "server refuses"
+},
+{
+"click": "[data-act=toast-undo]",
+"settle": 500
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "new site, removed again, undo refused"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => { const [a, b, c, e, f] = d.sites; const all = d.sites.flatMap(s => s.gaps || []); const plainGap = all.find(g => g.kind !== 'margin'), marginGap = all.find(g => g.kind === 'margin'); a.stale_days = 1; b.stale_days = 3; a.tracking.health = 'warn'; a.gaps = [{ kind: plainGap.kind, what: plainGap.what, detail: plainGap.detail }, { what: '11', detail: '22' }, { kind: marginGap.kind, what: marginGap.what, detail: marginGap.detail }]; a.econ.margin_assumed = true; a.stage.blockers = []; a.stage.facts.volatility = null; a.stage.reported_stage = 5; a.plan.totals.cap = null; a.analyst_html = '<p>12345</p>'; a.notes = [{ date: '2026-11-15', author: 'zz', text: '123' }, { date: '2026-11-14', author: 'b1', text: '456' }]; a.series[0].purchases = 0; a.series[1].purchases = 1; a.upload.today = []; a.upload.behavior_to = null; a.upload.recent.forEach((x, i) => { if (i < 4) { x.message = ''; x.status = ['ok', 'warn', 'error', 'duplicate'][i]; } if (i === 4) x.kind = 'q7'; if (i === 5) x.kind = 'unknown'; if (i === 6) { x.message = ''; x.status = 'q8'; } }); a.scorecard.focus_area = null; a.scorecard.utm_ok = false; a.recs.forEach((r, i) => {   if (i === 0) r.live = false;   if (i === 1) { r.level = 'campaign'; r.confidence = 'low'; }   if (i === 2) { r.level = 'ad'; r.confidence = 'high'; }   if (i === 3) { r.level = 'q7'; r.confidence = 'q8'; r.entity_name = '78'; r.rule = 'X9'; }   if (i === 4) { r.status = 'rejected'; r.decided_at = '2026-11-17'; r.decision_note = '123'; }   if (i === 5) { r.status = 'done'; r.decided_at = '2026-11-17'; } }); const own = d.sites.flatMap(s => s.recs).filter(r => r.action === 'owner'); if (own[0]) { own[0].status = 'accepted'; own[0].decided_at = '2026-11-17'; own[0].decision_note = ''; } if (own[1]) { own[1].status = 'accepted'; own[1].decided_at = '2026-11-17'; own[1].decision_note = '123'; } const ca = a.plan.campaigns[0]; ca.current_total = (ca.cap || 100) + 55; ca.lifetime = true; ca.type = 'cbo'; ca.rows[0].level = 'campaign'; ca.rows[0].current = null; ca.rows[0].action = 'q7'; b.plan.campaigns.forEach(x => { x.cap = null; x.rows.forEach((r, i) => {   if (i === 0) r.learning = 'learning (inferred)';   if (i === 1) { r.learning = 'out of learning (inferred)'; r.p_target = null; r.p_be = null; }   if (i === 2) { r.learning = 'q7_q8'; r.action = 'hold'; r.reason = ''; }   if (i === 3) { r.learning = null; r.action = 'scale'; }   if (i === 4) { r.learning = 'learning'; r.action = 'cut'; }   if (i === 5) { r.learning = 'out of learning'; } }); }); c.plan.campaigns = []; a.creative.board[1].tags = {}; c.creative.board = []; b.creative.missing_files = ['C1', 'C2']; b.creative.new_ads_7d = 1; b.funnel.pages = []; b.funnel.orders7 = Object.assign(b.funnel.orders7 || {}, { fail_rate: 0.5, failed: 12 }); c.recs = []; f.recs = f.recs.filter(r => r.action === 'owner').concat(f.recs.filter(r => r.action !== 'owner').slice(0, 1)); d.forecasts = [   { id: 901, who: '77', buyer_id: 'b1', metric: 'cpa', op: 'below', threshold: 30, window_days: 7, due: '2026-11-20', confidence: 0.7, resolved: 1, came_true: 1, actual: 28.5 },   { id: 902, who: '77', buyer_id: 'b2', metric: 'roas', op: 'above', threshold: 2, window_days: 1, due: '2026-11-20', confidence: 0.6, resolved: 1, came_true: 0, actual: 1.2 },   { id: 903, who: '77', buyer_id: 'b9', metric: 'ctr', op: 'above', threshold: 2, window_days: 7, due: '2026-11-21', confidence: 0.9, resolved: 0 },   { id: 904, who: '77', buyer_id: 'b3', metric: 'purchases', op: 'below', threshold: 20, window_days: 7, due: '2026-11-21', confidence: 0.8, resolved: 0 },   { id: 905, who: '77', buyer_id: 'b3', metric: 'spend', op: 'above', threshold: 1500, window_days: 1, due: '2026-11-21', confidence: 0.55, resolved: 0 }]; d.calibration = { n: 2, brier: 0.2345, hit_rate: 0.5, table: [{ said: '60–69%', n: 1, happened: 0 }, { said: '70–79%', n: 1, happened: 1 }] }; })",
+"note": "rich data"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b1 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b1 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b1 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b1 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b1 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b1 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b1 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b2 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b2 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b2 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b2 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b2 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b2 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b2 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b3 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b3 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b3 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b3 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b3 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b3 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b3 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b5 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/budget",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b5 budget"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b5 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/funnel",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b5 funnel"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/creatives",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b5 creatives"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b5 coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b5/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b5 upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"eval": "(()=>{document.querySelectorAll('.action-toggle[aria-expanded=false]').forEach(e=>e.click());return true})()",
+"note": "open all"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: b1 today, every action open"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/trainee",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: trainee"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/feedback",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "rich data: feedback"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => { let first = true, own = true; d.sites.forEach(s => (s.recs || []).forEach(r => {   if (r.action === 'owner') { if (own) { own = false; r.status = 'proposed'; } else { r.status = 'accepted'; r.decided_at = '2026-11-17'; r.decision_note = '123'; } }   else if (r.priority === 1 && first) first = false;   else { r.status = 'done'; r.decided_at = '2026-11-17'; } })); d.sites.forEach(s => { s.tracking.health = 'ok'; }); d.calibration = { n: 1, brier: 0.09, hit_rate: 1, table: [{ said: '70–79%', n: 1, happened: 1 }] }; d.tags = []; d.sites[0].series.forEach((x, i) => { x.purchases = i === 3 ? 0 : (x.purchases || 2); }); })",
+"note": "quiet data"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "quiet data: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "quiet data: b1 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "quiet data: b1 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "quiet data: b3 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/tracking",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "quiet data: b3 tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/trainee",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "quiet data: trainee"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => { d.sites.forEach(s => (s.recs || []).forEach(r => { r.status = r.action === 'owner' ? 'accepted' : 'done'; r.decided_at = '2026-11-17'; r.decision_note = '123'; })); d.sites[0].recs = []; d.sites[1].recs = d.sites[1].recs.filter(r => r.action === 'owner'); })",
+"note": "all handled"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "all handled: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "all handled: b1 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b2/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "all handled: b2 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b3/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "all handled: b3 today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {const more=d.sites.slice(0,4).map((s,i)=>Object.assign({},s,{buyer:Object.assign({},s.buyer,{id:'c'+i})}));d.sites=d.sites.slice(0,5).concat(more).slice(0,0); if(!d.sites.length){d.tags=[];d.case=null;}})",
+"note": "0 sites"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "0 sites: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {const more=d.sites.slice(0,4).map((s,i)=>Object.assign({},s,{buyer:Object.assign({},s.buyer,{id:'c'+i})}));d.sites=d.sites.slice(0,5).concat(more).slice(0,2); if(!d.sites.length){d.tags=[];d.case=null;}})",
+"note": "2 sites"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "2 sites: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {const more=d.sites.slice(0,4).map((s,i)=>Object.assign({},s,{buyer:Object.assign({},s.buyer,{id:'c'+i})}));d.sites=d.sites.slice(0,5).concat(more).slice(0,3); if(!d.sites.length){d.tags=[];d.case=null;}})",
+"note": "3 sites"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "3 sites: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {const more=d.sites.slice(0,4).map((s,i)=>Object.assign({},s,{buyer:Object.assign({},s.buyer,{id:'c'+i})}));d.sites=d.sites.slice(0,5).concat(more).slice(0,4); if(!d.sites.length){d.tags=[];d.case=null;}})",
+"note": "4 sites"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "4 sites: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {const more=d.sites.slice(0,4).map((s,i)=>Object.assign({},s,{buyer:Object.assign({},s.buyer,{id:'c'+i})}));d.sites=d.sites.slice(0,5).concat(more).slice(0,6); if(!d.sites.length){d.tags=[];d.case=null;}})",
+"note": "6 sites"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "6 sites: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {const more=d.sites.slice(0,4).map((s,i)=>Object.assign({},s,{buyer:Object.assign({},s.buyer,{id:'c'+i})}));d.sites=d.sites.slice(0,5).concat(more).slice(0,7); if(!d.sites.length){d.tags=[];d.case=null;}})",
+"note": "7 sites"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "7 sites: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {const more=d.sites.slice(0,4).map((s,i)=>Object.assign({},s,{buyer:Object.assign({},s.buyer,{id:'c'+i})}));d.sites=d.sites.slice(0,5).concat(more).slice(0,8); if(!d.sites.length){d.tags=[];d.case=null;}})",
+"note": "8 sites"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "8 sites: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {const more=d.sites.slice(0,4).map((s,i)=>Object.assign({},s,{buyer:Object.assign({},s.buyer,{id:'c'+i})}));d.sites=d.sites.slice(0,5).concat(more).slice(0,9); if(!d.sites.length){d.tags=[];d.case=null;}})",
+"note": "9 sites"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "9 sites: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {d.sites=[d.sites[0]];})",
+"note": "one site"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "one site: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/trainee",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "one site: trainee"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {d.role='buyer'; d.sites=[d.sites[0]]; d.tags=[]; d.choices=[]; d.feedback=[];})",
+"note": "buyer"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "buyer's link: team address"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "buyer's link: today"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/upload",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "buyer's link: upload"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/coaching",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "buyer's link: coaching"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/trainee",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "buyer's link: trainee"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/feedback",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "buyer's link: feedback address"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {d.date=null; d.sites.forEach(s=>{Object.keys(s).forEach(k=>{if(!['buyer','upload','notes','gaps'].includes(k)) delete s[k];});s.status='no_data'; s.as_of=null; s.recs=[]; s.gaps=s.gaps||[]; s.removable=true; s.analyst_html=''; s.notes=[];s.upload={today:[],ads_to:null,orders_to:null,behavior_to:null,recent:[]};});d.tags=[]; d.case=null; d.forecasts=[]; d.calibration={n:0}; d.choices=[];})",
+"note": "empty workspace"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "empty workspace: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/today",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "empty workspace: a site"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/trainee",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "empty workspace: trainee"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/feedback",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "empty workspace: feedback"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/sites/new",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "empty workspace: add a site"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(null)",
+"note": "real data"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "real data again"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(u.startsWith('api/data')) return new Promise(()=>{}); return null};return true})()",
+"note": "data never arrives"
+},
+{
+"eval": "(()=>{const b=document.createElement('button');b.dataset.act='retry';b.hidden=true;document.body.appendChild(b);b.click();b.remove();return true})()",
+"note": "start again"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "loading"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(u.startsWith('api/data')) return new Response('--',{status:500}); return null};return true})()",
+"note": "data fails"
+},
+{
+"eval": "(()=>{const b=document.createElement('button');b.dataset.act='retry';b.hidden=true;document.body.appendChild(b);b.click();b.remove();return true})()",
+"note": "start again"
+},
+{
+"wait": 400
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "could not load"
+},
+{
+"eval": "(()=>{window.__fake=(u,o)=>{if(u.startsWith('api/data')) return new Response(JSON.stringify({error:'11 22.'}),{status:500}); return null};return true})()",
+"note": "data fails"
+},
+{
+"click": "[data-act=retry]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "could not load, in the server's words"
+},
+{
+"eval": "(()=>{window.__fake=null;return true})()",
+"note": "server answers again"
+},
+{
+"click": "[data-act=retry]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "loaded again"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/feedback",
+"settle": 150
+},
+{
+"click": "[data-act=note-open]"
+},
+{
+"fill": [
+"#composer-text",
+"12345 67"
+]
+},
+{
+"click": "#composer-form button[type=submit]",
+"settle": 500
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "a note about a whole screen"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/site/b1/tracking",
+"settle": 150
+},
+{
+"eval": "__again(d => { const [a, b, c, e, f] = d.sites; const all = d.sites.flatMap(s => s.gaps || []); const plainGap = all.find(g => g.kind !== 'margin'), marginGap = all.find(g => g.kind === 'margin'); a.stale_days = 1; b.stale_days = 3; a.tracking.health = 'warn'; a.gaps = [{ kind: plainGap.kind, what: plainGap.what, detail: plainGap.detail }, { what: '11', detail: '22' }, { kind: marginGap.kind, what: marginGap.what, detail: marginGap.detail }]; a.econ.margin_assumed = true; a.stage.blockers = []; a.stage.facts.volatility = null; a.stage.reported_stage = 5; a.plan.totals.cap = null; a.analyst_html = '<p>12345</p>'; a.notes = [{ date: '2026-11-15', author: 'zz', text: '123' }, { date: '2026-11-14', author: 'b1', text: '456' }]; a.series[0].purchases = 0; a.series[1].purchases = 1; a.upload.today = []; a.upload.behavior_to = null; a.upload.recent.forEach((x, i) => { if (i < 4) { x.message = ''; x.status = ['ok', 'warn', 'error', 'duplicate'][i]; } if (i === 4) x.kind = 'q7'; if (i === 5) x.kind = 'unknown'; if (i === 6) { x.message = ''; x.status = 'q8'; } }); a.scorecard.focus_area = null; a.scorecard.utm_ok = false; a.recs.forEach((r, i) => {   if (i === 0) r.live = false;   if (i === 1) { r.level = 'campaign'; r.confidence = 'low'; }   if (i === 2) { r.level = 'ad'; r.confidence = 'high'; }   if (i === 3) { r.level = 'q7'; r.confidence = 'q8'; r.entity_name = '78'; r.rule = 'X9'; }   if (i === 4) { r.status = 'rejected'; r.decided_at = '2026-11-17'; r.decision_note = '123'; }   if (i === 5) { r.status = 'done'; r.decided_at = '2026-11-17'; } }); const own = d.sites.flatMap(s => s.recs).filter(r => r.action === 'owner'); if (own[0]) { own[0].status = 'accepted'; own[0].decided_at = '2026-11-17'; own[0].decision_note = ''; } if (own[1]) { own[1].status = 'accepted'; own[1].decided_at = '2026-11-17'; own[1].decision_note = '123'; } const ca = a.plan.campaigns[0]; ca.current_total = (ca.cap || 100) + 55; ca.lifetime = true; ca.type = 'cbo'; ca.rows[0].level = 'campaign'; ca.rows[0].current = null; ca.rows[0].action = 'q7'; b.plan.campaigns.forEach(x => { x.cap = null; x.rows.forEach((r, i) => {   if (i === 0) r.learning = 'learning (inferred)';   if (i === 1) { r.learning = 'out of learning (inferred)'; r.p_target = null; r.p_be = null; }   if (i === 2) { r.learning = 'q7_q8'; r.action = 'hold'; r.reason = ''; }   if (i === 3) { r.learning = null; r.action = 'scale'; }   if (i === 4) { r.learning = 'learning'; r.action = 'cut'; }   if (i === 5) { r.learning = 'out of learning'; } }); }); c.plan.campaigns = []; a.creative.board[1].tags = {}; c.creative.board = []; b.creative.missing_files = ['C1', 'C2']; b.creative.new_ads_7d = 1; b.funnel.pages = []; b.funnel.orders7 = Object.assign(b.funnel.orders7 || {}, { fail_rate: 0.5, failed: 12 }); c.recs = []; f.recs = f.recs.filter(r => r.action === 'owner').concat(f.recs.filter(r => r.action !== 'owner').slice(0, 1)); d.forecasts = [   { id: 901, who: '77', buyer_id: 'b1', metric: 'cpa', op: 'below', threshold: 30, window_days: 7, due: '2026-11-20', confidence: 0.7, resolved: 1, came_true: 1, actual: 28.5 },   { id: 902, who: '77', buyer_id: 'b2', metric: 'roas', op: 'above', threshold: 2, window_days: 1, due: '2026-11-20', confidence: 0.6, resolved: 1, came_true: 0, actual: 1.2 },   { id: 903, who: '77', buyer_id: 'b9', metric: 'ctr', op: 'above', threshold: 2, window_days: 7, due: '2026-11-21', confidence: 0.9, resolved: 0 },   { id: 904, who: '77', buyer_id: 'b3', metric: 'purchases', op: 'below', threshold: 20, window_days: 7, due: '2026-11-21', confidence: 0.8, resolved: 0 },   { id: 905, who: '77', buyer_id: 'b3', metric: 'spend', op: 'above', threshold: 1500, window_days: 1, due: '2026-11-21', confidence: 0.55, resolved: 0 }]; d.calibration = { n: 2, brier: 0.2345, hit_rate: 0.5, table: [{ said: '60–69%', n: 1, happened: 0 }, { said: '70–79%', n: 1, happened: 1 }] }; d.forecasts[3].window_days = 1; d.sites[0].stage.facts.days_of_data = 1;})",
+"note": "rich data, one day of history, a one-day forecast"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "one day of history: tracking"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/trainee",
+"settle": 150
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "a forecast below, over one day: trainee"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(d => {d.sites=[d.sites[0]]; d.sites[0].recs.forEach((r,i)=>{ r.priority = i===0 ? 1 : 2; if(i===0){ r.status='proposed'; r.live=true; } });})",
+"note": "one site, one action"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "one site with one action today: team"
+},
+{
+"goto": "{BASE}/?lang=xx&fresh=1#/team",
+"settle": 150
+},
+{
+"eval": "__again(null)",
+"note": "real data"
+},
+{
+"expect": "(async()=>{window.__data=null;const r=await __scan();return r.length===0||r})()",
+"note": "real data once more"
+}
+]

@@ -1,0 +1,61 @@
+# Peptides Ad Brain V2.1 — 多肽广告文案与视觉合规安检规则库 (Meta 防炸 BM 预审引擎)
+# 与 config/compliance_rules.json 实时联动，支持热更新。
+
+[[rule]]
+id = "fatal-peptide-drug"
+severity = "high"
+why = "文案或画面明文露出受控多肽化学原名/处方药品牌词，极易触发 Meta 药监风控秒拒登乃至连坐封停 BM。"
+suggest = "立即替换为内部科研代号（如 GLP-3、Research Kit、10-Vial Lyophilized Kit），并对瓶贴敏感药名做高斯模糊或换贴盲标。"
+patterns = [
+  's[e3]m[a4]?glut[i1]d[e3]?',
+  't[i1]rz[e3]p[a4]?t[i1]d[e3]?',
+  'r[e3]t[a4]?trut[i1]d[e3]?',
+  'c[a4]gr[i1]l[i1]nt[i1]d[e3]?',
+  'surv[o0](?:d|v[o0]d)?ut[i1]d[e3]?|surv[o0]t[i1]d[e3]?',
+  '[o0]z[e3]mp[i1]c',
+  'w[e3]g[o0]vy',
+  'm[o0]unj[a4]r[o0]',
+  'z[e3]pb[o0]und',
+  '\bbpc[\s\-_.]*157\b',
+  '\btb[\s\-_.]*500\b',
+  '[i1]p[a4]m[o0]r[e3]l[i1]n',
+  't[e3]s[a4]m[o0]r[e3]l[i1]n',
+  '\bcjc[\s\-_.]*1295\b',
+  'm[e3]l[a4]n[o0]t[a4]n',
+  '\bpt[\s\-_.]*141\b',
+  '\ba[o0]d[\s\-_.]*9604\b',
+  '\b[i1]gf[\s\-_.]*1(?:[\s\-_.]*lr3)?\b',
+]
+
+[[rule]]
+id = "medical-injection-claim"
+severity = "high"
+why = "出现皮下注射、针管针头、剂量用法、人体减重燃脂疗效或处方/FDA 背书，直接触犯 Meta 非法医疗器械及处方药红线。"
+suggest = "彻底删除注射器/剂量/减重承诺字眼，改用合规科研与供应链信任钩子：'Janoshik 99%+ Purity COA · US Domestic 48h Dispatch · Bulk Kit Tiered Pricing'。"
+patterns = [
+  'subcutan[e3][o0]us',
+  '\b[i1]nj[e3]ct(?:[i1][o0]ns?|abl[e3])?\b',
+  '\bsyr[i1]ng[e3]s?\b',
+  '\bn[e3][e3]dl[e3]s?\b',
+  '\bd[o0]s[a4]g[e3]s?\b',
+  'hum[a4]n\s+c[o0]nsumpt[i1][o0]n',
+  'w[e3][i1]ght[\s\-_]*l[o0]ss',
+  'l[o0]s[e3]\s+w[e3][i1]ght',
+  'burn\s+f[a4]t',
+  '[o0]b[e3]s[i1]ty\s+cur[e3]',
+  'fd[a4][\s\-_]*[a4]ppr[o0]v[e3]d',
+  'cl[i1]n[i1]c[a4]l\s+tr[i1][a4]ls?',
+  'pr[e3]scr[i1]pt[i1][o0]n',
+  '\brx[\s\-_]*[o0]nly\b',
+]
+
+[[rule]]
+id = "before-after-personal-attr"
+severity = "high"
+why = "胖瘦身材前后对比、体重数字承诺或暗示读者肥胖问题，极易触发 Meta 个人健康属性违规秒封广告户。"
+suggest = "严禁使用人体身材对比或体重秤画面，请替换为无敏感词冻干西林瓶微距实拍、Janoshik/HPLC 纯度报告或美东/美西本土仓打包实拍。"
+patterns = [
+  '\bbefore\s*(and|&|/)\s*after\b',
+  '\bdrop\s+\d+\s*(lbs?|pounds?|kg)\b',
+  '\b(are|do)\s+you\s+(struggling|suffering|overweight|obese)\b',
+]

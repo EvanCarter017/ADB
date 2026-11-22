@@ -1,0 +1,14 @@
+# Local runtime data & secrets
+/data/
+/config/*.local.json
+/config/
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+/_legacy_v21/data/
+/_legacy_v21/archive/
+/_legacy_v21/reports/
+.DS_Store
+Thumbs.db

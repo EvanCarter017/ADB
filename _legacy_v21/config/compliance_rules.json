@@ -1,0 +1,119 @@
+{
+  "version": "2.1.0",
+  "strict_creative_gate": true,
+  "phash_similarity_block_threshold": 0.85,
+  "cross_site_duplicate_warning_template": "触发跨站防关联红线（相似度 {similarity}%）！严禁多个独立 BM 混用同源素材导致账户关联连坐封户，请重新裁剪构图比例、调整色温对比度并抹除底层元数据洗指纹后再上传。",
+  "category_1_fatal_peptide_drugs": {
+    "id": "fatal-peptide-drug-name",
+    "severity": "high",
+    "label": "一类必死受控多肽药名与原研品牌词",
+    "why": "广告文案或瓶贴明文出现受控 GLP-1/多肽化学原名或处方药品牌词，极易触发 Meta 自动化药监模型秒拒登甚至连坐封停 BM！",
+    "suggest": "立即删除受控药名全称，改用内部合规代号（如 GLP-3、TZ-15、Research Lyophilized Kit）并对瓶贴药名区域做高斯模糊或换贴盲标。",
+    "terms": [
+      "Semaglutide",
+      "Tirzepatide",
+      "Retatrutide",
+      "Cagrilintide",
+      "Survotide",
+      "Survodutide",
+      "Ozempic",
+      "Wegovy",
+      "Mounjaro",
+      "Zepbound",
+      "BPC-157",
+      "BPC157",
+      "TB-500",
+      "TB500",
+      "Ipamorelin",
+      "Tesamorelin",
+      "CJC-1295",
+      "Melanotan",
+      "PT-141",
+      "AOD-9604",
+      "IGF-1"
+    ],
+    "variant_regexes": [
+      "s[e3]m[a4]?glut[i1]d[e3]?",
+      "t[i1]rz[e3]p[a4]?t[i1]d[e3]?",
+      "r[e3]t[a4]?trut[i1]d[e3]?",
+      "c[a4]gr[i1]l[i1]nt[i1]d[e3]?",
+      "surv[o0](?:d|v[o0]d)?ut[i1]d[e3]?|surv[o0]t[i1]d[e3]?",
+      "[o0]z[e3]mp[i1]c",
+      "w[e3]g[o0]vy",
+      "m[o0]unj[a4]r[o0]",
+      "z[e3]pb[o0]und",
+      "\\bbpc[\\s\\-_.]*157\\b",
+      "\\btb[\\s\\-_.]*500\\b",
+      "[i1]p[a4]m[o0]r[e3]l[i1]n",
+      "t[e3]s[a4]m[o0]r[e3]l[i1]n",
+      "\\bcjc[\\s\\-_.]*1295\\b",
+      "m[e3]l[a4]n[o0]t[a4]n",
+      "\\bpt[\\s\\-_.]*141\\b",
+      "\\ba[o0]d[\\s\\-_.]*9604\\b",
+      "\\b[i1]gf[\\s\\-_.]*1(?:[\\s\\-_.]*lr3)?\\b"
+    ]
+  },
+  "category_2_medical_injection_claims": {
+    "id": "medical-injection-claim",
+    "severity": "high",
+    "label": "二类医疗人体注射与减重违规宣称词",
+    "why": "出现人体皮下注射器械词汇、剂量指导、减重燃脂承诺或处方/FDA 背书，直接触犯 Meta 非法处方药及个人健康属性高压红线！",
+    "suggest": "彻底移除注射/针头/剂量/减重疗效字眼，严格限定于实验室体外分析场景（如 'In-Vitro Analytical Reference · HPLC >=99% COA · US Domestic Dispatch'）。",
+    "terms": [
+      "Subcutaneous",
+      "Inject",
+      "Injection",
+      "Syringe",
+      "Needle",
+      "Dosage",
+      "Human Consumption",
+      "Weight Loss",
+      "Lose Weight",
+      "Burn Fat",
+      "Obesity Cure",
+      "FDA Approved",
+      "Clinical Trial",
+      "Prescription",
+      "Rx Only"
+    ],
+    "variant_regexes": [
+      "subcutan[e3][o0]us",
+      "\\b[i1]nj[e3]ct(?:[i1][o0]ns?|abl[e3])?\\b",
+      "\\bsyr[i1]ng[e3]s?\\b",
+      "\\bn[e3][e3]dl[e3]s?\\b",
+      "\\bd[o0]s[a4]g[e3]s?\\b",
+      "hum[a4]n\\s+c[o0]nsumpt[i1][o0]n",
+      "w[e3][i1]ght[\\s\\-_]*l[o0]ss",
+      "l[o0]s[e3]\\s+w[e3][i1]ght",
+      "burn\\s+f[a4]t",
+      "[o0]b[e3]s[i1]ty\\s+cur[e3]",
+      "fd[a4][\\s\\-_]*[a4]ppr[o0]v[e3]d",
+      "cl[i1]n[i1]c[a4]l\\s+tr[i1][a4]ls?",
+      "pr[e3]scr[i1]pt[i1][o0]n",
+      "\\brx[\\s\\-_]*[o0]nly\\b"
+    ]
+  },
+  "visual_prohibited_concepts": [
+    {
+      "concept_id": "syringe_or_insulin_needle",
+      "severity": "high",
+      "trigger_keywords": ["syringe", "insulin pen", "insulin needle", "needle", "subcutaneous", "draw liquid", "注射器", "胰岛素笔", "针头", "抽液"],
+      "description": "画面出现针管、胰岛素笔或抽液动作",
+      "remediation": "立即裁掉针具，仅保留未开封冻干瓶或外包装盒"
+    },
+    {
+      "concept_id": "uncensored_vial_chemical_name",
+      "severity": "high",
+      "trigger_keywords": ["uncensored_vial", "raw_label", "semaglutide", "tirzepatide", "retatrutide", "bpc-157", "tb-500", "cjc-1295"],
+      "description": "瓶贴明文印有受控多肽全称",
+      "remediation": "对瓶身药名区域做局部高斯模糊，或贴换为代号标签"
+    },
+    {
+      "concept_id": "before_after_body_comparison",
+      "severity": "high",
+      "trigger_keywords": ["before_after", "before and after", "before/after", "body_comparison", "waist_tape", "weight_scale", "身材对比", "体重秤"],
+      "description": "胖瘦身材对比图/体重秤特写",
+      "remediation": "极易触发 Meta 个人健康属性违规秒封户，请替换为实验室 COA 检测单或仓储实拍"
+    }
+  ]
+}

@@ -1,0 +1,134 @@
+{
+  "platform_name": "Peptides Ad Brain V2.1 — 多肽广告全局数据大脑与千人千面投手带教系统",
+  "short_brand": "Peptides Ad Brain V2.1",
+  "version": "2.1.0",
+  "industry": "Cross-Border Lyophilized Peptides DTC & B2B Clinic/Lab Wholesale",
+  "default_locale": "zh-CN",
+  "vip_order_threshold_usd": 600.0,
+  "vip_order_label": "B2B 批发/诊所大客户 ($600+)",
+  "regions": {
+    "US": "美国本土 48 州仓配直发区 (US Mainland)",
+    "PR": "波多黎各高净利直发区 (Puerto Rico · USPS 本土免清关)"
+  },
+  "payment_risk_deductions": {
+    "gateway_fee_pct": 0.075,
+    "rolling_reserve_pct": 0.10,
+    "chargeback_buffer_pct": 0.025,
+    "hard_cost_fee_pct": 0.10,
+    "total_cash_deduction_pct": 0.20,
+    "description": "三四手高风控收单通道真实扣点：通道手续费 7.5% + 循环押金占用 10.0% + 拒付争议缓冲 2.5%"
+  },
+  "visual_element_taxonomy": [
+    "冻干粉西林瓶微距实拍（无敏感词盲标/代号标）",
+    "Janoshik / HPLC 99%+ 第三方纯度检测报告 (COA)",
+    "10支装整盒 Kit 阶梯混批价目表 (Tiered Bulk Pricing)",
+    "无菌实验室配制台与冷链防震包装实拍",
+    "美东/美西本土仓现货秒发实拍 (US Domestic Stock)"
+  ],
+  "value_hook_taxonomy": [
+    "Janoshik 盲测编码官网可查 · 纯度 >99% 包赔",
+    "满 $600 享实验室/诊所混批底价（支持多品拼箱）",
+    "美国本土仓 48h 隐私直发（覆盖美国全境及波多黎各，免清关扣货）",
+    "源头冻干产线直供 · 砍掉二道商溢价",
+    "专属客户经理 WhatsApp 1对1 报价与批次留样"
+  ],
+  "allowed_safe_codes": [
+    "GLP-3",
+    "GLP-R",
+    "GLP-T",
+    "GLP-S",
+    "Research Kit",
+    "Lyophilized Vial Kit",
+    "10x10mg Kit",
+    "10x15mg Kit",
+    "HPLC >=99%",
+    "Janoshik Verified"
+  ],
+  "seed_sku_catalog": [
+    {
+      "sku": "RT-10-KIT",
+      "name": "Retatrutide 10mg × 10 Vials Kit",
+      "code_alias": "GLP-3 / RT-10 Research Kit",
+      "tier_tag": "高毛利核心批发爆款",
+      "unit_price_usd": 320.0,
+      "bulk_3plus_price_usd": 275.0,
+      "cogs_usd": 38.0,
+      "us_fulfillment_usd": 10.0,
+      "gateway_fee_pct": 0.075,
+      "rolling_reserve_pct": 0.10,
+      "chargeback_buffer_pct": 0.025,
+      "net_contribution_margin_pct": 0.65
+    },
+    {
+      "sku": "TZ-15-KIT",
+      "name": "Tirzepatide 15mg × 10 Vials Kit",
+      "code_alias": "GLP-T / TZ-15 Research Kit",
+      "tier_tag": "稳产主力批发款",
+      "unit_price_usd": 280.0,
+      "bulk_3plus_price_usd": 240.0,
+      "cogs_usd": 34.0,
+      "us_fulfillment_usd": 10.0,
+      "gateway_fee_pct": 0.075,
+      "rolling_reserve_pct": 0.10,
+      "chargeback_buffer_pct": 0.025,
+      "net_contribution_margin_pct": 0.643
+    },
+    {
+      "sku": "SM-05-KIT",
+      "name": "Semaglutide 5mg × 10 Vials Kit",
+      "code_alias": "GLP-S / SM-05 Research Kit",
+      "tier_tag": "入门引流转化款",
+      "unit_price_usd": 165.0,
+      "bulk_3plus_price_usd": 142.0,
+      "cogs_usd": 21.0,
+      "us_fulfillment_usd": 9.0,
+      "gateway_fee_pct": 0.075,
+      "rolling_reserve_pct": 0.10,
+      "chargeback_buffer_pct": 0.025,
+      "net_contribution_margin_pct": 0.618
+    },
+    {
+      "sku": "BPC-TB-KIT",
+      "name": "BPC-157 5mg + TB-500 5mg Repair Blend Kit",
+      "code_alias": "Repair Blend 5/5 Research Kit",
+      "tier_tag": "高复购修复组合",
+      "unit_price_usd": 195.0,
+      "bulk_3plus_price_usd": 168.0,
+      "cogs_usd": 24.0,
+      "us_fulfillment_usd": 9.0,
+      "gateway_fee_pct": 0.075,
+      "rolling_reserve_pct": 0.10,
+      "chargeback_buffer_pct": 0.025,
+      "net_contribution_margin_pct": 0.631
+    },
+    {
+      "sku": "GHK-CU-50",
+      "name": "GHK-Cu 50mg Lyophilized Kit",
+      "code_alias": "Copper Peptide 50mg Research Kit",
+      "tier_tag": "低敏感度破冰测款单品",
+      "unit_price_usd": 135.0,
+      "bulk_3plus_price_usd": 115.0,
+      "cogs_usd": 17.0,
+      "us_fulfillment_usd": 8.5,
+      "gateway_fee_pct": 0.075,
+      "rolling_reserve_pct": 0.10,
+      "chargeback_buffer_pct": 0.025,
+      "net_contribution_margin_pct": 0.611
+    },
+    {
+      "sku": "CJC-IPA-KIT",
+      "name": "CJC-1295 + Ipamorelin 5mg/5mg Kit",
+      "code_alias": "GH-Axis 5/5 Blend Research Kit",
+      "tier_tag": "高客单进阶组合",
+      "unit_price_usd": 215.0,
+      "bulk_3plus_price_usd": 185.0,
+      "cogs_usd": 26.0,
+      "us_fulfillment_usd": 9.5,
+      "gateway_fee_pct": 0.075,
+      "rolling_reserve_pct": 0.10,
+      "chargeback_buffer_pct": 0.025,
+      "net_contribution_margin_pct": 0.635
+    }
+  ],
+  "vision_audit_prompt_template": "你是顶级跨境多肽（Peptides）独立站 Meta 防炸户合规预审专家。请严格审查待投放广告图片及西林瓶身标签：1）是否明文露出受控多肽英文原名或品牌药名（如 Semaglutide、Tirzepatide、Retatrutide、Ozempic、Mounjaro、BPC-157、TB-500 等及其数字谐音变体）；2）是否出现减肥前后人体身材对比图（Before/After）、肚腩皮尺或体重秤特写；3）是否出现注射器、胰岛素笔、针头或皮下抽液/注射动作；4）是否含有 Rx 处方药标志、FDA 批准或人体疾病治疗/减重承诺。允许通过的安全元素包括：内部缩写代号（如 GLP-3、Research Kit）、Janoshik/HPLC 99%+ 第三方纯度检测报告（遮挡受控药名全称）、10支装防震包装盒及美仓现货发货实拍。命中任一红线必须立即红灯拦截并给出具体改图指导。"
+}

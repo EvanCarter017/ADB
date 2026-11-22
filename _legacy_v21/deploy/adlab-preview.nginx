@@ -1,0 +1,28 @@
+# adlab pages: public port 8765 -> loopback service on 58765 (synthetic sandbox, open access).
+#
+# Install:  sudo cp deploy/adlab-preview.nginx /etc/nginx/sites-available/adlab-preview
+#           sudo ln -s /etc/nginx/sites-available/adlab-preview /etc/nginx/sites-enabled/
+#           sudo nginx -t && sudo systemctl reload nginx
+#           sudo ufw allow 8765/tcp
+#
+# Before real data is served here, ask for a password (and raise the size limit for videos):
+#     auth_basic "adlab";
+#     auth_basic_user_file /etc/nginx/adlab.htpasswd;     # sudo htpasswd -c /etc/nginx/adlab.htpasswd <name>
+#     client_max_body_size 400m;
+# and move it to HTTPS: a password over plain HTTP can be read on the way.
+server {
+    listen 8765;
+    listen [::]:8765;
+    server_name _;
+    client_max_body_size 100m;
+
+    # The redesign was reviewed at /prototype/ for a few hours; it now is the application at /.
+    location ^~ /prototype { return 302 /; }
+
+    location / {
+        # The service compares Origin with Host to refuse uploads posted from other websites.
+        proxy_set_header Host $http_host;
+        proxy_read_timeout 300s;
+        proxy_pass http://127.0.0.1:58765;
+    }
+}

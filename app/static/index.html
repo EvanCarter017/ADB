@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>广告投放工作台 · V3.1</title>
+  <link rel="stylesheet" href="/static/styles.css?v=318">
+</head>
+<body>
+  <!-- Login View -->
+  <div id="login-view" class="login-shell">
+    <form id="login-form" class="login-card">
+      <div class="login-logo">
+        <div class="login-badge">AB</div>
+        <div>
+          <div style="font-size: 17px; font-weight: 600;">广告投放工作台 · V3.1</div>
+          <div class="small muted">美西统一结算 · 双流周期报告 · 本地双螺旋记忆</div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="login-username">账号或投手短码</label>
+        <input id="login-username" class="input" type="text" placeholder="例如 admin / GH / MG" autocomplete="username" required>
+      </div>
+      <div class="field">
+        <label for="login-password">密码</label>
+        <input id="login-password" class="input" type="password" placeholder="输入密码" autocomplete="current-password" required>
+      </div>
+      <div id="login-error" class="banner-err is-hidden"></div>
+      <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content: center; padding: 9px 14px;">登录工作台</button>
+
+      <div class="recessed-box">
+        <div class="small muted">快捷填入（主管 <span class="mono">peptides888</span> · 技术运维 <span class="mono">tech888</span> · 投手 <span class="mono">buyer123</span>）：</div>
+        <div id="quick-accounts" class="quick-accounts"></div>
+      </div>
+    </form>
+  </div>
+
+  <!-- Main Workspace -->
+  <div id="app-shell" class="is-hidden">
+    <header class="app-topbar">
+      <div class="brand-group">
+        <div class="login-badge" style="width: 32px; height: 32px; font-size: 13px;">AB</div>
+        <div>
+          <div class="brand-title">广告投放工作台 <span class="pill-tag">V3.1</span></div>
+        </div>
+        <span id="user-role-pill" class="pill-ok"></span>
+      </div>
+
+      <div class="topbar-right">
+        <div id="dual-clock-pill" class="clock-capsule" title="恒定 24 小时结算周期：固定美西 UTC-8 00:00（每日北京时间 16:00）切日，无冬夏令时变动">
+          <span class="pt-strong" id="clock-pt">--:-- PT</span>
+          <span class="sep">|</span>
+          <span id="clock-bjt">--:-- 北京</span>
+          <span class="sep">|</span>
+          <span id="clock-countdown" class="muted">计算中…</span>
+        </div>
+
+        <select id="admin-preview-select" class="input is-hidden" style="width: auto; padding: 5px 10px; font-size: 12px;" title="主管可随时切换预览任意投手个人看板">
+          <option value="">切换预览投手视角…</option>
+        </select>
+
+        <button type="button" id="btn-open-onboarding" class="lumi-btn lumi-btn--tonal lumi-btn--small">操作指南</button>
+        <button type="button" id="btn-logout" class="lumi-btn lumi-btn--small">退出</button>
+      </div>
+    </header>
+
+    <nav class="nav-ribbon">
+      <div id="nav-tabs" class="nav-tabs" role="tablist"></div>
+      <div id="anchor-hint-bar" class="small muted"></div>
+    </nav>
+
+    <main id="app-main" class="app-main"></main>
+  </div>
+
+  <!-- Global Right-Slide Evidence Drawer -->
+  <div id="evidence-drawer" class="drawer-backdrop is-hidden">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <div class="section-title">判断依据与源数据明细</div>
+          <div class="small muted">每条结论均可追溯至原始报表、订单与访客记录</div>
+        </div>
+        <button type="button" id="btn-close-evidence" class="lumi-btn lumi-btn--small">关闭</button>
+      </div>
+      <div id="evidence-drawer-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <!-- Global Right-Slide Onboarding Manual Drawer -->
+  <div id="onboarding-drawer" class="drawer-backdrop is-hidden">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <div class="section-title">📖 新手零基础操作手册（3 分钟上手）</div>
+          <div class="small muted">点击每一步下方按钮可直接跳去对应功能页</div>
+        </div>
+        <button type="button" id="btn-close-onboarding" class="lumi-btn lumi-btn--small">关闭</button>
+      </div>
+      <div id="onboarding-drawer-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <!-- Reusable Modal (Creative Preview / SKU Remix Confirmation / SKU Sheet Column Mapping) -->
+  <div id="global-modal" class="modal-backdrop is-hidden">
+    <div class="modal-card">
+      <div class="row-between">
+        <div id="modal-title" class="section-title"></div>
+        <button type="button" id="btn-close-modal" class="lumi-btn lumi-btn--small">关闭</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast is-hidden"></div>
+
+  <script src="/static/app.js?v=325"></script>
+</body>
+</html>

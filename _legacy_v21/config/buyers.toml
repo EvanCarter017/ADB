@@ -1,0 +1,13 @@
+# Peptides Ad Brain V2.1 — 真实站点与投手配置表（无 Mock 数据）
+# 可直接在网页「添加站点」创建，或运行 `python -m adlab site add`
+
+[[buyer]]
+id = "b1"
+name = "Evan"
+site = "vialcoveplus.com"
+ad_account_id = ""
+pixel_id = ""
+timezone = "America/New_York"
+experience = "novice"
+# gross_margin_pct = 0.64   # <- 请由超管确认扣除高风控通道费后的真实净贡献毛利率；未设置前按默认假设标黄提示
+product = "Lyophilized Research Peptides Kits (US & PR)"

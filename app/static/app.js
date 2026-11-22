@@ -1,0 +1,4769 @@
+/* Peptides Ad Brain V3.1 — Plain-Language Frontend Controller (Zero External CDN) */
+(() => {
+  "use strict";
+
+  const STATE = {
+    user: null,
+    wb: null,
+    cockpit: null,
+    adminCharts: null,
+    adlibBoard: null,
+    activeTab: null,
+    previewUserId: "",
+    cockpitRange: "7d_pt",
+    cockpitSubtab: "actions",
+    cockpitReportIdx: 0,
+    adminChartDays: 14,
+    // Creative Lab & Link Gen prefill bridge
+    labMode: "PRE_LAUNCH_DRAFT",
+    labLastResult: null,
+    labHistory: [],
+    linkPrefill: null,
+    linkDraftAudit: null,
+    linkIssuedResult: null,
+    // Review Hub state
+    reviewSessions: [],
+    reviewRecommendations: null,
+    reviewAskMode: "deep",
+    reviewWarmTimer: null,
+    activeSession: null,
+    reviewMountedSelection: null,
+    playbookDraft: null,
+    // Dual-Leaderboard 4-Tab War Room state (Default Tab 1, strictly sorted by score, NEVER by visit rate!)
+    hrActiveTab: "tab1",
+    hrSiteFilter: "",
+    hrCountryFilter: "",
+    hrSearch: "",
+    hrOnlyPromote: false,
+    hrShowUnverified: false,
+    lbSortKey: "score_personal",
+    lbSortAsc: false,
+    lbSearch: "",
+    lbCountry: "",
+    lbState: "",
+    // Upload receipt
+    csvReceipt: null,
+    // SKU sheet preview cache & currency/filter state
+    skuPreviewData: null,
+    skuCurrencyView: "USD",
+    skuSearch: "",
+    skuFilter: "ALL",
+    // TECH console & Competitor Intel Gallery state
+    techOverview: null,
+    intelGallery: null,
+    intelFilterCat: "",
+    intelFilterFunnel: "",
+    intelFilterCountry: "",
+    intelFilterMinDays: 0,
+    intelFilterStarred: false,
+    intelSearch: "",
+    intelSortBy: "days",
+    // Evidence drawer lookup store
+    evidenceMap: new Map(),
+    evidenceSeq: 0,
+    // Selected ad/creative checkboxes
+    selectedAdsForReview: new Set(),
+    clockTimer: null,
+  };
+
+  const ADMIN_TABS = [
+    { key: "overview", label: "全盘数据总览" },
+    { key: "creatives_sku", label: "全队素材与行情选品" },
+    { key: "adlib", label: "🖼️ 外部爆款情报库" },
+    { key: "review_rules", label: "全盘复盘与规则进化" },
+    { key: "config", label: "系统与货盘配置" },
+  ];
+
+  const TECH_TABS = [
+    { key: "tech_scrapers", label: "🔧 采集管道与密钥运维" },
+    { key: "tech_ai", label: "🤖 OpenAI 引擎配置" },
+    { key: "tech_health", label: "🩺 站点导入与埋点健康度" },
+  ];
+
+  const BUYER_TABS = [
+    { key: "my_cockpit", label: "我的个人数据看板" },
+    { key: "today_tasks", label: "今日上传与任务指引" },
+    { key: "creative_lab", label: "素材解析与改优" },
+    { key: "issue_link", label: "生成投放链接" },
+    { key: "campaigns_creatives", label: "计划与素材表现" },
+    { key: "my_review_growth", label: "个人复盘与成长诊断" },
+  ];
+
+  // ---- Utilities ----
+  function esc(v) {
+    return String(v ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatInlineMd(rawLine) {
+    return esc(rawLine || "")
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, '<code class="mono" style="background:rgba(37,99,235,0.08);padding:1px 5px;border-radius:4px;">$1</code>');
+  }
+
+  function renderSimpleMd(text) {
+    const normalized = String(text || "")
+      .replace(/^([-*])\s*\r?\n\s*/gm, "$1 ")
+      .replace(/([^\r\n])\s+([*-]\s+(?:\*\*)?[①②③④⑤1-9])/g, "$1\n$2");
+    const lines = normalized.split(/\r?\n/);
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      // Parse Markdown Table block
+      if (trimmed.startsWith("|") && trimmed.endsWith("|") && i + 1 < lines.length && /^\s*\|[\s:\-|]+\|\s*$/.test(lines[i + 1])) {
+        const headers = trimmed.slice(1, -1).split("|").map(c => formatInlineMd(c.trim()));
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length && lines[i].trim().startsWith("|") && lines[i].trim().endsWith("|")) {
+          const cells = lines[i].trim().slice(1, -1).split("|").map(c => formatInlineMd(c.trim()));
+          bodyRows.push(`<tr>${cells.map(c => `<td>${c}</td>`).join("")}</tr>`);
+          i++;
+        }
+        out.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${bodyRows.join("")}</tbody></table></div>`);
+        continue;
+      }
+      if (/^#{1,4}\s+/.test(trimmed)) {
+        out.push(`<div class="md-h3">${formatInlineMd(trimmed.replace(/^#{1,4}\s+/, ""))}</div>`);
+      } else if (/^[-*]\s+/.test(trimmed)) {
+        out.push(`<div style="padding-left:10px;">• ${formatInlineMd(trimmed.replace(/^[-*]\s+/, ""))}</div>`);
+      } else if (trimmed === "") {
+        out.push(`<div style="height:4px;"></div>`);
+      } else {
+        out.push(`<div>${formatInlineMd(line)}</div>`);
+      }
+      i++;
+    }
+    return out.join("");
+  }
+
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.remove("is-hidden");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.add("is-hidden"), 3200);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, { credentials: "same-origin", ...opts });
+    const ct = res.headers.get("content-type") || "";
+    const data = ct.includes("application/json") ? await res.json() : await res.text();
+    if (!res.ok) {
+      const detail = typeof data === "object" && data ? data.detail || JSON.stringify(data) : String(data);
+      throw new Error(detail || `请求失败 (${res.status})`);
+    }
+    return data;
+  }
+
+  function registerEvidence(trace) {
+    if (!trace) return "";
+    const id = "ev_" + (++STATE.evidenceSeq);
+    STATE.evidenceMap.set(id, trace);
+    return id;
+  }
+
+  function evidenceBtnHtml(trace, label = "依据") {
+    if (!trace) return "";
+    const id = registerEvidence(trace);
+    return `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-evid="${id}">${esc(label)}</button>`;
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(() => toast("已复制到剪贴板"));
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      toast("已复制到剪贴板");
+    }
+  }
+
+  // ---- Global Drawers & Modal ----
+  function openEvidenceDrawer(trace) {
+    if (!trace) return;
+    const body = document.getElementById("evidence-drawer-body");
+    const formulas = (trace.formula_breakdown || []).map(f => `
+      <tr>
+        <td>${esc(f.label)}</td>
+        <td class="mono">${esc(f.raw_value)}</td>
+        <td class="mono">${f.contribution !== undefined ? esc(f.contribution) : "-"}</td>
+      </tr>
+    `).join("");
+
+    const ads = (trace.cited_ads || []).map(a => `
+      <tr>
+        <td>
+          <div><strong>${esc(a.ad_name || a.campaign_name)}</strong> ${a.is_legacy_plus8 ? '<span class="pill-warn">存量+8时区户</span>' : ""}</div>
+          <div class="small muted mono">${esc(a.ad_id || "-")} · 批次 ${esc(a.batch_id || "-")} · ${esc(a.settlement_date_pt || a.date_range || "")}</div>
+        </td>
+        <td class="mono">$${Number(a.spend_usd || 0).toFixed(2)}</td>
+        <td class="mono">${a.link_clicks || 0} / ${a.click_to_visit_pct || 0}%</td>
+      </tr>
+    `).join("");
+
+    const isAdmin = STATE.user && STATE.user.role === "ADMIN";
+    const orders = (trace.cited_orders || []).map(o => `
+      <tr>
+        <td>
+          <div class="mono"><strong>${esc(o.order_id)}</strong> (${esc(o.country_code)})</div>
+          <div class="small muted">${esc(o.skus_summary || "")} · 账期 ${esc(o.settlement_date_pt || "")}</div>
+        </td>
+        <td><span class="${o.payment_status === "PAID" ? "pill-ok" : "pill-warn"}">${o.payment_status === "PAID" ? "已付款" : "发起结账未付"}</span></td>
+        <td class="mono">$${Number(o.gross_paid_usd || 0).toFixed(2)}${isAdmin && o.acct_net_profit_usd !== undefined ? `<div class="small muted">毛利 $${Number(o.acct_net_profit_usd).toFixed(1)} (${esc(o.cogs_basis_key_used || "")})</div>` : ""}</td>
+      </tr>
+    `).join("");
+
+    const waInquiries = (trace.cited_wa_inquiries || []).map(w => `
+      <tr>
+        <td>
+          <div><strong>${esc(w.customer_tag || w.wa_lead_id)}</strong> · 有效批发询盘 <strong>${w.qualified_leads_cnt || 1}</strong> 人</div>
+          <div class="small muted">${esc(w.note_text || "高意向批发询盘")} · 账期 ${esc(w.settlement_date_pt || "")}</div>
+        </td>
+        <td><span class="${w.converted_status === "PAID" ? "pill-ok" : "pill-tag"}">${w.converted_status === "PAID" ? "已私域成单" : "有效高意向询盘"}</span></td>
+      </tr>
+    `).join("");
+
+    const benchmarks = (trace.cited_benchmarks || []).map(b => `
+      <div class="row-between small">
+        <span class="muted">${esc(b.label)}</span>
+        <span class="mono"><strong>${esc(b.value)}</strong></span>
+      </div>
+    `).join("");
+
+    const vis = trace.cited_visitors || {};
+    body.innerHTML = `
+      <div class="proposal-box">
+        <div class="sub-title">一句话判断依据</div>
+        <div>${esc(trace.summary_reason_cn || "基于系统实时核算数据得出")}</div>
+      </div>
+
+      ${formulas ? `
+      <div class="recessed-box">
+        <div class="sub-title">指标公式与权重拆解</div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>子项</th><th>实测值</th><th>贡献</th></tr></thead><tbody>${formulas}</tbody></table></div>
+      </div>` : ""}
+
+      ${vis.total_n > 0 ? `
+      <div class="recessed-box">
+        <div class="sub-title">进站访客 14 维质量统计</div>
+        <div class="small">${esc(vis.note_cn || `共 ${vis.total_n} 次进站 · 高端旗舰机 ${vis.flagship_device_pct}% · 住宅网络 ${vis.residential_network_pct}% · 深浏览 ${vis.deep_browse_pct}%`)}</div>
+      </div>` : ""}
+
+      ${ads ? `
+      <div>
+        <div class="sub-title" style="margin-bottom:6px;">关联广告结算记录（${trace.cited_ads.length} 条）</div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>广告与账期</th><th>花费</th><th>点击/进站率</th></tr></thead><tbody>${ads}</tbody></table></div>
+      </div>` : ""}
+
+      ${orders ? `
+      <div>
+        <div class="sub-title" style="margin-bottom:6px;">关联订单记录（${trace.cited_orders.length} 笔${isAdmin ? " · 主管完整毛利视图" : " · 投手脱敏视图，已隐藏进价"}）</div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>订单与商品</th><th>状态</th><th>实付金额</th></tr></thead><tbody>${orders}</tbody></table></div>
+      </div>` : ""}
+
+      ${waInquiries ? `
+      <div>
+        <div class="sub-title" style="margin-bottom:6px;">关联 WhatsApp 批发询盘台账（${trace.cited_wa_inquiries.length} 条记录）</div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>询盘客户与备注</th><th>状态</th></tr></thead><tbody>${waInquiries}</tbody></table></div>
+      </div>` : ""}
+
+      ${benchmarks ? `<div class="recessed-box"><div class="sub-title">对照标准与基准</div>${benchmarks}</div>` : ""}
+    `;
+    document.getElementById("evidence-drawer").classList.remove("is-hidden");
+  }
+
+  async function openOnboardingDrawer() {
+    const body = document.getElementById("onboarding-drawer-body");
+    body.innerHTML = `<div class="muted">正在加载新手操作手册…</div>`;
+    document.getElementById("onboarding-drawer").classList.remove("is-hidden");
+    try {
+      const data = await api("/api/onboarding/guide");
+      const isBuyer = STATE.user && STATE.user.role === "BUYER";
+      const stepsHtml = (data.steps || []).map((s, idx) => `
+        <details class="recessed-box" ${idx === 0 ? "open" : ""}>
+          <summary style="cursor:pointer; font-weight:600; font-size:13px;">第 ${s.step} 步：${esc(s.title)}</summary>
+          <div class="small" style="margin-top:8px; line-height:1.6;">${esc(s.summary)}</div>
+          ${isBuyer ? `<div style="margin-top:8px;"><button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-jump-tab="${esc(s.target_tab)}">${esc(s.jump_label)}</button></div>` : ""}
+        </details>
+      `).join("");
+
+      body.innerHTML = `
+        ${stepsHtml}
+        <details class="stage-box">
+          <summary style="cursor:pointer; font-weight:600;">展开阅读完整文字版操作手册</summary>
+          <div class="small" style="margin-top:10px; line-height:1.65;">${renderSimpleMd(data.markdown || "")}</div>
+        </details>
+        ${isBuyer ? `
+        <div class="proposal-box">
+          <div class="row-between">
+            <span class="small">已熟悉基础流程？勾选后首页不再置顶新手提示横幅（顶栏指南按钮随时可点开）。</span>
+            <button type="button" id="btn-mark-onboarding-done" class="lumi-btn lumi-btn--accent lumi-btn--small">我已熟悉基础操作</button>
+          </div>
+        </div>` : ""}
+      `;
+      body.querySelectorAll("[data-jump-tab]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.getElementById("onboarding-drawer").classList.add("is-hidden");
+          switchTab(btn.dataset.jumpTab);
+        });
+      });
+      const doneBtn = document.getElementById("btn-mark-onboarding-done");
+      if (doneBtn) {
+        doneBtn.addEventListener("click", async () => {
+          await api("/api/me/onboarding-complete", { method: "POST" });
+          STATE.user.onboarding_done = true;
+          STATE.user.show_onboarding_banner = false;
+          document.getElementById("onboarding-drawer").classList.add("is-hidden");
+          toast("已关闭首页置顶提示，随时可点击顶栏【📖 新手操作指南】复查");
+          renderActiveTab();
+        });
+      }
+    } catch (err) {
+      body.innerHTML = `<div class="banner-err">${esc(err.message)}</div>`;
+    }
+  }
+
+  function openModal(title, htmlContent) {
+    document.getElementById("modal-title").textContent = title;
+    document.getElementById("modal-body").innerHTML = htmlContent;
+    document.getElementById("global-modal").classList.remove("is-hidden");
+  }
+
+  function closeModal() {
+    document.getElementById("global-modal").classList.add("is-hidden");
+  }
+
+  // ---- Dual Clock Refresh ----
+  async function refreshClock() {
+    try {
+      const c = await api("/api/clock");
+      document.getElementById("clock-pt").textContent = c.pt_display;
+      document.getElementById("clock-bjt").textContent = c.bjt_display;
+      document.getElementById("clock-countdown").textContent = c.cutoff_countdown_cn;
+      const hint = document.getElementById("anchor-hint-bar");
+      if (hint) hint.textContent = c.current_anchor_hint;
+    } catch (_) {}
+  }
+
+  // ---- Authentication & Bootstrap ----
+  async function loadQuickAccounts() {
+    try {
+      const res = await api("/api/auth/accounts-hint");
+      const wrap = document.getElementById("quick-accounts");
+      wrap.innerHTML = (res.accounts || []).map(a => `
+        <button type="button" class="lumi-chip" data-q-user="${esc(a.username)}" data-q-role="${esc(a.role)}">
+          ${esc(a.display_name)} (${esc(a.username)})
+        </button>
+      `).join("");
+      wrap.querySelectorAll("[data-q-user]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.getElementById("login-username").value = btn.dataset.qUser;
+          const r = btn.dataset.qRole;
+          document.getElementById("login-password").value = r === "ADMIN" ? "peptides888" : (r === "TECH" ? "tech888" : "buyer123");
+        });
+      });
+    } catch (_) {}
+  }
+
+  function syncAdminPreviewSelect() {
+    const previewSel = document.getElementById("admin-preview-select");
+    if (!previewSel || !STATE.user) return;
+    if (STATE.user.role === "ADMIN") {
+      previewSel.classList.remove("is-hidden");
+      const activeBuyers = (STATE.wb?.users || []).filter(u => u.role === "BUYER" && u.is_active);
+      if (STATE.previewUserId && !activeBuyers.some(b => b.user_id === STATE.previewUserId)) {
+        STATE.previewUserId = "";
+      }
+      previewSel.innerHTML =
+        `<option value="">主管全局视角</option>` +
+        activeBuyers.map(b =>
+          `<option value="${esc(b.user_id)}" ${STATE.previewUserId === b.user_id ? "selected" : ""}>预览投手：${esc(b.display_name)} (${esc(b.buyer_code)})</option>`
+        ).join("") +
+        `<option value="__MANAGE__">⚙️ 管理成员与站点…</option>`;
+    } else {
+      previewSel.classList.add("is-hidden");
+    }
+  }
+
+  async function loadIntelGalleryData() {
+    const qs = new URLSearchParams();
+    if (STATE.intelFilterCat) qs.set("visual_category", STATE.intelFilterCat);
+    if (STATE.intelFilterFunnel) qs.set("funnel_type", STATE.intelFilterFunnel);
+    if (STATE.intelFilterCountry) qs.set("country", STATE.intelFilterCountry);
+    if (STATE.intelFilterMinDays > 0) qs.set("min_days", String(STATE.intelFilterMinDays));
+    if (STATE.intelFilterStarred) qs.set("starred_only", "true");
+    if (STATE.intelSearch) qs.set("q", STATE.intelSearch);
+    qs.set("sort_by", STATE.intelSortBy || "days");
+    STATE.intelGallery = await api(`/api/intel/gallery?${qs.toString()}`);
+  }
+
+  async function bootstrapWorkspace() {
+    const me = await api("/api/auth/me");
+    STATE.user = me.user;
+    document.getElementById("login-view").classList.add("is-hidden");
+    document.getElementById("app-shell").classList.remove("is-hidden");
+
+    const roleCn = STATE.user.role === "ADMIN" ? "投放主管" : (STATE.user.role === "TECH" ? "技术运维" : "一线投手");
+    document.getElementById("user-role-pill").textContent = `${roleCn} · ${STATE.user.display_name}`;
+
+    const guideBtn = document.getElementById("btn-open-onboarding");
+    if (guideBtn) guideBtn.classList.toggle("is-hidden", STATE.user.role === "TECH");
+
+    if (STATE.user.role === "TECH") {
+      document.getElementById("admin-preview-select")?.classList.add("is-hidden");
+      STATE.techOverview = await api("/api/tech/overview");
+      renderNavTabs();
+      const techDefault = STATE.activeTab && STATE.activeTab.startsWith("tech_") ? STATE.activeTab : "tech_scrapers";
+      await switchTab(techDefault);
+    } else {
+      await refreshWorkbenchData();
+      renderNavTabs();
+      const defaultTab = STATE.user.role === "ADMIN" ? "overview" : "my_cockpit";
+      const validTab = STATE.activeTab && !STATE.activeTab.startsWith("tech_") ? STATE.activeTab : defaultTab;
+      await switchTab(validTab);
+    }
+
+    refreshClock();
+    clearInterval(STATE.clockTimer);
+    STATE.clockTimer = setInterval(refreshClock, 30000);
+  }
+
+  async function refreshWorkbenchData() {
+    if (STATE.user?.role === "TECH") {
+      STATE.techOverview = await api("/api/tech/overview");
+      return;
+    }
+    STATE.wb = await api("/api/workbench");
+    syncAdminPreviewSelect();
+    if (STATE.wb.clock) {
+      document.getElementById("clock-pt").textContent = STATE.wb.clock.pt_display;
+      document.getElementById("clock-bjt").textContent = STATE.wb.clock.bjt_display;
+      document.getElementById("clock-countdown").textContent = STATE.wb.clock.cutoff_countdown_cn;
+      document.getElementById("anchor-hint-bar").textContent = STATE.wb.clock.current_anchor_hint;
+    }
+  }
+
+  function renderNavTabs() {
+    let tabs = BUYER_TABS;
+    if (STATE.user.role === "TECH") {
+      tabs = TECH_TABS;
+    } else if (STATE.user.role === "ADMIN" && !STATE.previewUserId) {
+      tabs = ADMIN_TABS;
+    }
+    const wrap = document.getElementById("nav-tabs");
+    wrap.innerHTML = tabs.map(t => `
+      <button type="button" class="nav-tab ${STATE.activeTab === t.key ? "is-active" : ""}" data-tab="${t.key}">${esc(t.label)}</button>
+    `).join("");
+    wrap.querySelectorAll("[data-tab]").forEach(btn => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+  }
+
+  async function switchTab(tabKey) {
+    STATE.activeTab = tabKey;
+    renderNavTabs();
+    const main = document.getElementById("app-main");
+    main.innerHTML = `<div class="stage-box"><div class="muted">正在加载页面数据…</div></div>`;
+    try {
+      if (tabKey.startsWith("tech_")) {
+        STATE.techOverview = await api("/api/tech/overview");
+      } else if (tabKey === "overview") {
+        STATE.adminCharts = await api(`/api/admin/overview-charts?days=${STATE.adminChartDays}`);
+      } else if (tabKey === "my_cockpit") {
+        const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+        STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
+      } else if (tabKey === "adlib") {
+        await loadIntelGalleryData();
+      } else if (tabKey === "creative_lab") {
+        const h = await api("/api/creative-lab/history");
+        STATE.labHistory = h.history || [];
+        if (!STATE.adlibBoard) STATE.adlibBoard = await api("/api/adlib/formulas");
+      } else if (tabKey === "review_rules" || tabKey === "my_review_growth") {
+        const [s, rec] = await Promise.all([
+          api("/api/review/sessions"),
+          api("/api/review/recommendations"),
+        ]);
+        STATE.reviewSessions = s.sessions || [];
+        STATE.reviewRecommendations = rec;
+        if (!STATE.activeSession && STATE.reviewSessions.length > 0) {
+          const detail = await api(`/api/review/sessions/${STATE.reviewSessions[0].session_id}`);
+          STATE.activeSession = detail.session;
+        }
+      }
+      renderActiveTab();
+    } catch (err) {
+      main.innerHTML = `<div class="banner-err">加载失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderActiveTab() {
+    STATE.evidenceMap.clear();
+    const t = STATE.activeTab;
+    if (t === "tech_scrapers") return renderTechScrapers();
+    if (t === "tech_ai") return renderTechAiConfig();
+    if (t === "tech_health") return renderTechSiteHealth();
+    if (t === "overview") return renderAdminOverview();
+    if (t === "creatives_sku") return renderAdminCreativesAndSku();
+    if (t === "adlib") return renderAdminAdLibrary();
+    if (t === "review_rules") return renderReviewAndMemoryHub(true);
+    if (t === "config") return renderAdminConfig();
+    if (t === "my_cockpit") return renderBuyerCockpit();
+    if (t === "today_tasks") return renderBuyerTodayTasks();
+    if (t === "creative_lab") return renderCreativeLab();
+    if (t === "issue_link") return renderIssueLinkPage();
+    if (t === "campaigns_creatives") return renderBuyerCampaignsCreatives();
+    if (t === "my_review_growth") return renderReviewAndMemoryHub(false);
+  }
+
+  // =========================================================================
+  // ADMIN TAB 1: 全盘数据总览（纯可视化 5 张原生零 CDN 交互图表）
+  // =========================================================================
+  function renderAdminOverview() {
+    const main = document.getElementById("app-main");
+    const c = STATE.adminCharts;
+    if (!c) return;
+    const roi = c.dual_roi_ledger || {};
+
+    // Chart 1 SVG: Daily Spend vs Revenue vs Net ROI
+    const pts = c.chart1_daily_trend || [];
+    const maxVal = Math.max(100, ...pts.map(p => Math.max(p.spend_usd, p.revenue_usd)));
+    const w1 = 620, h1 = 190, padL = 44, padR = 20, padT = 18, padB = 30;
+    const stepX = pts.length > 1 ? (w1 - padL - padR) / (pts.length - 1) : 1;
+    const yMap = v => padT + (h1 - padT - padB) * (1 - v / maxVal);
+    const revLine = pts.map((p, i) => `${(padL + i * stepX).toFixed(1)},${yMap(p.revenue_usd).toFixed(1)}`).join(" ");
+    const spLine = pts.map((p, i) => `${(padL + i * stepX).toFixed(1)},${yMap(p.spend_usd).toFixed(1)}`).join(" ");
+    const xTicks1 = pts.map((p, i) => (i === 0 || i === pts.length - 1 || i % Math.max(1, Math.floor(pts.length / 5)) === 0)
+      ? `<text x="${(padL + i * stepX).toFixed(1)}" y="${h1 - 8}" text-anchor="middle" font-size="11" fill="#5c6a7c">${esc(p.label)}</text>`
+      : "").join("");
+    const dots1 = pts.map((p, i) => {
+      const cx = (padL + i * stepX).toFixed(1);
+      return `
+        <circle class="chart-node" cx="${cx}" cy="${yMap(p.revenue_usd).toFixed(1)}" r="3.5" fill="#15803d"><title>${esc(p.date_pt)} PT · 营收 $${p.revenue_usd} · 花费 $${p.spend_usd} · ROI ${p.net_roi}x</title></circle>
+        <circle class="chart-node" cx="${cx}" cy="${yMap(p.spend_usd).toFixed(1)}" r="3.2" fill="#2563eb"><title>${esc(p.date_pt)} PT · 花费 $${p.spend_usd}</title></circle>
+      `;
+    }).join("");
+
+    // Chart 2 SVG: Horizontal Bars Site/Buyer CPA vs Breakeven
+    const sitesCpa = c.chart2_site_cpa || [];
+    const maxCpa = Math.max(c.breakeven_us_usd * 1.4, ...sitesCpa.map(s => s.actual_cpa_usd || 0), 150);
+    const rowH = 30, h2 = Math.max(140, sitesCpa.length * rowH + 38), w2 = 520, lblW = 148, barMaxW = w2 - lblW - 56;
+    const beX = lblW + (c.breakeven_us_usd / maxCpa) * barMaxW;
+    const bars2 = sitesCpa.map((s, idx) => {
+      const y = 26 + idx * rowH;
+      const val = s.actual_cpa_usd || 0;
+      const bw = val > 0 ? Math.max(6, (val / maxCpa) * barMaxW) : 4;
+      const col = val === 0 ? "#cbd5e1" : (s.beat_breakeven ? "#16a34a" : "#dc2626");
+      const evId = registerEvidence(s.evidence_trace);
+      return `
+        <g class="chart-node" data-evid="${evId}">
+          <text x="${lblW - 8}" y="${y + 13}" text-anchor="end" font-size="11" fill="#17212f">${esc(s.label.slice(0, 16))}</text>
+          <rect x="${lblW}" y="${y + 2}" width="${bw.toFixed(1)}" height="16" rx="4" fill="${col}"><title>${esc(s.label)} · 花费 $${s.spend_usd} · ${s.paid_orders}单 · 单均 ${val ? "$" + val : "暂无"} (点击查看依据)</title></rect>
+          <text x="${(lblW + bw + 6).toFixed(1)}" y="${y + 14}" font-size="11" fill="#17212f">${val ? "$" + val : "0单($" + s.spend_usd + ")"}</text>
+        </g>
+      `;
+    }).join("");
+
+    // Chart 3: Global 5-Step Funnel Waterfall
+    const fSteps = c.chart3_funnel_waterfall || [];
+    const maxF = Math.max(1, fSteps[0]?.count || 1);
+    const funnelHtml = fSteps.map((st, idx) => {
+      const pctBar = idx === 0 ? 100 : Math.max(6, Math.min(100, Math.round(Math.log10(st.count + 1) / Math.log10(maxF + 1) * 100)));
+      const warn = idx === 2 && st.rate_from_prev_pct < 60 || idx === 3 && st.rate_from_prev_pct < 5;
+      return `
+        <div class="funnel-row">
+          <div class="row-between small">
+            <span>${esc(st.stage)}</span>
+            <span class="num"><strong>${st.count.toLocaleString()}</strong> ${idx > 0 ? `（上步转化 ${st.rate_from_prev_pct}%）` : ""}</span>
+          </div>
+          <div class="funnel-track"><div class="funnel-fill ${warn ? "warn" : ""}" style="width:${pctBar}%;"></div></div>
+        </div>
+      `;
+    }).join("");
+
+    // Chart 4 SVG: 4-Quadrant SKU Bubble Chart (Demand Score x Unit Net Profit)
+    const skusB = c.chart4_sku_quadrant || [];
+    const maxProf = Math.max(120, ...skusB.map(b => b.unit_net_profit_usd || 0));
+    const w4 = 520, h4 = 210, pL4 = 42, pB4 = 28, pT4 = 16, pR4 = 18;
+    const x4 = d => pL4 + (Math.min(100, Math.max(0, d)) / 100) * (w4 - pL4 - pR4);
+    const y4 = pr => pT4 + (1 - Math.max(0, pr) / maxProf) * (h4 - pT4 - pB4);
+    const bubbles4 = skusB.map(b => {
+      const cx = x4(b.demand_score).toFixed(1);
+      const cy = y4(b.unit_net_profit_usd).toFixed(1);
+      const r = Math.max(7, Math.min(20, 7 + b.paid_qty * 2.2));
+      const fill = b.low_margin_warning ? "#f59e0b" : (b.demand_score >= 60 ? "#2563eb" : "#64748b");
+      const evId = registerEvidence(b.evidence_trace);
+      return `
+        <g class="chart-node" data-evid="${evId}">
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" fill-opacity="0.72" stroke="#fff" stroke-width="1.5">
+            <title>${esc(b.sku_code)} (${esc(b.name_cn)}) · 需求分 ${b.demand_score} · 单盒净利 $${b.unit_net_profit_usd} (${b.net_margin_pct}%) · 点击查看依据</title>
+          </circle>
+          <text x="${cx}" y="${Number(cy) + 3}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#fff">${esc(b.sku_code)}</text>
+        </g>
+      `;
+    }).join("");
+
+    // Chart 5: Team Active Creatives Spend vs Output Concentration (Single Horse-Race Engine Verdict)
+    const crs5 = c.chart5_creative_concentration || [];
+    const maxSp5 = Math.max(50, ...crs5.map(x => x.spend_usd || 0));
+    const bars5 = crs5.slice(0, 8).map(it => {
+      const pct = Math.max(5, Math.round((it.spend_usd / maxSp5) * 100));
+      const evId = registerEvidence(it.evidence_trace);
+      const pill = it.verdict_color === "ok" ? "pill-ok" : (it.verdict_color === "err" ? "pill-err" : "pill-tag");
+      const cpqiStr = it.cpqi_usd != null ? `CPQI $${it.cpqi_usd}` : "0意向";
+      return `
+        <div class="row-between" style="gap:10px; cursor:pointer;" data-evid="${evId}">
+          <div style="min-width:140px;" class="small"><strong>${esc(it.global_cr_id)}</strong> <span class="muted">(${esc(it.buyer_code)})</span></div>
+          <div style="flex:1;" class="funnel-track"><div class="funnel-fill ${it.verdict_color === "err" ? "warn" : ""}" style="width:${pct}%;"></div></div>
+          <div class="small num" style="min-width:255px; text-align:right;">$${it.spend_usd.toFixed(0)} · ${esc(cpqiStr)} · <span class="${pill}">${esc(it.verdict_badge_cn || `${it.paid_orders}单 / ${it.checkout_users}结账`)}</span></div>
+        </div>
+      `;
+    }).join("");
+
+    const mustDoHtml = (c.top3_must_do || []).length ? `
+      <div class="proposal-box">
+        <div class="row-between">
+          <span class="sub-title">⚡ 今日全盘必办 ${c.top3_must_do.length} 件事（赛马单引擎统一裁决 · 与站会/投手作战台 100% 同源）</span>
+          <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-admin-jump="creatives_skus">进入双榜赛马作战台 →</button>
+        </div>
+        <div class="grid-3">
+          ${c.top3_must_do.map(m => {
+            const pCls = m.action_code === "STOP_NOW" ? "pill-err" : (m.action_code === "SCALE_UP" ? "pill-ok" : "pill-warn");
+            const jumpTab = m.nav_target === "creative_perf" ? "creatives_skus" : (m.target_tab || "creatives_skus");
+            return `
+              <div class="recessed-box small" style="display:flex; flex-direction:column; gap:6px;">
+                <div class="row-between">
+                  <span class="${pCls}">${esc(m.verdict_badge_cn || m.verdict_code)}</span>
+                  <span class="mono muted">${esc(m.buyer_name || "")} · ${esc(m.site_name || "")}</span>
+                </div>
+                <div><strong>${esc(m.ad_name || m.global_cr_id)}</strong></div>
+                <div class="muted">${esc(m.reason_cn || "")}</div>
+                <div style="margin-top:auto;">
+                  <button type="button" class="lumi-btn lumi-btn--small" data-admin-jump="${esc(jumpTab)}">${esc(m.action_label_cn || "去处理 →")}</button>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    ` : "";
+
+    main.innerHTML = `
+      <div class="row-between">
+        <div>
+          <h2 class="section-title">全盘数据总览（美西 PT 结算驾驶舱）</h2>
+          <div class="small muted">统计区间：${esc(c.window_pt)} · 点击图表任意节点可滑出原始数据依据抽屉</div>
+        </div>
+        <div class="lumi-segmented-group">
+          ${[7, 14, 30].map(d => `<button type="button" class="lumi-segmented-btn ${STATE.adminChartDays === d ? "is-active" : ""}" data-chart-days="${d}">近 ${d} 天</button>`).join("")}
+        </div>
+      </div>
+
+      ${mustDoHtml}
+
+      <div class="kpi-grid">
+        <div class="summary-card">
+          <div class="kpi-label">全盘站内 + 私域总实收</div>
+          <div class="kpi-num">$${Number(roi.total_paid_usd || 0).toLocaleString()}</div>
+          <div class="kpi-sub">实付 ${roi.paid_orders_cnt || 0} 单（站内 $${roi.store_paid_usd || 0} + 私域 $${roi.wa_paid_usd || 0}）</div>
+        </div>
+        <div class="summary-card">
+          <div class="kpi-label">全盘真实总消耗（含封户/点位）</div>
+          <div class="kpi-num">$${Number(roi.true_full_ad_burn_usd || 0).toLocaleString()}</div>
+          <div class="kpi-sub">活跃导表花费 $${roi.active_csv_spend_usd || 0} · 死户未导出 $${roi.unexported_dead_burn_usd || 0}</div>
+        </div>
+        <div class="summary-card">
+          <div class="kpi-label">真实全盘 ROI（对比参考 4.0x）</div>
+          <div class="kpi-num">${roi.true_global_roi ? roi.true_global_roi + "x" : "计算中"}</div>
+          <div class="kpi-sub">仅活跃户表面 ROI：${roi.partial_active_roi ? roi.partial_active_roi + "x" : "-"}</div>
+        </div>
+        <div class="summary-card">
+          <div class="kpi-label">全盘预估账面净利润</div>
+          <div class="kpi-num" style="color:${(roi.net_desk_profit_usd || 0) >= 0 ? "var(--positive)" : "var(--error)"};">$${Number(roi.net_desk_profit_usd || 0).toLocaleString()}</div>
+          <div class="kpi-sub">美区参考保本线 $${c.breakeven_us_usd} / 单 · 活跃户 ${roi.active_accounts_cnt || 0} 个</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">图 1：每日广告总花费 vs 实际总营收（按美西 PT 日对齐）</span>
+            <span class="small muted"><span style="color:#15803d;">● 营收</span> &nbsp; <span style="color:#2563eb;">● 花费</span></span>
+          </div>
+          <svg class="svg-chart" viewBox="0 0 ${w1} ${h1}">
+            <line x1="${padL}" y1="${h1 - padB}" x2="${w1 - padR}" y2="${h1 - padB}" stroke="#dce4ee"/>
+            <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h1 - padB}" stroke="#dce4ee"/>
+            <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="#5c6a7c">$${Math.round(maxVal)}</text>
+            <text x="${padL - 6}" y="${h1 - padB}" text-anchor="end" font-size="10" fill="#5c6a7c">$0</text>
+            <polyline fill="none" stroke="#15803d" stroke-width="2.2" points="${revLine}"/>
+            <polyline fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 2" points="${spLine}"/>
+            ${dots1}
+            ${xTicks1}
+          </svg>
+        </div>
+
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">图 2：各站点 / 投手单均付款成本 vs 保本线（$${c.breakeven_us_usd}）</span>
+            <span class="pill-tag">点击柱条看明细</span>
+          </div>
+          <svg class="svg-chart" viewBox="0 0 ${w2} ${h2}">
+            <line x1="${beX.toFixed(1)}" y1="14" x2="${beX.toFixed(1)}" y2="${h2 - 14}" stroke="#dc2626" stroke-width="1.4" stroke-dasharray="4 4"/>
+            <text x="${beX.toFixed(1)}" y="11" text-anchor="middle" font-size="10.5" fill="#dc2626">保本线 $${c.breakeven_us_usd}</text>
+            ${bars2}
+          </svg>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">图 3：全盘五步转化漏斗与流失卡点</span>
+            <span class="small muted">展示 → 点击 → 进站 → 结账/询盘 → 实付</span>
+          </div>
+          <div class="funnel-list">${funnelHtml}</div>
+        </div>
+
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">图 4：在售商品「市场需求热度 × 单盒净利」四象限</span>
+            <span class="small muted">横轴=需求分 · 纵轴=净利($) · 橙=低毛利预警</span>
+          </div>
+          <svg class="svg-chart" viewBox="0 0 ${w4} ${h4}">
+            <line x1="${pL4}" y1="${h4 - pB4}" x2="${w4 - pR4}" y2="${h4 - pB4}" stroke="#dce4ee"/>
+            <line x1="${pL4}" y1="${pT4}" x2="${pL4}" y2="${h4 - pB4}" stroke="#dce4ee"/>
+            <line x1="${x4(50)}" y1="${pT4}" x2="${x4(50)}" y2="${h4 - pB4}" stroke="#cbd5e1" stroke-dasharray="3 3"/>
+            <line x1="${pL4}" y1="${y4(maxProf * 0.45)}" x2="${w4 - pR4}" y2="${y4(maxProf * 0.45)}" stroke="#cbd5e1" stroke-dasharray="3 3"/>
+            <text x="${w4 - pR4}" y="${pT4 + 10}" text-anchor="end" font-size="10" fill="#15803d">高需求 × 高净利（必推主力区）</text>
+            <text x="${w4 / 2}" y="${h4 - 6}" text-anchor="middle" font-size="10.5" fill="#5c6a7c">市场需求综合分 (0–100)</text>
+            ${bubbles4}
+          </svg>
+        </div>
+      </div>
+
+      <div class="stage-box">
+        <div class="row-between">
+          <span class="sub-title">图 5：全队在跑素材花费与产出集中度分布（点击任意行看数据依据）</span>
+          <span class="small muted">避免预算过度集中在无结账素材上</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:10px;">${bars5 || '<div class="muted small">暂无在跑素材记录</div>'}</div>
+      </div>
+    `;
+
+    main.querySelectorAll("[data-chart-days]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        STATE.adminChartDays = Number(btn.dataset.chartDays);
+        STATE.adminCharts = await api(`/api/admin/overview-charts?days=${STATE.adminChartDays}`);
+        renderAdminOverview();
+      });
+    });
+    main.querySelectorAll("[data-admin-jump]").forEach(btn => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.adminJump));
+    });
+    bindEvidenceClicks(main);
+  }
+
+  // =========================================================================
+  // BUYER TAB 1: 我的个人数据看板（6 区段 + 原型 2 视觉结构）
+  // =========================================================================
+  function renderBuyerCockpit() {
+    const main = document.getElementById("app-main");
+    const cp = STATE.cockpit;
+    if (!cp) return;
+    const h = cp.header;
+    const sitesStr = (h.sites || []).map(s => s.site_display_name).join(" / ") || "暂未绑定站点";
+
+    // SVG Trend Chart (CPA vs Breakeven Line)
+    const pts = cp.cpa_trend.points || [];
+    const be = cp.cpa_trend.breakeven_cpa_usd || 117;
+    const maxY = Math.max(be * 1.35, ...pts.map(p => p.cpa_usd || 0), 140);
+    const w = 360, ht = 142, xL = 34, xR = 344, yT = 18, yB = 114;
+    const yPos = v => yT + (yB - yT) * (1 - Math.min(maxY, v) / maxY);
+    const beY = yPos(be).toFixed(1);
+    const dx = pts.length > 1 ? (xR - xL) / (pts.length - 1) : 1;
+    const validPts = pts.map((p, i) => ({ ...p, x: xL + i * dx, y: p.cpa_usd != null ? yPos(p.cpa_usd) : null }));
+    const poly = validPts.filter(p => p.y != null).map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const dots = validPts.map(p => {
+      if (p.y == null) {
+        return `<circle cx="${p.x.toFixed(1)}" cy="${yB - 4}" r="2.5" fill="#cbd5e1"><title>${esc(p.date_pt)} PT · 花费 $${p.spend_usd} · 0 实付单</title></circle>`;
+      }
+      const col = p.status === "above_be" ? "#dc2626" : "#15803d";
+      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${col}"><title>${esc(p.date_pt)} PT · 花费 $${p.spend_usd} · ${p.paid_orders}单 · 单均 $${p.cpa_usd}</title></circle>`;
+    }).join("");
+    const xLbls = validPts.filter((_, i) => i === 0 || i === validPts.length - 1 || i === Math.floor(validPts.length / 2))
+      .map(p => `<text x="${p.x.toFixed(1)}" y="131" text-anchor="middle" font-size="11" fill="#5c6a7c">${esc(p.label)}${p.cpa_usd != null ? ` ($${Math.round(p.cpa_usd)})` : ""}</text>`).join("");
+
+    // 4-step Funnel Bars
+    const funnelHtml = (cp.four_step_funnel || []).map(f => `
+      <div class="funnel-row">
+        <div class="row-between small">
+          <span style="${f.is_weakest ? "color:var(--error);font-weight:600;" : ""}">${esc(f.title_cn)}${f.is_weakest ? "（当前薄弱点）" : ""}</span>
+          <span class="num" style="${f.is_weakest ? "color:var(--error);" : ""}">${f.count} ${esc(f.unit_cn)}（${esc(f.rate_label_cn)}）</span>
+        </div>
+        <div class="funnel-track"><div class="funnel-fill ${f.is_weakest ? "warn" : ""}" style="width:${f.bar_pct}%;"></div></div>
+      </div>
+    `).join("");
+
+    // Bottom 4-subtab body
+    let subBody = "";
+    if (STATE.cockpitSubtab === "actions") {
+      const rows = (cp.active_campaign_actions || []).map(a => `
+        <tr>
+          <td><input type="checkbox" class="chk-review-ad" value="${esc(a.ad_id)}" ${STATE.selectedAdsForReview.has(a.ad_id) ? "checked" : ""}></td>
+          <td>
+            <div><strong>${esc(a.ad_name)}</strong> ${a.is_legacy_plus8 ? '<span class="pill-warn">存量+8时区户</span>' : ""}</div>
+            <div class="small muted">${esc(a.global_cr_id || "未绑定追踪码")} · ${esc(a.country_code)}</div>
+          </td>
+          <td class="mono">$${a.spend_usd.toFixed(1)} / ${a.checkout_users}人 / ${a.paid_orders}单</td>
+          <td><span class="pill-${a.pill_style}">${esc(a.action_label_cn)}</span></td>
+          <td class="small">${esc(a.reason_cn)}</td>
+          <td>${evidenceBtnHtml(a.evidence_trace)}</td>
+        </tr>
+      `).join("");
+      subBody = `
+        <div class="row-between" style="margin-bottom:8px;">
+          <span class="small muted">勾选任意 1–5 条异常计划，可直接带入【个人复盘】向 AI 提问</span>
+          <button type="button" id="btn-send-selected-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">带选中项去复盘分析 →</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th style="width:30px;"></th><th>计划与绑定素材</th><th>花费 / 结账 / 付款</th><th>系统诊断建议</th><th>判断说明</th><th>源数据</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="6" class="muted">当前时间范围内暂无消耗计划，可切换至「近 7 天汇总」或先上传每日结算表</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    } else {
+      const typeMap = { daily: "DAILY", weekly: "WEEKLY", monthly: "MONTHLY" };
+      const rtype = typeMap[STATE.cockpitSubtab] || "DAILY";
+      const list = (cp.periodic_reports || {})[STATE.cockpitSubtab] || [];
+      const idx = Math.min(STATE.cockpitReportIdx || 0, Math.max(0, list.length - 1));
+      const latest = list[idx];
+      if (!latest) {
+        subBody = `
+          <div class="recessed-box small muted">系统正按 UTC-8 结算周期自动归档中，稍后刷新即可查看。</div>
+        `;
+      } else {
+        const acts = latest.action_commitments || [];
+        const actsHtml = acts.length ? `
+          <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
+            <div class="small" style="font-weight:600;">待办承诺打卡（勾选后周报自动核算兑现率）：</div>
+            ${acts.map((a, aIdx) => `
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px;">
+                <input type="checkbox" data-rpt-id="${esc(latest.report_id)}" data-act-idx="${aIdx}" ${a.done ? "checked" : ""}>
+                <span style="${a.done ? "text-decoration:line-through;color:var(--on-surface-variant);" : ""}">${esc(a.text)}</span>
+              </label>
+            `).join("")}
+          </div>
+        ` : "";
+        const badgeText = rtype === "WEEKLY"
+          ? `待办兑现率 ${latest.fulfillment_rate != null ? Math.round(latest.fulfillment_rate * 100) + "%" : "统计中"}${latest.sql_truth?.delayed_backfill_orders > 0 ? ` · 延迟回填 +${latest.sql_truth.delayed_backfill_orders} 单` : ""}`
+          : (rtype === "MONTHLY" ? (latest.digest?.monthly_grade || "自动月度归档") : "自动日切归档");
+        const periodSelHtml = list.length > 1 ? `
+          <select id="sel-rpt-history" class="input" style="width:auto; padding:3px 8px; font-size:12px;">
+            ${list.map((item, i) => `<option value="${i}" ${i === idx ? "selected" : ""}>${esc(item.period_key)}</option>`).join("")}
+          </select>
+        ` : "";
+        subBody = `
+          <div class="recessed-box">
+            <div class="row-between">
+              <span class="sub-title">${esc(latest.title_cn)}</span>
+              <div class="chip-row">
+                ${periodSelHtml}
+                <span class="pill-ok">${esc(badgeText)}</span>
+                ${evidenceBtnHtml(latest.evidence_trace)}
+              </div>
+            </div>
+            <div style="font-size:13px; line-height:1.65;">${renderSimpleMd(latest.markdown_body)}</div>
+            ${actsHtml}
+          </div>
+        `;
+      }
+    }
+
+    main.innerHTML = `
+      ${STATE.user.show_onboarding_banner && !STATE.previewUserId ? `
+        <div class="banner-info">
+          <div>
+            <strong>第一次使用广告投放工作台？</strong>
+            <span class="small muted"> 3 分钟带你走通每天的 4 个美西时间点、审图生链、导表看建议与 AI 个人复盘。</span>
+          </div>
+          <button type="button" id="btn-banner-guide" class="lumi-btn lumi-btn--accent lumi-btn--small">📖 打开 3 分钟新手指南</button>
+        </div>
+      ` : ""}
+
+      <div class="row-between">
+        <div>
+          <h2 class="section-title">我的个人数据看板 · ${esc(h.display_name)}（负责：${esc(sitesStr)}）</h2>
+          <div class="small muted">目标国参考保本线：$${h.breakeven_cpa_usd} / 单 · 结算账期：${esc(h.window_pt)}（美西 PT）</div>
+        </div>
+        <div class="chip-row">
+          ${[["7d_pt", "近 7 天汇总"], ["today_pt", "今日实时"], ["month_pt", "本月累计"]].map(([k, lbl]) => `
+            <button type="button" class="lumi-chip ${STATE.cockpitRange === k ? "is-active" : ""}" data-cp-range="${k}">${lbl}</button>
+          `).join("")}
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        ${(cp.kpis || []).map(k => `
+          <div class="summary-card">
+            <div class="kpi-label">${esc(k.label)}</div>
+            <div class="kpi-num">${esc(k.value)}</div>
+            <div class="kpi-sub">${esc(k.sub_text)}</div>
+          </div>
+        `).join("")}
+      </div>
+
+      <div class="split-grid">
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">近 ${pts.length} 天个人单均付款成本 vs 保本线 ($${be})</span>
+            <span class="pill-ok">${cp.cpa_trend.streak_below_breakeven_days > 0 ? `连续 ${cp.cpa_trend.streak_below_breakeven_days} 天低于保本线` : "美西 PT 日对齐"}</span>
+          </div>
+          <svg class="svg-chart" viewBox="0 0 ${w} ${ht}">
+            <line x1="${xL}" y1="${beY}" x2="${xR}" y2="${beY}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4 4"/>
+            <text x="${xR - 2}" y="${Number(beY) - 5}" text-anchor="end" font-size="11" fill="#dc2626">保本线 $${be}</text>
+            <line x1="${xL}" y1="${yB}" x2="${xR}" y2="${yB}" stroke="#dce4ee"/>
+            ${poly ? `<polyline points="${poly}" fill="none" stroke="#2563eb" stroke-width="2.2"/>` : ""}
+            ${dots}
+            ${xLbls}
+          </svg>
+        </div>
+
+        <div class="stage-box">
+          <span class="sub-title">个人流量四步转化体检（一眼定位哪步漏钱）</span>
+          <div class="funnel-list">${funnelHtml}</div>
+        </div>
+      </div>
+
+      <div class="stage-box">
+        <div class="row-between">
+          <div class="chip-row">
+            <button type="button" class="lumi-chip ${STATE.cockpitSubtab === "actions" ? "is-active" : ""}" data-subtab="actions">在跑计划建议 (${(cp.active_campaign_actions || []).length})</button>
+            <button type="button" class="lumi-chip ${STATE.cockpitSubtab === "daily" ? "is-active" : ""}" data-subtab="daily">AI 个人日报</button>
+            <button type="button" class="lumi-chip ${STATE.cockpitSubtab === "weekly" ? "is-active" : ""}" data-subtab="weekly">AI 汇总周报</button>
+            <button type="button" class="lumi-chip ${STATE.cockpitSubtab === "monthly" ? "is-active" : ""}" data-subtab="monthly">AI 汇总月报</button>
+          </div>
+          <span class="small muted">北京 16:00 (00:00 UTC-8) 自动日切归档 · 导表与补单自动增量同步</span>
+        </div>
+        <div>${subBody}</div>
+      </div>
+    `;
+
+    const bg = document.getElementById("btn-banner-guide");
+    if (bg) bg.addEventListener("click", openOnboardingDrawer);
+
+    main.querySelectorAll("[data-cp-range]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        STATE.cockpitRange = btn.dataset.cpRange;
+        const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+        STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
+        renderBuyerCockpit();
+      });
+    });
+    main.querySelectorAll("[data-subtab]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.cockpitSubtab = btn.dataset.subtab;
+        STATE.cockpitReportIdx = 0;
+        renderBuyerCockpit();
+      });
+    });
+    const rptHistSel = document.getElementById("sel-rpt-history");
+    if (rptHistSel) {
+      rptHistSel.addEventListener("change", e => {
+        STATE.cockpitReportIdx = Number(e.target.value || 0);
+        renderBuyerCockpit();
+      });
+    }
+    main.querySelectorAll(".chk-review-ad").forEach(chk => {
+      chk.addEventListener("change", () => {
+        if (chk.checked) STATE.selectedAdsForReview.add(chk.value);
+        else STATE.selectedAdsForReview.delete(chk.value);
+      });
+    });
+    const sendBtn = document.getElementById("btn-send-selected-review");
+    if (sendBtn) {
+      sendBtn.addEventListener("click", () => {
+        const ids = Array.from(STATE.selectedAdsForReview);
+        STATE.reviewMountedSelection = { selected_ad_ids: ids };
+        switchTab("my_review_growth");
+      });
+    }
+    main.querySelectorAll("[data-gen-rpt]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api("/api/reports/generate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: h.user_id, report_type: btn.dataset.genRpt }),
+          });
+          toast("AI 报告已按 SQL 准账最新数据重算生成");
+          const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+          STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
+          renderBuyerCockpit();
+        } catch (err) { toast(err.message); }
+      });
+    });
+    main.querySelectorAll("[data-rpt-id]").forEach(chk => {
+      chk.addEventListener("change", async () => {
+        try {
+          await api(`/api/reports/${chk.dataset.rptId}/check-action`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action_index: Number(chk.dataset.actIdx), done: chk.checked }),
+          });
+          toast("待办打卡状态已保存");
+          const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+          STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
+          renderBuyerCockpit();
+        } catch (err) { toast(err.message); }
+      });
+    });
+    bindEvidenceClicks(main);
+  }
+
+  // =========================================================================
+  // BUYER TAB 2: 今日上传与任务指引（16:00 传表 → 存量开关调预算 → 今日上新系列/组/预算方案）
+  // =========================================================================
+  function renderBuyerTodayTasks() {
+    const main = document.getElementById("app-main");
+    const sites = STATE.wb.sites || [];
+    const clock = STATE.wb.clock || {};
+    const blueprints = STATE.wb.battle_blueprints_1600 || [];
+    const r = STATE.csvReceipt;
+
+    const renderSiteActionPlan = bp => {
+      const pauseList = bp.pause_immediately_ads || [];
+      const scaleList = bp.scale_plus20_winners || [];
+      const overCapList = bp.cost_over_cap_ads || [];
+      const holdTechList = bp.hold_check_tech_ads || [];
+      const protectedList = bp.protected_surviving_ads || [];
+      const unboundList = bp.unbound_reclaim_ads || [];
+      const hasAnyOld = pauseList.length || scaleList.length || overCapList.length || holdTechList.length || protectedList.length || unboundList.length;
+
+      return `
+        <div class="stage-box" style="gap:14px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <h2 class="section-title">第 2 步：${esc(bp.site_display_name)} (${esc(bp.site_id)}) 今日上新与预算方案</h2>
+              <div class="small muted">站点日总上限 <strong>$${bp.daily_budget_cap_usd}</strong> · 实算保本线 <strong>$${bp.breakeven_cpa_usd ?? "-"}</strong> · 今日建议总在跑预算 <strong>$${bp.recommended_total_usd}</strong></div>
+            </div>
+            <span class="${bp.has_proven_winner ? "pill-ok" : "pill-tag"}">${bp.has_proven_winner ? "已有达标赢家 · 开启主力 CBO + 测试 ABO" : "尚无达标赢家 · 只跑 ABO 测款（不开 CBO）"}</span>
+          </div>
+
+          <!-- 6 个核心问题一屏直答 -->
+          <div class="grid-3">
+            <div class="recessed-box">
+              <div class="small muted">① 今天跑几个系列？CBO 还是 ABO？</div>
+              <div style="font-size:15px; font-weight:700; margin:4px 0;">共跑 ${bp.campaigns_total_cnt ?? (bp.has_proven_winner ? 2 : 1)} 个系列</div>
+              <div class="small">${esc(bp.cbo_vs_abo_answer_cn || bp.structure_mode_cn || "")}</div>
+            </div>
+
+            <div class="recessed-box">
+              <div class="small muted">② 今天新建几个广告组？几条广告？</div>
+              <div style="font-size:15px; font-weight:700; margin:4px 0; color:var(--primary);">
+                新建 ${bp.new_abo_adsets_to_create} 个 ABO 广告组 · 共 ${bp.new_ads_to_create} 条新广告
+              </div>
+              <div class="small">严格执行 <strong>1 个广告组 = 1 条广告</strong>（当前保护期占用 ${bp.occupied_abo_slots}/${bp.max_abo_slots} 组，空出 ${bp.freed_abo_slots} 组）</div>
+            </div>
+
+            <div class="recessed-box">
+              <div class="small muted">③ ABO 单组预算填多少？怎么分布？</div>
+              <div style="font-size:15px; font-weight:700; margin:4px 0;">
+                网站转化 $${bp.per_abo_adset_budget_usd}/组/天 · 互动/WA $${bp.per_abo_messaging_budget_usd ?? 8}/组/天
+              </div>
+              <div class="small">${esc(bp.abo_distribution_rule_cn || "")}</div>
+              <div class="small muted" style="margin-top:4px;">📊 数据依据：${esc(bp.abo_budget_basis_cn || "")}</div>
+            </div>
+          </div>
+
+          <div class="recessed-box small" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div>
+              <div><strong>④ 启动时间与命名规范：</strong>统一排期美西 <strong>${esc(bp.scheduled_start_time_pt || "04:00 PT")}</strong>（${esc(clock.recommended_schedule_bjt || "北京 20:00")}）启动 · 推荐命名：<code class="mono">${esc((bp.naming_template_cn || "ABO_US_Cxxxx").split("（")[0])}</code>（把领到的 <code>Cxxxx</code> 写进广告名或系列名即自动归因）</div>
+              <div style="margin-top:4px;"><strong>⑤ 每条广告的素材和文案怎么安排：</strong>拿到主管选定的图片后，先点右侧<strong>【1. 素材解析与改优】</strong>对比同行爆款检查对错、复制 AI 改图指令与 3 套文案 → 定稿后点<strong>【2. 生成投放链接】</strong>领 <code>Cxxxx</code> 链接上新。</div>
+            </div>
+            <div class="chip-row">
+              <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-go-tab="creative_lab">1. 去【素材解析与改优】验图改图 →</button>
+              <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-go-tab="issue_link">2. 去【生成投放链接】领 Cxxxx →</button>
+            </div>
+          </div>
+
+          <!-- 存量在跑计划动作表（已去重、已剔除 inactive 关停计划） -->
+          <div style="border-top:1px solid var(--stroke-default); padding-top:10px;">
+            <div class="sub-title" style="margin-bottom:8px;">第 3 步：存量在跑计划立刻执行清单（已自动剔除已关停计划并合并同名副本）</div>
+            ${hasAnyOld ? `
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th style="width:150px;">今日动作</th><th>计划 / 素材名称</th><th style="width:120px;">已花费</th><th>判断依据（人话说明）</th></tr></thead>
+                  <tbody>
+                    ${pauseList.map(x => `
+                      <tr>
+                        <td><span class="pill-err">🛑 立即关停止损</span></td>
+                        <td><strong>${esc(x.ad_name)}</strong>${x.global_cr_id ? ` <span class="muted mono">(${esc(x.global_cr_id)})</span>` : ""}</td>
+                        <td class="mono">$${Number(x.spend_usd || 0).toFixed(2)}</td>
+                        <td class="small">${esc(x.verdict_badge_cn)} — 立即在后台关停，腾出预算槽位</td>
+                      </tr>
+                    `).join("")}
+                    ${scaleList.map(w => `
+                      <tr>
+                        <td><span class="pill-ok">🚀 盈利稳产/扩量</span></td>
+                        <td><strong>${esc(w.global_cr_id)}</strong></td>
+                        <td class="mono">$${Number(w.spend_usd || 0).toFixed(2)}</td>
+                        <td class="small">${w.paid_orders_cnt > 0 ? `已成交 ${w.paid_orders_cnt} 单（单均 $${w.realized_cpa_usd ?? "-"} <= 保本线 $${w.breakeven_cpa_usd ?? "-"}）` : `单次高意向成本 $${w.cpqi_usd ?? "-"} 达标`} — 主力 CBO 设为 <strong>$${bp.main_cbo_70pct_usd}/天</strong></td>
+                      </tr>
+                    `).join("")}
+                    ${overCapList.map(c => `
+                      <tr>
+                        <td><span class="pill-warn">⚠️ 禁加预算·降本</span></td>
+                        <td><strong>${esc(c.global_cr_id)}</strong></td>
+                        <td class="mono">$${Number(c.spend_usd || 0).toFixed(2)}</td>
+                        <td class="small">${esc(c.verdict_badge_cn)} — 获客成本已高于保本线，严禁继续加预算，建议下调预算并用新图接替</td>
+                      </tr>
+                    `).join("")}
+                    ${holdTechList.map(h => `
+                      <tr>
+                        <td><span class="pill-warn">⚡ 别关·先查网站</span></td>
+                        <td><strong>${esc(h.ad_name)}</strong></td>
+                        <td class="mono">$${Number(h.spend_usd || 0).toFixed(2)}</td>
+                        <td class="small">点击进站率仅 ${h.clean_visit_rate_pct}%（&lt;75%），疑似落地页加载慢或斗篷误拦，先找技术排查</td>
+                      </tr>
+                    `).join("")}
+                    ${protectedList.map(p => `
+                      <tr>
+                        <td><span class="pill-tag">🛡️ 保护期不动</span></td>
+                        <td><strong>${esc(p.global_cr_id)}</strong></td>
+                        <td class="mono">$${Number(p.spend_usd || 0).toFixed(2)}</td>
+                        <td class="small">${esc(p.verdict_badge_cn)} — 保持原预算跑满 48 小时，不要手痒中途改预算</td>
+                      </tr>
+                    `).join("")}
+                    ${unboundList.slice(0, 5).map(u => `
+                      <tr>
+                        <td><span class="pill-muted">🔗 补绑 Cxxxx 码</span></td>
+                        <td><strong>${esc(u.ad_name)}</strong></td>
+                        <td class="mono">$${Number(u.spend_usd || 0).toFixed(2)}</td>
+                        <td class="small">名称中未包含 Cxxxx 追踪码，请去【生成投放链接】页底部归位或把编码补进名称</td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            ` : `<div class="recessed-box small muted">当前暂无在跑计划记录；上传上方昨日 Meta CSV 后，这里会自动列出每条在跑计划该关、该留还是加预算。</div>`}
+          </div>
+        </div>
+      `;
+    };
+
+    main.innerHTML = `
+      <!-- Step 1: Compact CSV Upload -->
+      <div class="stage-box">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 class="section-title">第 1 步：上传昨日美西(-8) Meta 导出 CSV 报表</h2>
+            <div class="small muted">每天下午 16:00 到岗后，从美西(-8)账户导出<strong>前一个自然日</strong> CSV 上传（多日汇总表亦自动防重）；系统自动识别【网站购物/结账】与【消息互动/WhatsApp对话】成效，无需手工填表。</div>
+          </div>
+          <span class="pill-tag">${esc(clock.pt_display || "")} · ${esc(clock.bjt_display || "")}</span>
+        </div>
+
+        <form id="form-csv-upload" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px; align-items:end;">
+          <div class="field">
+            <label>所属站点</label>
+            <select class="input" name="site_id" id="sel-task-site-id">${sites.map(s => `<option value="${esc(s.site_id)}">${esc(s.site_display_name)}</option>`).join("")}</select>
+          </div>
+          <div class="field">
+            <label>报表类型</label>
+            <select class="input" name="snapshot_kind">
+              <option value="DAILY_CANONICAL">每日结算表（更新今日操作与预算方案）</option>
+              <option value="INTRADAY_DIFF">盘中临时看数表（不改正式基线）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>选择 Meta CSV / XLSX 原文件</label>
+            <input class="input" type="file" name="file" accept=".csv,.xlsx,.tsv" required>
+          </div>
+          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:38px;">上传 CSV 并生成今日方案</button>
+        </form>
+
+        <details class="small" style="margin-top:4px;">
+          <summary style="cursor:pointer; color:var(--text-secondary); font-weight:500;">可选：同步独立站访客与订单（只读桥拉取 / 离线包导入）</summary>
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px;">
+            <button type="button" id="btn-pull-store-bridge" class="lumi-btn lumi-btn--tonal lumi-btn--small">一键拉取当前站点访客与订单</button>
+            <form id="form-store-export" style="display:flex; gap:6px; align-items:center;">
+              <input class="input" type="file" name="file" accept=".json,.csv" required style="width:220px; font-size:12px; padding:4px;">
+              <button type="submit" class="lumi-btn lumi-btn--small">导入离线包</button>
+            </form>
+          </div>
+        </details>
+
+        ${r ? `
+          <div class="proposal-box small" style="margin-top:6px;">
+            <div class="row-between">
+              <strong>✅ 导入成功（已自动刷新下方今日方案）：共导入 ${r.inserted_rows} 条计划记录（剔除汇总行 ${r.dropped_summary_rows} 条）</strong>
+              <span class="pill-ok">匹配素材 ${r.matched_creatives_count} 套 · 消息互动成效 ${r.messaging_conversations_count || 0} 次</span>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+
+      ${blueprints.map(renderSiteActionPlan).join("")}
+    `;
+
+    main.querySelectorAll("[data-go-tab]").forEach(btn => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.goTab));
+    });
+
+    document.getElementById("form-csv-upload").addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const res = await api("/api/csv/upload", { method: "POST", body: fd });
+        STATE.csvReceipt = res;
+        await refreshWorkbenchData();
+        toast(`导入成功：${res.inserted_rows} 条记录，下方开关与今日上新方案已更新`);
+        renderBuyerTodayTasks();
+      } catch (err) { toast("导入失败：" + err.message); }
+    });
+
+    document.getElementById("btn-pull-store-bridge")?.addEventListener("click", async () => {
+      const sid = document.getElementById("sel-task-site-id")?.value || (sites[0] && sites[0].site_id);
+      if (!sid) return;
+      toast(`正在从 ${sid} 同步最新访客与订单…`);
+      try {
+        const res = await api(`/api/store/${encodeURIComponent(sid)}/pull-bridge`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ days: 7 }),
+        });
+        await refreshWorkbenchData();
+        toast(res.ok ? `同步完成：订单 ${res.orders_ingested || 0} 笔 · 访客 ${res.visitors_ingested || 0} 条` : (res.note_cn || "站点未配置远程密钥"));
+        renderBuyerTodayTasks();
+      } catch (err) { toast("拉取失败：" + err.message); }
+    });
+
+    document.getElementById("form-store-export")?.addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const sid = document.getElementById("sel-task-site-id")?.value || "";
+      if (sid) fd.set("site_id", sid);
+      try {
+        const res = await api("/api/store/import-export", { method: "POST", body: fd });
+        await refreshWorkbenchData();
+        toast(`离线包导入完成：订单 ${res.orders_ingested || 0} 笔 · 访客 ${res.visitors_ingested || 0} 条`);
+        renderBuyerTodayTasks();
+      } catch (err) { toast("导入失败：" + err.message); }
+    });
+  }
+
+  // =========================================================================
+  // BUYER TAB 3: 素材解析与改优（并排对标 SearchAPI 同行真图 · 对错清单 · AI 改图提示词）
+  // =========================================================================
+  function renderCreativeLab() {
+    const main = document.getElementById("app-main");
+    const sites = STATE.wb.sites || [];
+    const crs = STATE.wb.creatives_vault || [];
+    const res = STATE.labLastResult;
+    if (STATE.labMode === "COMPETITOR_TEARDOWN") STATE.labMode = "PRE_LAUNCH_DRAFT";
+
+    main.innerHTML = `
+      <div class="row-between">
+        <div>
+          <h2 class="section-title">素材解析与改优（对标同行爆款找茬 + AI 改图指令）</h2>
+          <div class="small muted">上传主管给你的图或草稿图，AI 自动调出同品类存活最久的 SearchAPI 同行真图做比对，直接标出<strong>什么元素是对的、什么是错的、怎么用 AI 工具改图</strong>，并生成 3 套投放文案。</div>
+        </div>
+        <span class="pill-ok">不扣名额 · 免重传直通生链</span>
+      </div>
+
+      <div class="lumi-segmented-group">
+        ${[
+          ["PRE_LAUNCH_DRAFT", "传图核验 & 获取 AI 改图指令（对比同行爆款）"],
+          ["LIVE_CREATIVE_DIAGNOSIS", "在投老素材复诊（结合实盘花费与转化找问题）"],
+        ].map(([k, lbl]) => `<button type="button" class="lumi-segmented-btn ${STATE.labMode === k ? "is-active" : ""}" data-lab-mode="${k}">${lbl}</button>`).join("")}
+      </div>
+
+      <div class="split-grid">
+        <form id="form-creative-lab" class="stage-box">
+          <div class="form-grid">
+            <div class="field">
+              <label>投放站点（用于核对站内在售 SKU 与价格）</label>
+              <select class="input" name="site_id">
+                ${sites.map(s => `<option value="${esc(s.site_id)}">${esc(s.site_display_name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label>目标地区与文案语言</label>
+              <select class="input" name="target_country">
+                <option value="US">US 美国（英文文案）</option>
+                <option value="PR">PR 波多黎各（西语文案）</option>
+              </select>
+            </div>
+          </div>
+
+          ${STATE.labMode === "LIVE_CREATIVE_DIAGNOSIS" ? `
+            <div class="field">
+              <label>选择库内在投素材</label>
+              <select class="input" name="source_cr_id" required>
+                ${crs.map(c => `<option value="${esc(c.global_cr_id)}">${esc(c.global_cr_id)} · ${esc(c.lifecycle_state)}</option>`).join("")}
+              </select>
+            </div>
+          ` : ""}
+
+          <div class="field">
+            <label>${STATE.labMode === "LIVE_CREATIVE_DIAGNOSIS" ? "上传新改对比图（可选，不传则读取该素材原图）" : "上传待审图片"}</label>
+            <input class="input" type="file" name="file" accept="image/*" ${STATE.labMode === "PRE_LAUNCH_DRAFT" ? "required" : ""}>
+          </div>
+          <div class="field">
+            <label>草稿主文案（可选，留空则自动生成 3 套现成文案）</label>
+            <textarea class="input" name="primary_text" placeholder="可粘贴你准备用的文案让 AI 一起核对，或直接留空"></textarea>
+          </div>
+          <div class="form-grid">
+            <div class="field"><label>卡片标题 Headline（可选）</label><input class="input" name="headline_text" placeholder="可选"></div>
+            <div class="field"><label>副标题 Description（可选）</label><input class="input" name="description_text" placeholder="可选"></div>
+          </div>
+          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">开始比对同行素材并生成改图方案</button>
+        </form>
+
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">诊断结论与改图方案</span>
+            ${res ? evidenceBtnHtml(res.evidence_trace, "数据依据") : '<span class="small muted">上传图片后在此查看对错标注与 AI 改图指令</span>'}
+          </div>
+          ${res ? renderLabResultPanel(res) : `
+            <div class="recessed-box small muted" style="line-height:1.7;">
+              <div><strong>上传图片后，这里只给你 4 样最实在的结果：</strong></div>
+              <div>1. 🟢 <strong>这张图做对了什么</strong>（哪些元素要保留）</div>
+              <div>2. 🔴 <strong>这张图错在哪里 & 怎么改</strong>（核对站内真实 SKU、价格与同行经验）</div>
+              <div>3. 🖼️ <strong>同行长寿真图与原文案并排比对</strong>（直接看 SearchAPI 抓到的百天真图怎么拍、怎么写）</div>
+              <div>4. 🪄 <strong>一键复制 AI 改图提示词 + 3 套投放文案</strong>（发给 ChatGPT/Gemini/MJ 改完图后，一键带去领追踪链接）</div>
+            </div>
+          `}
+        </div>
+      </div>
+
+      ${STATE.labHistory.length ? `
+        <div class="stage-box">
+          <span class="sub-title">最近解析记录（已生成链接的素材自动回显投放结果）</span>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>时间</th><th>一句话结论</th><th>上架后表现</th><th>依据</th></tr></thead>
+              <tbody>
+                ${STATE.labHistory.slice(0, 8).map(h => {
+                  const out = h.spawned_creative_outcome;
+                  const outHtml = out
+                    ? `<span class="pill-tag">${esc(out.global_cr_id)} · ${esc(out.verdict_badge_cn)}</span> <span class="small muted mono">花费 $${out.spend_usd}</span>`
+                    : `<span class="small muted">未领链</span>`;
+                  return `
+                  <tr>
+                    <td class="mono small">${esc((h.created_at || "").slice(0, 16).replace("T", " "))}</td>
+                    <td class="small">${esc(h.result?.headline_verdict_cn || "-")}</td>
+                    <td>${outHtml}</td>
+                    <td>${evidenceBtnHtml(h.evidence_trace, "依据")}</td>
+                  </tr>
+                `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+    `;
+
+    main.querySelectorAll("[data-lab-mode]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.labMode = btn.dataset.labMode;
+        renderCreativeLab();
+      });
+    });
+
+    document.getElementById("form-creative-lab").addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      fd.set("scene_mode", STATE.labMode);
+      const subBtn = e.target.querySelector('button[type="submit"]');
+      if (subBtn) { subBtn.disabled = true; subBtn.textContent = "正在比对同行真图并识别画面元素…"; }
+      try {
+        const data = await api("/api/creative-lab/analyze", { method: "POST", body: fd });
+        STATE.labLastResult = data;
+        const h = await api("/api/creative-lab/history");
+        STATE.labHistory = h.history || [];
+        toast("解析完成：已标出对错元素、同行真图比对与 AI 改图指令");
+        renderCreativeLab();
+      } catch (err) {
+        toast("解析失败：" + err.message);
+        if (subBtn) { subBtn.disabled = false; subBtn.textContent = "开始比对同行素材并生成改图方案"; }
+      }
+    });
+
+    const jumpBtn = document.getElementById("btn-lab-to-link");
+    if (jumpBtn && res?.result?.prefill_for_link_page) {
+      jumpBtn.addEventListener("click", () => {
+        const basePre = res.result.prefill_for_link_page;
+        STATE.linkPrefill = {
+          ...basePre,
+          lab_analysis_id: basePre.lab_analysis_id || res.analysis_id,
+          uploaded_thumbnail_url: res.uploaded_thumbnail_url || "",
+          l1_product_line: res.result?.inferred_l1?.product_line || "",
+          l1_offer_structure: res.result?.inferred_l1?.offer_structure || "",
+          l1_target_tier: res.result?.inferred_l1?.target_tier || "",
+        };
+        toast("已挂载图片与第 1 套推荐文案 → 进入生成投放链接页");
+        switchTab("issue_link");
+      });
+    }
+    main.querySelectorAll("[data-pick-copy-idx]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.pickCopyIdx || 0);
+        const picked = (res?.result?.copy_prescriptions || [])[idx];
+        const basePre = res?.result?.prefill_for_link_page || {};
+        if (!picked) return;
+        STATE.linkPrefill = {
+          ...basePre,
+          lab_analysis_id: basePre.lab_analysis_id || res?.analysis_id,
+          uploaded_thumbnail_url: res?.uploaded_thumbnail_url || "",
+          primary_text: picked.primary_text,
+          headline_text: picked.headline_text,
+          description_text: picked.description_text,
+        };
+        toast(`已选用第 ${idx + 1} 套文案 → 进入生成投放链接页`);
+        switchTab("issue_link");
+      });
+    });
+    main.querySelectorAll("[data-copy-txt]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyTxt));
+    });
+    main.querySelectorAll("[data-peer-zoom]").forEach(img => {
+      img.addEventListener("click", () => {
+        const pid = img.dataset.peerZoom;
+        const p = (res?.result?.peer_benchmarks || []).find(x => String(x.intel_id) === String(pid));
+        if (!p) return;
+        openModal(`同行长寿参考原图 · ${p.page_name}（在投 ${p.max_running_days} 天）`, `
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div style="background:#0f172a; padding:8px; border-radius:10px; text-align:center;">
+              <img src="${esc(p.media_url)}" style="max-width:100%; max-height:58vh; object-fit:contain; border-radius:6px;">
+            </div>
+            ${p.hook_angle ? `<div class="small"><strong>🎯 人家为什么能跑久：</strong>${esc(p.hook_angle)}</div>` : ""}
+            <div class="recessed-box small">
+              ${p.headline ? `<div><strong>同行标题：</strong>${esc(p.headline)}</div>` : ""}
+              <div style="white-space:pre-wrap;"><strong>同行正文：</strong>${esc(p.ad_text || "(无正文)")}</div>
+            </div>
+          </div>
+        `);
+      });
+    });
+    bindEvidenceClicks(main);
+  }
+
+  function renderLabResultPanel(data) {
+    const r = data.result || {};
+    const warnHtml = (r.compliance_warnings || []).map(w => `
+      <div class="banner-err small"><strong>[${esc(w.severity)}] 命中「${esc(w.match)}」</strong>：${esc(w.reason)}</div>
+    `).join("");
+
+    const dupHtml = (r.duplicate_comparisons || []).map(d => `
+      <div class="recessed-box" style="border:1px solid #fca5a5;">
+        <div class="row-between">
+          <strong style="color:var(--error);">⚠️ 撞图提醒：与库内 ${esc(d.matched_global_cr_id)} 相似度 ${d.similarity_pct}%</strong>
+          <span class="pill-err">${esc(d.matched_site_name)} · ${esc(d.matched_lifecycle_state)}</span>
+        </div>
+        <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+          ${data.uploaded_thumbnail_url ? `<div><div class="small muted">本次上传图</div><img class="thumb-md" src="${esc(data.uploaded_thumbnail_url)}"></div>` : ""}
+          <div><div class="small muted">库内历史图 (${esc(d.matched_global_cr_id)})</div><img class="thumb-md" src="${esc(d.thumbnail_url)}"></div>
+          <div class="small" style="flex:1; min-width:160px;">${esc(d.reason_cn)}</div>
+        </div>
+      </div>
+    `).join("");
+
+    const goodList = r.keep_good_points || [];
+    const fixList = r.must_fix_points || [];
+    const peers = r.peer_benchmarks || [];
+
+    const copiesHtml = (r.copy_prescriptions || []).map((c, idx) => `
+      <div class="mem-item">
+        <div class="row-between">
+          <strong>${esc(c.angle || `推荐文案 ${idx + 1}`)}</strong>
+          <div class="chip-row">
+            <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(`Primary: ${c.primary_text}\nHeadline: ${c.headline_text}\nDescription: ${c.description_text}`)}">一键复制文案</button>
+            <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-pick-copy-idx="${idx}">用这套文案去生成投放链接 →</button>
+          </div>
+        </div>
+        <div class="small"><strong>主文案：</strong>${esc(c.primary_text)}</div>
+        <div class="small"><strong>标题：</strong>${esc(c.headline_text)}</div>
+        <div class="small muted"><strong>副标题：</strong>${esc(c.description_text)}</div>
+      </div>
+    `).join("");
+
+    return `
+      <!-- 1. 一句话重点结论 -->
+      <div class="proposal-box">
+        <div style="font-size:15px; font-weight:700;">📌 核心结论：${esc(r.headline_verdict_cn || "已完成诊断")}</div>
+        ${r.detected_elements_summary_cn ? `<div class="small muted" style="margin-top:4px;">👁️ 画面识别内容：${esc(r.detected_elements_summary_cn)}</div>` : ""}
+      </div>
+
+      ${warnHtml}
+      ${dupHtml}
+
+      <!-- 2. 对的元素 vs 错的元素（一目了然） -->
+      <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:10px;">
+        <div class="recessed-box" style="border-left:4px solid #16a34a;">
+          <div style="font-weight:700; color:var(--positive); margin-bottom:4px;">🟢 什么元素是对的（保留别动）</div>
+          ${goodList.length
+            ? goodList.map(g => `<div class="small" style="line-height:1.6;">• ${esc(g)}</div>`).join("")
+            : `<div class="small muted">• 品类主体明确，可结合右侧改法补齐细节</div>`}
+        </div>
+        <div class="recessed-box" style="border-left:4px solid #dc2626;">
+          <div style="font-weight:700; color:var(--error); margin-bottom:4px;">🔴 什么元素是错的 & 怎么改（必改清单）</div>
+          ${fixList.length
+            ? fixList.map(f => `<div class="small" style="line-height:1.6;">• ${esc(f)}</div>`).join("")
+            : `<div class="small muted">• 未发现明显硬伤，可直接选用下方文案投放</div>`}
+        </div>
+      </div>
+
+      <!-- 3. 同行长寿真图与原文案并排比对 -->
+      ${peers.length ? `
+        <div class="recessed-box" style="border:1px solid #93c5fd; gap:8px;">
+          <div class="row-between">
+            <strong>🖼️ 同行长寿真图与文案并排比对（SearchAPI 实抓样本 · 点击同行图放大看原文案）</strong>
+            <span class="pill-tag">对照同行百天元素核验</span>
+          </div>
+          <div style="display:grid; grid-template-columns: minmax(115px, 145px) 1fr; gap:12px; align-items:start;">
+            <div style="text-align:center;">
+              <div class="small muted" style="margin-bottom:4px;">我方当前图</div>
+              ${data.uploaded_thumbnail_url ? `<img src="${esc(data.uploaded_thumbnail_url)}" style="width:100%; max-height:155px; object-fit:contain; border-radius:6px; border:1px solid #cbd5e1;">` : `<div class="small muted">未传图片</div>`}
+            </div>
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap:8px;">
+              ${peers.map(p => `
+                <div class="mem-item small" style="padding:8px;">
+                  ${p.media_url ? `<img src="${esc(p.media_url)}" data-peer-zoom="${p.intel_id}" style="width:100%; height:100px; object-fit:cover; border-radius:6px; margin-bottom:4px; cursor:zoom-in;" title="点击放大查看高清同行图与完整文案">` : ""}
+                  <div><strong>${esc(p.page_name || "同行主页")}</strong> · <span class="pill-ok">在投 ${p.max_running_days} 天</span></div>
+                  <div class="muted">${esc(p.funnel_badge || "")}</div>
+                  ${p.hook_angle ? `<div style="margin-top:3px;">💡 <strong>可借一招：</strong>${esc(p.hook_angle)}</div>` : ""}
+                  ${p.ad_text ? `<details style="margin-top:4px;"><summary style="cursor:pointer; color:var(--primary);">看同行原文案</summary><div class="muted" style="white-space:pre-wrap; margin-top:3px;">${esc(p.ad_text)}</div></details>` : ""}
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        </div>
+      ` : ""}
+
+      <!-- 4. 一键复制 AI 改图指令 -->
+      ${r.ai_image_edit_prompt ? `
+        <div class="recessed-box" style="border:1px dashed #6366f1; gap:6px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <div>
+              <strong>🪄 怎么利用 AI 工具改这张图？（复制下方指令连同原图发给 ChatGPT / Gemini，或发给 MJ 重绘）</strong>
+            </div>
+            <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-copy-txt="${esc(r.ai_image_edit_prompt)}">一键复制 AI 改图提示词</button>
+          </div>
+          <div class="small mono" style="white-space:pre-wrap; word-break:break-word; background:rgba(99,102,241,0.05); padding:8px; border-radius:6px;">${esc(r.ai_image_edit_prompt)}</div>
+        </div>
+      ` : ""}
+
+      <!-- 5. 3 套现成投放文案 -->
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <div class="sub-title">📝 3 套可直接投放的广告文案（点选任意一套直接带去领链接）</div>
+        ${copiesHtml}
+      </div>
+      <div style="margin-top:4px;">
+        <button type="button" id="btn-lab-to-link" class="lumi-btn lumi-btn--accent" style="width:100%; justify-content:center;">图已改好 / 无需改图 → 直接带文案去【生成投放链接】→</button>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // BUYER TAB 4: 生成投放链接（最终合规检查 + 独立站签发 + 04:00 PT 排期）
+  // =========================================================================
+  function renderIssueLinkPage() {
+    const main = document.getElementById("app-main");
+    const sites = STATE.wb.sites || [];
+    const pre = STATE.linkPrefill || {};
+    const audit = STATE.linkDraftAudit;
+    const issued = STATE.linkIssuedResult;
+    const wilds = STATE.wb.leaderboard?.wild_ads || [];
+    const crs = STATE.wb.creatives_vault || [];
+    const clock = STATE.wb.clock || {};
+    const hr = STATE.wb.horse_race || {};
+    const enums = hr.feature_enums || {};
+    const prodLines = enums.l1_product_lines || ["多肽工厂全目录", "冻干瓶组合套盒", "高纯度定制批发", "代谢与修复专项"];
+    const offerStructs = enums.l1_offer_structures || ["阶梯批发报价", "首单试样包", "免邮/包清关门槛", "纯工厂实力背书"];
+    const targetTiers = enums.l1_target_tiers || ["诊所/实验室 B2B", "批发二道经销商", "C端零售自用"];
+
+    main.innerHTML = `
+      <div class="banner-info">
+        <div>
+          <strong>新测广告默认排期提醒：美西 04:00 PT（${esc(clock.recommended_schedule_bjt || "北京 20:00")}）启动 · 新建 ABO 测试组（1组=1条广告）</strong>
+          <div class="small muted">通过 3 秒安检门（防撞图 + 禁针头/药名）后，签发专属追踪链接与标准名称（把 <code>Cxxxx</code> 放进广告名或系列名即自动归因）。</div>
+        </div>
+        <span class="pill-ok">3 秒安检门 + 独立站生链</span>
+      </div>
+
+      <div class="split-grid">
+        <form id="form-pre-audit" class="stage-box">
+          <span class="sub-title">第 1 步：10 秒勾选 L1 业务真值 + 提交定稿图过 3 秒安检门</span>
+          <div class="form-grid">
+            <div class="field">
+              <label>投放站点</label>
+              <select class="input" name="site_id">
+                ${sites.map(s => `<option value="${esc(s.site_id)}" ${pre.site_id === s.site_id ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label>目标市场</label>
+              <select class="input" name="target_country">
+                <option value="US" ${pre.target_country === "US" ? "selected" : ""}>US 美国本土</option>
+                <option value="PR" ${pre.target_country === "PR" ? "selected" : ""}>PR 波多黎各</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>广告版式</label>
+              <select class="input" name="post_format">
+                <option value="LINK_CARD">原生网站链接大卡片（推荐）</option>
+                <option value="PHOTO_POST">普通单图贴</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>公共主页名称</label>
+              <input class="input" name="page_name_used" value="Official Lab Supply" required>
+            </div>
+          </div>
+
+          <div class="recessed-box" style="gap:8px;">
+            <div class="small" style="font-weight:600;">L1 人工业务真值（4 项必选结构标签）：</div>
+            <div class="form-grid">
+              <div class="field">
+                <label>1. 主推产品线 (product_line)</label>
+                <select class="input" name="l1_product_line">
+                  ${prodLines.map(x => `<option value="${esc(x)}" ${pre.l1_product_line === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label>2. 报价利益点 (offer_structure)</label>
+                <select class="input" name="l1_offer_structure">
+                  ${offerStructs.map(x => `<option value="${esc(x)}" ${pre.l1_offer_structure === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label>3. 目标客群层级 (target_tier)</label>
+                <select class="input" name="l1_target_tier">
+                  ${targetTiers.map(x => `<option value="${esc(x)}" ${pre.l1_target_tier === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label>4. 母创意族 ID (concept_id · 可留空自动生成)</label>
+                <input class="input mono" name="concept_id" placeholder="如 CPT_99COA_01" value="${esc(pre.concept_id || "")}">
+              </div>
+            </div>
+          </div>
+
+          ${pre.lab_analysis_id ? `
+            <div class="proposal-box small" style="background:var(--positive-container); border-color:#86efac;">
+              <div class="row-between">
+                <div style="display:flex; gap:10px; align-items:center;">
+                  ${pre.uploaded_thumbnail_url ? `<img class="thumb-sm" src="${esc(pre.uploaded_thumbnail_url)}">` : ""}
+                  <div>
+                    <strong style="color:var(--positive);">✅ 已挂载【素材解析与改优】原图 (${esc(pre.lab_analysis_id)}) · 免二次重传！</strong>
+                    <div class="muted">可直接点击下方按钮进 3 秒安检门；若你刚让美工重绘了新图，也可在下方重新选择文件覆盖。</div>
+                  </div>
+                </div>
+                <button type="button" id="btn-clear-lab-mount" class="lumi-btn lumi-btn--small">改传本地新图</button>
+              </div>
+              <input type="hidden" name="lab_analysis_id" value="${esc(pre.lab_analysis_id)}">
+            </div>
+          ` : ""}
+          <div class="field"><label>${pre.lab_analysis_id ? "替换上传新改图片（可选 · 不选则直接使用上方已审原图）" : "上传定稿图片"}</label><input class="input" type="file" name="file" accept="image/*" ${pre.lab_analysis_id ? "" : "required"}></div>
+          <div class="field"><label>主文案（Primary Text）</label><textarea class="input" name="primary_text" required>${esc(pre.primary_text || "")}</textarea></div>
+          <div class="form-grid">
+            <div class="field"><label>链接卡片标题（Headline）</label><input class="input" name="headline_text" value="${esc(pre.headline_text || "")}"></div>
+            <div class="field"><label>副标题（Description）</label><input class="input" name="description_text" value="${esc(pre.description_text || "")}"></div>
+          </div>
+          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">运行 3 秒安检门并提取 L2B 视觉槽位</button>
+        </form>
+
+        <div class="stage-box">
+          <span class="sub-title">第 2 步：核对 L2B 视觉槽位并向独立站申请追踪链接</span>
+          ${audit ? `
+            <div class="${audit.verdict === "HARD_GATE_BLOCK" ? "banner-err" : "proposal-box"}">
+              <div><strong>${esc(audit.gate_summary)}</strong></div>
+              <div class="small">${esc(audit.schedule_tip_cn || "")}</div>
+            </div>
+            ${audit.three_layer_features ? `
+              <div class="recessed-box small">
+                <div><strong>已提取三层可解释特征：</strong>母创意族 <code class="mono">${esc(audit.three_layer_features.concept_id)}</code></div>
+                <div class="hr-capsule-row">
+                  <span class="hr-capsule">呈现：${esc(audit.three_layer_features.l2b_product_display)}</span>
+                  <span class="hr-capsule">场景：${esc(audit.three_layer_features.l2b_scene_setting)}</span>
+                  <span class="hr-capsule">版式：${esc(audit.three_layer_features.l2b_layout_type)}</span>
+                  ${(audit.three_layer_features.l2b_selling_points || []).map(p => `<span class="hr-capsule">${esc(p)}</span>`).join("")}
+                </div>
+              </div>
+            ` : ""}
+            ${(audit.hard_gate_violations || []).map(v => `<div class="banner-err small"><strong>违规必改 [${esc(v.code)}]</strong> ${esc(v.match)}：${esc(v.reason)}</div>`).join("")}
+            ${audit.can_issue_link || audit.can_explore_bypass ? `
+              <form id="form-confirm-link" class="recessed-box">
+                <div class="form-grid">
+                  <div class="field"><label>钩子标签</label><select class="input" name="hook_tag">${(audit.link_options?.hooks || ["发货速度"]).map(x => `<option value="${esc(x)}" ${audit.prefilled_link_package?.hook_tag === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
+                  <div class="field"><label>卖点标签</label><select class="input" name="selling_point_tag">${(audit.link_options?.selling_points || ["纯度"]).map(x => `<option value="${esc(x)}" ${audit.prefilled_link_package?.selling_point_tag === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
+                  <div class="field"><label>落地页类型</label><select class="input" name="landing_type"><option value="CATEGORY" ${audit.prefilled_link_package?.landing_type === "CATEGORY" ? "selected" : ""}>专辑页</option><option value="PRODUCT" ${audit.prefilled_link_package?.landing_type === "PRODUCT" ? "selected" : ""}>单品页</option></select></div>
+                  <div class="field"><label>落地页路径值</label><input class="input" name="landing_value" value="${esc(audit.prefilled_link_package?.landing_value || "bestselling")}"></div>
+                </div>
+                ${audit.can_explore_bypass ? `<label class="small"><input type="checkbox" name="use_exploration_bypass"> 消耗 1 个本周新创意试错名额（剩余 ${audit.remaining_explore_quota} 个）</label>` : ""}
+                <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">确认并生成独立站专属追踪链接</button>
+              </form>
+            ` : ""}
+          ` : `<div class="recessed-box small muted">先在左侧选择 L1 四项真值并上传定稿图，通过 3 秒安检门（跨站 pHash ≤85% + 防假洗图）后，右侧一键签发追踪链接排入本站 30% ABO 新图赛马池。</div>`}
+
+          ${issued ? `
+            <div class="proposal-box" style="background:var(--positive-container); border-color:#86efac;">
+              <div class="row-between">
+                <strong style="color:var(--positive);">已成功签发专属追踪链接：${esc(issued.global_cr_id)}</strong>
+                <span class="pill-ok">${esc(issued.store_cr_code)}</span>
+              </div>
+              <div class="small"><strong>标准广告名：</strong><span class="mono">${esc(issued.standard_ad_name)}</span> <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(issued.standard_ad_name)}">复制</button></div>
+              <div class="small"><strong>追踪链接：</strong><div class="mono" style="word-break:break-all; margin:4px 0;">${esc(issued.tracking_url)}</div> <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-copy-txt="${esc(issued.tracking_url)}">一键复制投放链接</button></div>
+              <div class="small muted">${esc(issued.schedule_tip_cn || "")}</div>
+            </div>
+          ` : ""}
+        </div>
+      </div>
+
+      ${wilds.length ? `
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title" style="color:var(--error);">未绑定追踪码计划快速归位（发现 ${wilds.length} 条 · 当前已隔离在 legacy_unverified 不污染基线）</span>
+            <span class="small muted">补绑后自动找回该广告的花费与归因</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>站点</th><th>广告编号</th><th>广告名称</th><th>已花费</th><th>归位到已有素材</th></tr></thead>
+              <tbody>
+                ${wilds.map(w => `
+                  <tr>
+                    <td>${esc(w.site_id)}</td>
+                    <td class="mono">${esc(w.ad_id || "-")}</td>
+                    <td>${esc(w.ad_name || w.campaign_name_raw)}</td>
+                    <td class="mono">$${Number(w.spend_usd || 0).toFixed(2)}</td>
+                    <td>
+                      <div class="chip-row">
+                        <select class="input" style="width:auto;" id="rec-sel-${esc(w.ad_id)}">
+                          ${crs.filter(c => c.site_id === w.site_id && c.store_cr_code).map(c => `<option value="${esc(c.store_cr_code)}">${esc(c.global_cr_id)}</option>`).join("")}
+                        </select>
+                        <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-reclaim-site="${esc(w.site_id)}" data-reclaim-ad="${esc(w.ad_id)}">立即归位</button>
+                      </div>
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+    `;
+
+    document.getElementById("btn-clear-lab-mount")?.addEventListener("click", () => {
+      if (STATE.linkPrefill) {
+        delete STATE.linkPrefill.lab_analysis_id;
+        delete STATE.linkPrefill.uploaded_thumbnail_url;
+      }
+      renderIssueLinkPage();
+    });
+
+    document.getElementById("form-pre-audit").addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        STATE.linkDraftAudit = await api("/api/creatives/pre-audit", { method: "POST", body: fd });
+        STATE.linkIssuedResult = null;
+        renderIssueLinkPage();
+      } catch (err) { toast("检查失败：" + err.message); }
+    });
+
+    const cf = document.getElementById("form-confirm-link");
+    if (cf) {
+      cf.addEventListener("submit", async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          STATE.linkIssuedResult = await api("/api/creatives/confirm-link", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              draft_cr_id: STATE.linkDraftAudit.draft_cr_id,
+              use_exploration_bypass: Boolean(fd.get("use_exploration_bypass")),
+              overrides: {
+                hook_tag: fd.get("hook_tag"),
+                selling_point_tag: fd.get("selling_point_tag"),
+                landing_type: fd.get("landing_type"),
+                landing_value: fd.get("landing_value"),
+              },
+            }),
+          });
+          await refreshWorkbenchData();
+          toast("专属追踪链接生成成功");
+          renderIssueLinkPage();
+        } catch (err) { toast("领链失败：" + err.message); }
+      });
+    }
+
+    main.querySelectorAll("[data-copy-txt]").forEach(btn => btn.addEventListener("click", () => copyText(btn.dataset.copyTxt)));
+    main.querySelectorAll("[data-reclaim-ad]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.reclaimSite;
+        const adId = btn.dataset.reclaimAd;
+        const crCode = document.getElementById("rec-sel-" + adId)?.value;
+        if (!crCode) return;
+        try {
+          const r = await api(`/api/store/${encodeURIComponent(sid)}/reclaim-ads`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ad_id: adId, cr_code: crCode }),
+          });
+          await refreshWorkbenchData();
+          toast(`归位成功：回填 ${r.backfilled_ad_snapshots} 条广告记录`);
+          renderIssueLinkPage();
+        } catch (err) { toast(err.message); }
+      });
+    });
+  }
+
+  // =========================================================================
+  // 4-TAB DUAL-LEADERBOARD HORSE-RACE WAR ROOM (Admin & Buyer Shared Core)
+  // =========================================================================
+  function _filterHrList(items) {
+    let list = [...(items || [])];
+    if (STATE.hrSiteFilter) list = list.filter(x => x.site_id === STATE.hrSiteFilter);
+    if (STATE.hrCountryFilter) list = list.filter(x => x.country_code === STATE.hrCountryFilter);
+    if (STATE.hrOnlyPromote && STATE.hrActiveTab === "tab1") {
+      list = list.filter(x => x.can_promote);
+    }
+    if (STATE.hrSearch) {
+      const q = STATE.hrSearch.toLowerCase();
+      list = list.filter(x =>
+        (x.global_cr_id || "").toLowerCase().includes(q) ||
+        (x.site_display_name || "").toLowerCase().includes(q) ||
+        (x.buyer_code || "").toLowerCase().includes(q) ||
+        (x.l1?.concept_id || "").toLowerCase().includes(q) ||
+        (x.l1?.product_line || "").toLowerCase().includes(q) ||
+        (x.l2b?.scene_setting || "").toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }
+
+  function _renderCreativeThumbCell(it) {
+    const pts = (it.l2b?.selling_points || []).slice(0, 2);
+    return `
+      <div style="display:flex; gap:10px; align-items:center;">
+        <img class="thumb-sm" src="${esc(it.thumbnail_url)}" alt="${esc(it.global_cr_id)}" data-preview-cr="${esc(it.global_cr_id)}">
+        <div>
+          <div>
+            <strong>${esc(it.global_cr_id)}</strong>
+            <span class="pill-muted mono">${esc(it.l1?.concept_id || "-")}</span>
+            ${it.is_legacy_plus8_tz ? '<span class="pill-warn">存量+8时区户</span>' : ""}
+          </div>
+          <div class="small muted">${esc(it.site_display_name)} · ${esc(it.creator_name)} · ${esc(it.country_code)}</div>
+          <div class="hr-capsule-row">
+            <span class="hr-capsule">${esc(it.l1?.product_line || "-")}</span>
+            <span class="hr-capsule">${esc(it.l2b?.scene_setting || "-")}</span>
+            ${pts.map(p => `<span class="hr-capsule">${esc(p)}</span>`).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function _renderScore3Bar(it) {
+    const sb = it.score_breakdown || {};
+    const iPts = sb.intent_pts ?? 0;
+    const pPts = sb.persona_pts ?? 0;
+    const vPts = sb.paid_vip_pts ?? 0;
+    const tot = Math.max(1, iPts + pPts + vPts);
+    const w1 = Math.round((iPts / tot) * 100);
+    const w2 = Math.round((pPts / tot) * 100);
+    const w3 = Math.max(0, 100 - w1 - w2);
+    return `
+      <div class="num"><strong style="font-size:15px;">${it.score_personal} 分</strong> <span class="small muted">(60=达标)</span></div>
+      <div class="score-bar-3" title="蓝=高意向效率(${iPts}分/55%) · 绿=B2B画像(${pPts}分/25%) · 金=实付大客(${vPts}分/20%) · 外链CTR与进站率正向加分硬锁=0%">
+        <div class="seg-intent" style="width:${w1}%;"></div>
+        <div class="seg-persona" style="width:${w2}%;"></div>
+        <div class="seg-vip" style="width:${w3}%;"></div>
+      </div>
+      <div class="small muted num">意向${iPts} + 画像${pPts} + 实付${vPts} <span title="严防C端标题党刷榜">(CTR加分0%)</span></div>
+    `;
+  }
+
+  function renderHorseRaceWarRoomHtml(isAdmin = false) {
+    const hr = STATE.wb.horse_race || {};
+    const sc = hr.summary_cards || {};
+    const aboS = sc.abo_slots || {};
+    const seedS = sc.seed_radar || {};
+    const promS = sc.ready_to_promote || {};
+    const cloneS = sc.clone_and_orthogonal || {};
+    const gw = hr.gateway_outage_shield || {};
+    const priors = Object.values(hr.site_priors || {});
+    const sites = STATE.wb.sites || [];
+
+    // Ensure Buyer cannot land on Admin-only Tab 2
+    if (!isAdmin && STATE.hrActiveTab === "tab2") {
+      STATE.hrActiveTab = "tab1";
+    }
+
+    const tab1All = hr.tab1_personal_horse_race || [];
+    const tab2All = hr.tab2_global_top10 || [];
+    const tab3All = hr.tab3_main_and_legacy_winners || [];
+    const tab4Obj = hr.tab4_falsified_and_archive || {};
+    const tab4Falsified = tab4Obj.falsified_blacklist || [];
+    const tab4UnvCr = tab4Obj.legacy_unverified_creatives || [];
+    const tab4UnvSnap = tab4Obj.legacy_unverified_snapshots || [];
+
+    let tabBodyHtml = "";
+    if (STATE.hrActiveTab === "tab1") {
+      const list = _filterHrList(tab1All);
+      const rows = list.map(it => {
+        const pillCls = it.verdict_style === "ok" ? "pill-ok" : (it.verdict_style === "err" ? "pill-err" : (it.verdict_style === "warn" ? "pill-warn" : "pill-tag"));
+        const cpqiTxt = it.cpqi_usd != null
+          ? `CPQI $${it.cpqi_usd} ${it.cpqi_usd <= it.cpqi_target_usd ? "<= $" + it.cpqi_target_usd + " ✅" : "> $" + it.cpqi_target_usd}`
+          : `暂无高意向 (目标 <= $${it.cpqi_target_usd})`;
+        let actBtn = "";
+        if (it.can_promote) {
+          actBtn = `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-hr-promote="${esc(it.global_cr_id)}">锁Post ID晋升主力</button>`;
+        } else if (it.verdict_code === "LINK_ANOMALY_HOLD") {
+          actBtn = `<span class="pill-warn">⚡ 禁砍·先查斗篷/测速</span>`;
+        } else if (it.can_blacklist) {
+          actBtn = `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-hr-blacklist="${esc(it.global_cr_id)}" data-hr-reason="${esc(it.falsified_reason || "满窗0意向")}">确认关停入避坑库</button>`;
+        } else {
+          actBtn = `<span class="pill-muted">🔒 跑满48h再动</span>`;
+        }
+
+        return `
+          <tr>
+            <td><input type="checkbox" class="chk-review-cr" value="${esc(it.global_cr_id)}"></td>
+            <td>${_renderCreativeThumbCell(it)}</td>
+            <td>
+              <div><span class="${pillCls}">${esc(it.verdict_badge_cn)}</span></div>
+              ${it.verdict_sub_tag ? `<div class="small" style="margin-top:4px; font-weight:600;">${esc(it.verdict_sub_tag)}</div>` : ""}
+              <div class="small muted" style="margin-top:2px;">${esc(it.action_guide_cn)}</div>
+            </td>
+            <td>${_renderScore3Bar(it)}</td>
+            <td class="mono">
+              <div>花费 <strong>$${it.spend_usd.toFixed(1)}</strong></div>
+              <div class="small">高意向 <strong>${it.qualified_intent_cnt}</strong>人 (${esc(cpqiTxt)})</div>
+              <div class="small muted">去重结账 ${it.dedup_ic_cnt} + 批发WA ${it.qualified_wa_cnt} · 实付 <strong>${it.paid_orders_cnt}</strong>单${it.paid_revenue_usd > 0 ? " ($" + it.paid_revenue_usd.toFixed(0) + ")" : ""}</div>
+            </td>
+            <td>
+              <div class="small">${esc(it.persona_badge_cn)}</div>
+              <div class="small mono muted" title="原始未去重进站率: ${it.raw_visit_rate_pct}%（已按会话去重并剔除机房爬虫封顶 100%）">
+                洁净进站 <strong>${it.clean_visit_rate_pct}%</strong> · 外链CTR ${it.ctr_pct}%
+              </div>
+            </td>
+            <td>
+              <div class="chip-row">
+                ${actBtn}
+                ${evidenceBtnHtml(it.evidence_trace)}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+
+      tabBodyHtml = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:28px;"></th>
+                <th>素材缩略图 · 编码 · L1/L2B 卖点胶囊</th>
+                <th>赛程进度与五态裁决</th>
+                <th>赛马综合分（60=达标 · 按得分降序）</th>
+                <th>花费 / 合格高意向 (CPQI) / 实付单</th>
+                <th>A级14维 B2B画像 & 洁净到达 (≤100%)</th>
+                <th>精准动作</th>
+              </tr>
+            </thead>
+            <tbody>${rows || `<tr><td colspan="7" class="muted" style="text-align:center; padding:24px;">当前暂无正在竞速的 standard_abo 新图（存量历史赢家与避坑老图已自动分流至 Tab 3 / Tab 4，绝不混排污染赛马榜；去【生成投放链接】过 3 秒安检即可排入新图赛马池）</td></tr>`}</tbody>
+          </table>
+        </div>
+      `;
+    } else if (STATE.hrActiveTab === "tab2" && isAdmin) {
+      const list = _filterHrList(tab2All);
+      const rows = list.map((it, idx) => `
+        <tr>
+          <td class="mono"><strong>#${idx + 1}</strong></td>
+          <td>${_renderCreativeThumbCell(it)}</td>
+          <td>
+            <span class="lift-badge-hot">🔥 优于本站均值 ${it.lift_vs_site.toFixed(2)} 倍</span>
+          </td>
+          <td>
+            <div class="num"><strong style="font-size:15px;">${it.score_global} 分</strong></div>
+            <div class="small muted mono">增益${it.global_breakdown?.lift_pts || 0} + 画像${it.global_breakdown?.persona_pts || 0} + 大客${it.global_breakdown?.vip_pts || 0}</div>
+          </td>
+          <td class="mono">
+            <div>花费 $${it.spend_usd.toFixed(1)} · 实付 <strong>${it.paid_orders_cnt}</strong>单</div>
+            <div class="small muted">${it.paid_orders_cnt > 0 && it.realized_cpa_usd != null ? `单均成交 $${it.realized_cpa_usd}` : `单次意向 $${it.cpqi_usd ?? "—"}`} ${it.has_vip_wholesale_signal ? '<span class="pill-ok">💎 $400+大客</span>' : ""}</div>
+          </td>
+          <td class="small">
+            <div><strong>报价客群：</strong>${esc(it.l1?.offer_structure || "-")} · ${esc(it.l1?.target_tier || "-")}</div>
+            <div class="muted"><strong>构图场景：</strong>${esc(it.l2b?.product_display || "-")} + ${esc(it.l2b?.scene_setting || "-")} (${esc(it.l2b?.layout_type || "-")})</div>
+          </td>
+          <td>${evidenceBtnHtml(it.evidence_trace, "查看依据")}</td>
+        </tr>
+      `).join("");
+
+      tabBodyHtml = `
+        <div class="small muted" style="margin-bottom:6px;">入选门槛：测试花费 ≥ $40、落地页进站正常、且单次意向成本 ≤ $35 或单均成交跑赢保本线（消除老站与新站的底子差异，方便主管挑冠军图）。</div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>排名</th>
+                <th>冠军素材与来源站点</th>
+                <th>优于本站均值倍数</th>
+                <th>跨站总榜分</th>
+                <th>花费与成交单价</th>
+                <th>爆款画面与卖点结构</th>
+                <th>数据依据</th>
+              </tr>
+            </thead>
+            <tbody>${rows || '<tr><td colspan="7" class="muted" style="text-align:center; padding:24px;">当前暂无满足 ≥$40 且达标入选的跨站冠军图</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    } else if (STATE.hrActiveTab === "tab3") {
+      const list = _filterHrList(tab3All);
+      const rows = list.map(it => {
+        const isOverCap = it.verdict_code === "COST_OVER_CAP_TRIM";
+        return `
+        <tr>
+          <td><input type="checkbox" class="chk-review-cr" value="${esc(it.global_cr_id)}"></td>
+          <td>${_renderCreativeThumbCell(it)}</td>
+          <td>
+            <span class="${isOverCap ? "pill-warn" : "pill-ok"}">${isOverCap ? esc(it.verdict_badge_cn) : (it.cohort_mode === "legacy_winner" ? "🏅 历史验证赢家" : "🚀 主力服役赢家")}</span>
+            ${it.post_id_locked ? `<div class="small mono muted" style="margin-top:3px;">Post ID: ${esc(it.post_id_locked)}</div>` : ""}
+          </td>
+          <td class="mono">
+            <div>花费 <strong>$${it.spend_usd.toFixed(1)}</strong> · 实付 <strong>${it.paid_orders_cnt}</strong>单</div>
+            <div class="small ${isOverCap ? "pill-err" : "muted"}">单均成交 ${it.realized_cpa_usd != null ? "$" + it.realized_cpa_usd : "—"} (保本 $${it.breakeven_cpa_usd})</div>
+          </td>
+          <td class="mono"><strong>${it.net_poas > 0 ? it.net_poas.toFixed(2) + "x" : "—"}</strong></td>
+          <td class="mono">
+            <div>频次 Freq: <strong>${it.frequency > 0 ? it.frequency.toFixed(2) : "—"}</strong></div>
+            ${isOverCap ? '<span class="pill-warn">⚠️ 成本超保本线·禁加预算</span>' : (it.is_fatigued ? '<span class="pill-warn">⚠️ 疲劳衰退·建议换新图</span>' : '<span class="pill-ok">稳产健康</span>')}
+          </td>
+          <td>${evidenceBtnHtml(it.evidence_trace, "查看依据")}</td>
+        </tr>
+      `;
+      }).join("");
+
+      tabBodyHtml = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:28px;"></th>
+                <th>主力/赢家素材索引</th>
+                <th>当前成本健康状态</th>
+                <th>累计花费 / 累计实付单</th>
+                <th>净 POAS</th>
+                <th>频次与衰退监控</th>
+                <th>依据</th>
+              </tr>
+            </thead>
+            <tbody>${rows || '<tr><td colspan="7" class="muted" style="text-align:center; padding:24px;">暂无主力服役或历史验证赢家素材</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    } else {
+      // Tab 4: Falsified Pitfall Blacklist (ZERO Remix button!) + Optional Collapsible `legacy_unverified` Quarantine
+      const list = _filterHrList(tab4Falsified);
+      const rows = list.map(it => `
+        <tr>
+          <td>${_renderCreativeThumbCell(it)}</td>
+          <td><span class="pill-err">🪦 ${esc(it.falsified_reason || "满窗0意向")}</span></td>
+          <td class="mono">$${it.spend_usd.toFixed(2)}</td>
+          <td class="mono">0 结账 / 0 询盘 / 0 实付</td>
+          <td class="mono">洁净进站 ${it.clean_visit_rate_pct}% · CTR ${it.ctr_pct}%</td>
+          <td>
+            <div class="chip-row">
+              <span class="pill-muted" title="败图严禁改款复用，全库 MD5 + pHash >85% 防重传锁已生效">🚫 已锁指纹·禁改款</span>
+              ${evidenceBtnHtml(it.evidence_trace)}
+            </div>
+          </td>
+        </tr>
+      `).join("");
+
+      const unvHtml = STATE.hrShowUnverified ? `
+        <div class="recessed-box" style="margin-top:12px;">
+          <div class="row-between">
+            <div>
+              <strong>📦 legacy_unverified（历史未确权归档隔离区 · 累计隔离账面花费 $${Number(tab4Obj.legacy_unverified_total_spend_usd || 0).toFixed(2)}）</strong>
+              <div class="small muted">包含未绑追踪码野生计划、非目标测试市场（如 HK）及未满 $25/$50 提前关停历史记录 — <strong>仅作财务总账核对，100% 物理屏蔽不污染站点先验基线 μ_s 与 AI 胜率！</strong></div>
+            </div>
+            <span class="pill-ok">0% 污染站点基线 μ_s</span>
+          </div>
+          ${tab4UnvCr.length ? `
+            <div class="small" style="font-weight:600; margin-top:6px;">已入指纹底库但未满窗/归因不全的历史原图（${tab4UnvCr.length} 张 · MD5+pHash 查重已生效）：</div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>素材编号</th><th>站点</th><th>目标国花费</th><th>非目标国花费</th><th>隔离原因</th></tr></thead>
+                <tbody>
+                  ${tab4UnvCr.map(u => `
+                    <tr>
+                      <td class="mono"><strong>${esc(u.global_cr_id)}</strong></td>
+                      <td>${esc(u.site_display_name)}</td>
+                      <td class="mono">$${u.spend_usd.toFixed(2)}</td>
+                      <td class="mono">$${Math.max(0, (u.all_geo_spend_usd || 0) - u.spend_usd).toFixed(2)}</td>
+                      <td class="small muted">${esc(u.action_guide_cn)}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : ""}
+          <div class="small" style="font-weight:600; margin-top:6px;">未绑码历史计划与非美地区（HK 等）隔离流水摘要（共 ${tab4UnvSnap.length} 组）：</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>站点 / 广告户</th><th>历史系列名称</th><th>地区</th><th>隔离花费</th><th>点击 / 账面购物</th><th>隔离分类</th></tr></thead>
+              <tbody>
+                ${tab4UnvSnap.slice(0, 30).map(s => `
+                  <tr>
+                    <td class="mono">${esc(s.site_id)} · ${esc(s.ad_account_id)}</td>
+                    <td>${esc(s.campaign_name_raw)}</td>
+                    <td><span class="${s.country_code === "HK" ? "pill-warn" : "pill-muted"}">${esc(s.country_code)}</span></td>
+                    <td class="mono">$${Number(s.spend_usd || 0).toFixed(2)}</td>
+                    <td class="mono">${s.link_clicks || 0} / ${s.fb_purchases || 0}</td>
+                    <td class="small muted">${esc(s.quarantine_reason)}</td>
+                  </tr>
+                `).join("") || '<tr><td colspan="6" class="muted">暂无未确权流水</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : "";
+
+      tabBodyHtml = `
+        <div class="row-between" style="margin-bottom:8px;">
+          <span class="small muted">明确跑满美区 $50+ 且洁净进站 ≥75% 仍 0 意向 0 实付的铁证废图（全局禁用【改款】，防止把死图洗进其他站点空烧）：</span>
+          <label class="small" style="display:flex; align-items:center; gap:6px; cursor:pointer; font-weight:600;">
+            <input type="checkbox" id="chk-toggle-unverified" ${STATE.hrShowUnverified ? "checked" : ""}>
+            展开查看 legacy_unverified 历史未绑码/非标隔离归档 (${tab4UnvCr.length}图 / ${tab4UnvSnap.length}组流水)
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>证伪废图索引</th>
+                <th>死因判定</th>
+                <th>累计空烧花费</th>
+                <th>转化结果</th>
+                <th>洁净进站与点击率</th>
+                <th>防复投状态（无改款按钮）</th>
+              </tr>
+            </thead>
+            <tbody>${rows || '<tr><td colspan="6" class="muted" style="text-align:center; padding:24px;">当前暂无已证伪拉黑废图</td></tr>'}</tbody>
+          </table>
+        </div>
+        ${unvHtml}
+      `;
+    }
+
+    return `
+      ${gw.active ? `<div class="banner-info"><strong>🛡️ 支付通道波动保护生效中：</strong><span class="small">${esc(gw.note)}</span></div>` : ""}
+
+      <!-- Top 4 Command Summary Cards -->
+      <div class="hr-cmd-grid">
+        <div class="hr-cmd-card is-clickable" data-hr-jump="tab1">
+          <div class="kpi-label">1. 赛马池预算与槽位纪律</div>
+          <div class="kpi-num">${aboS.active_abo_count ?? 0} / ${aboS.max_safe_slots ?? 6} 组</div>
+          <div class="kpi-sub">${aboS.within_per_site_limit !== false ? "🟢 单站均 ≤3 组安全线内" : "🟠 超单站3组上限·请精简"} · 赛马占比 ${aboS.abo_budget_share_pct ?? 25}% (目标 ${esc(aboS.target_share_range || "20%~30%")})</div>
+        </div>
+        <div class="hr-cmd-card is-clickable" data-hr-jump="tab1">
+          <div class="kpi-label">2. 本轮竞速苗子雷达</div>
+          <div class="kpi-num">保护期 ${seedS.protected_48h_count ?? 0} 张</div>
+          <div class="kpi-sub">🟢 B2B高潜苗子 <strong>${seedS.b2b_high_potential_count ?? 0}</strong> 张 · ⚡ 链路异常挂起 <strong>${seedS.link_anomaly_hold_count ?? 0}</strong> 张</div>
+        </div>
+        <div class="hr-cmd-card is-clickable" data-hr-jump="promote_filter">
+          <div class="kpi-label">3. 本轮达标待晋升胜图</div>
+          <div class="kpi-num" style="color:var(--positive);">${promS.winner_count ?? 0} 张待晋升</div>
+          <div class="kpi-sub">CPQI ≤ $${promS.cpqi_target_usd ?? 35} 达标 · 点击一键筛选锁 Post ID 晋升</div>
+        </div>
+        <div class="hr-cmd-card is-clickable" data-hr-jump="tab3">
+          <div class="kpi-label">4. 主力服役赢家 & 避坑统计</div>
+          <div class="kpi-num">主力 ${tab3All.length} 张 · 避坑 ${tab4Falsified.length} 张</div>
+          <div class="kpi-sub">
+            ${isAdmin
+              ? `点击查看主力健康度 · <a href="#" id="lnk-jump-intel" style="color:var(--primary);font-weight:600;">去外部爆款情报库找新灵感 →</a>`
+              : "已证伪死图自动锁定指纹防重复空烧"}
+          </div>
+        </div>
+      </div>
+
+      <!-- Site Baseline Cost Strip (Plain Chinese, Zero Greek Jargon) -->
+      <div class="recessed-box small" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+        <div>
+          <strong>各站基准单次意向成本（自动剔除未绑码与非美测试脏数据）：</strong>
+          ${priors.map(p => `<span class="pill-tag mono" style="margin-left:4px;">${esc(p.site_display_name)}: 基准 $${p.equiv_baseline_cpqi_usd}${p.is_cold_start ? " (冷启动默认)" : ""}</span>`).join("")}
+        </div>
+        <div class="chip-row">
+          ${isAdmin && sites.length > 1 ? `
+            <select class="input" style="width:auto; padding:4px 10px;" id="hr-site-sel">
+              <option value="">全部站点 (${sites.length}站)</option>
+              ${sites.map(s => `<option value="${esc(s.site_id)}" ${STATE.hrSiteFilter === s.site_id ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
+            </select>
+          ` : ""}
+          <select class="input" style="width:auto; padding:4px 10px;" id="hr-country-sel">
+            <option value="">US + PR 目标市场</option>
+            <option value="US" ${STATE.hrCountryFilter === "US" ? "selected" : ""}>US 美国</option>
+            <option value="PR" ${STATE.hrCountryFilter === "PR" ? "selected" : ""}>PR 波多黎各</option>
+          </select>
+          <input class="input" style="width:185px; padding:4px 10px;" id="hr-search-inp" placeholder="搜素材/母创意族/场景…" value="${esc(STATE.hrSearch)}">
+          <button type="button" id="btn-hr-to-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">勾选去复盘</button>
+        </div>
+      </div>
+
+      <!-- 4 Warehouse Tabs -->
+      <div class="stage-box">
+        <div class="hr-tabs-bar">
+          <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "tab1" ? "is-active" : ""}" data-hr-tab="tab1">
+            🏇 本轮新图赛马榜（站内个人榜 · ${tab1All.length}）
+          </button>
+          ${isAdmin ? `
+            <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "tab2" ? "is-active" : ""}" data-hr-tab="tab2">
+              🏆 全盘跨站 Top 10 冠军榜（${tab2All.length}）
+            </button>
+          ` : ""}
+          <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "tab3" ? "is-active" : ""}" data-hr-tab="tab3">
+            🚀 70% 主力服役与历史赢家库（${tab3All.length}）
+          </button>
+          <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "tab4" ? "is-active" : ""}" data-hr-tab="tab4">
+            🪦 已证伪避坑黑名单 & 历史归档（${tab4Falsified.length}）
+          </button>
+        </div>
+        ${STATE.hrOnlyPromote && STATE.hrActiveTab === "tab1" ? `
+          <div class="row-between small">
+            <span class="pill-ok">当前仅筛选：CPQI 达标待晋升胜图</span>
+            <button type="button" class="lumi-btn lumi-btn--small" id="btn-clear-prom-filter">显示全部赛马图</button>
+          </div>
+        ` : ""}
+        ${tabBodyHtml}
+      </div>
+    `;
+  }
+
+  function bindHorseRaceWarRoomEvents(container, isAdmin, targetReviewTab) {
+    const hr = STATE.wb.horse_race || {};
+    const allCards = [
+      ...(hr.tab1_personal_horse_race || []),
+      ...(hr.tab2_global_top10 || []),
+      ...(hr.tab3_main_and_legacy_winners || []),
+      ...(hr.tab4_falsified_and_archive?.falsified_blacklist || []),
+    ];
+
+    container.querySelectorAll("[data-hr-tab]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.hrActiveTab = btn.dataset.hrTab;
+        STATE.hrOnlyPromote = false;
+        renderActiveTab();
+      });
+    });
+
+    container.querySelectorAll("[data-hr-jump]").forEach(card => {
+      card.addEventListener("click", () => {
+        if (card.dataset.hrJump === "promote_filter") {
+          STATE.hrActiveTab = "tab1";
+          STATE.hrOnlyPromote = true;
+        } else {
+          STATE.hrActiveTab = card.dataset.hrJump;
+          STATE.hrOnlyPromote = false;
+        }
+        renderActiveTab();
+      });
+    });
+
+    document.getElementById("btn-clear-prom-filter")?.addEventListener("click", () => {
+      STATE.hrOnlyPromote = false;
+      renderActiveTab();
+    });
+
+    document.getElementById("lnk-jump-intel")?.addEventListener("click", e => {
+      e.preventDefault();
+      switchTab("adlib");
+    });
+
+    document.getElementById("hr-site-sel")?.addEventListener("change", e => {
+      STATE.hrSiteFilter = e.target.value;
+      renderActiveTab();
+    });
+    document.getElementById("hr-country-sel")?.addEventListener("change", e => {
+      STATE.hrCountryFilter = e.target.value;
+      renderActiveTab();
+    });
+    document.getElementById("hr-search-inp")?.addEventListener("input", e => {
+      STATE.hrSearch = e.target.value;
+      renderActiveTab();
+    });
+    document.getElementById("chk-toggle-unverified")?.addEventListener("change", e => {
+      STATE.hrShowUnverified = e.target.checked;
+      renderActiveTab();
+    });
+
+    document.getElementById("btn-hr-to-review")?.addEventListener("click", () => {
+      const crIds = Array.from(container.querySelectorAll(".chk-review-cr:checked")).map(c => c.value);
+      STATE.reviewMountedSelection = { selected_cr_ids: crIds };
+      switchTab(targetReviewTab);
+    });
+
+    container.querySelectorAll("[data-preview-cr]").forEach(img => {
+      img.addEventListener("click", () => {
+        const it = allCards.find(x => x.global_cr_id === img.dataset.previewCr);
+        if (!it) return;
+        openModal(`素材大图与三层特征检视 · ${it.global_cr_id}`, `
+          <div class="split-grid">
+            <img src="${esc(it.thumbnail_url)}" style="width:100%; border-radius:12px; border:1px solid var(--stroke-default);">
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <div><strong>站点：</strong>${esc(it.site_display_name)} · <strong>投手：</strong>${esc(it.creator_name)} · <strong>分仓：</strong><code class="mono">${esc(it.cohort_mode)}</code></div>
+              <div class="recessed-box small">
+                <div><strong>L1 业务真值：</strong>${esc(it.l1?.product_line)} / ${esc(it.l1?.offer_structure)} / ${esc(it.l1?.target_tier)}（母创意族 <code class="mono">${esc(it.l1?.concept_id)}</code>）</div>
+                <div><strong>L2B 视觉槽位：</strong>${esc(it.l2b?.product_display)} · ${esc(it.l2b?.scene_setting)} · ${esc(it.l2b?.layout_type)}</div>
+                <div><strong>核心卖点：</strong>${esc((it.l2b?.selling_points || []).join(" / "))}</div>
+              </div>
+              <div class="recessed-box small">
+                <div><strong>主文案：</strong>${esc(it.primary_text)}</div>
+                <div><strong>标题：</strong>${esc(it.headline_text || "-")}</div>
+                <div><strong>副标题：</strong>${esc(it.description_text || "-")}</div>
+              </div>
+              <div class="small"><strong>专属追踪链接：</strong><div class="mono" style="word-break:break-all;">${esc(it.tracking_url || "-")}</div></div>
+            </div>
+          </div>
+        `);
+      });
+    });
+
+    container.querySelectorAll("[data-hr-promote]").forEach(btn => {
+      btn.addEventListener("click", () => openPromoteWinnerModal(btn.dataset.hrPromote));
+    });
+
+    container.querySelectorAll("[data-hr-blacklist]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const crId = btn.dataset.hrBlacklist;
+        const reason = btn.dataset.hrReason || "满窗0意向";
+        try {
+          const res = await api("/api/horse-race/blacklist", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ global_cr_id: crId, reason_cn: reason }),
+          });
+          await refreshWorkbenchData();
+          toast(res.note || "已归入避坑黑名单并锁定指纹");
+          renderActiveTab();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    bindEvidenceClicks(container);
+  }
+
+  function openPromoteWinnerModal(crId) {
+    openModal(`🏆 锁 Post ID 晋升本站主力 · ${crId}`, `
+      <div class="small muted">请填写该胜出广告在 Meta 后台的原帖 Post ID（保留历史点赞评论社交证明），系统将自动检测本站近 7 天转化事件数并给出阶段 A / 阶段 B·C 防重置精准晋升指引：</div>
+      <div class="field">
+        <label>Meta 原帖 Post ID（可留空自动生成归档编号）</label>
+        <input id="inp-promote-post-id" class="input mono" placeholder="如 122145982039_987654321" value="POST_${esc(crId)}">
+      </div>
+      <button type="button" id="btn-confirm-promote" class="lumi-btn lumi-btn--accent" style="justify-content:center;">确认锁帖并执行晋升</button>
+      <div id="promote-result-box"></div>
+    `);
+    document.getElementById("btn-confirm-promote")?.addEventListener("click", async () => {
+      const pid = document.getElementById("inp-promote-post-id")?.value.trim() || "";
+      try {
+        const res = await api("/api/horse-race/promote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ global_cr_id: crId, post_id: pid }),
+        });
+        document.getElementById("promote-result-box").innerHTML = `
+          <div class="proposal-box" style="margin-top:8px;">
+            <div><strong>${esc(res.title_cn)}</strong></div>
+            <div class="small" style="line-height:1.65;">${renderSimpleMd(res.instruction_cn)}</div>
+          </div>
+        `;
+        await refreshWorkbenchData();
+        renderActiveTab();
+      } catch (err) { toast(err.message); }
+    });
+  }
+
+  function renderBuyerCampaignsCreatives() {
+    const main = document.getElementById("app-main");
+    const plans = STATE.wb.budget_plans || [];
+    const intra = STATE.wb.intraday_clinic || {};
+
+    main.innerHTML = `
+      <div class="stage-box">
+        <div class="row-between">
+          <h2 class="section-title">本站 70% 主力 / 30% ABO 赛马预算纪律</h2>
+          <span class="pill-ok">严格校验总预算 ≤ 站点日上限</span>
+        </div>
+        ${plans.map(p => `
+          <div class="recessed-box">
+            <div class="row-between">
+              <strong>${esc(p.site_display_name)}（日上限 $${p.daily_budget_cap_usd} · 建议合计 $${p.recommended_total_usd}）</strong>
+              <span class="pill-tag">主力组 7 天转化进度 ${p.learning_top_adset_events_7d}/${p.learning_exit_target}</span>
+            </div>
+            <div class="grid-3" style="margin-top:6px;">
+              ${(p.buckets || []).map(b => `
+                <div class="mem-item">
+                  <div class="sub-title">${esc(b.label)}</div>
+                  <div class="mono">当前 $${b.current_usd} → <strong>建议 $${b.recommended_usd}</strong></div>
+                  <div class="small muted">${esc(b.rule_note)}</div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+
+      ${renderHorseRaceWarRoomHtml(false)}
+
+      <div class="stage-box">
+        <div class="row-between">
+          <span class="sub-title">盘中异常巡检快照（与正式赛马权重物理隔离）</span>
+          <span class="pill-muted">${intra.ready_for_diff ? `对比批次 ${esc(intra.prev_batch?.batch_id)} → ${esc(intra.latest_batch?.batch_id)}` : "待上传盘中快照"}</span>
+        </div>
+        ${(intra.alerts || []).map(a => `<div class="banner-err small"><strong>${esc(a.entity)}</strong>：${esc(a.detail)}</div>`).join("") || `<div class="small muted">${esc(intra.message || "当前盘中未发现异常消耗吸血或断连事故。")}</div>`}
+      </div>
+    `;
+    bindHorseRaceWarRoomEvents(main, false, "my_review_growth");
+  }
+
+  // =========================================================================
+  // ADMIN TAB 2: 全队素材双榜赛马作战台 + 三源选品排行 + 团队周期报告矩阵
+  // =========================================================================
+  function renderAdminCreativesAndSku() {
+    const main = document.getElementById("app-main");
+    const demand = STATE.wb.sku_market_demand || { all_skus: [], recommended_top_skus: [] };
+    const teamReports = STATE.wb.team_periodic_reports || [];
+
+    main.innerHTML = `
+      ${renderHorseRaceWarRoomHtml(true)}
+
+      <div class="stage-box">
+        <div class="row-between">
+          <h2 class="section-title">商品需求与净利排行</h2>
+          <span class="pill-tag">成本档：${esc(demand.active_cogs_basis_key || "cost_100box_cny")}</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>SKU</th><th>选品分</th><th>实销 / 结账</th><th>外部热度</th><th>单盒净利</th><th>定位</th><th>依据</th></tr></thead>
+            <tbody>
+              ${(demand.all_skus || []).slice(0, 12).map(s => `
+                <tr>
+                  <td><strong>${esc(s.sku_code)}</strong> ${s.is_manual_pinned ? '<span class="pill-ok">置顶</span>' : ""}<div class="small muted">${esc(s.product_full_name || s.product_name_en || s.product_name_cn)}${s.spec_label && s.spec_label !== "-" ? " · " + esc(s.spec_label) : ""}</div></td>
+                  <td class="mono"><strong>${s.composite_score}</strong></td>
+                  <td class="mono">${s.internal_paid_qty} 盒 / ${s.internal_checkout_cart_hits} 次</td>
+                  <td><span class="${s.external_market_heat === "HOT_EXPLOSIVE" ? "pill-ok" : "pill-tag"}">${esc(s.external_heat_label_cn)}</span></td>
+                  <td class="mono">${s.has_retail_price === false ? '<span class="pill-warn">待配售价</span>' : (s.has_cost_price === false ? '<span class="pill-warn">待配成本</span>' : (s.est_unit_net_profit_usd != null ? "$" + s.est_unit_net_profit_usd : "-"))} ${s.low_margin_warning ? '<span class="pill-warn">低利</span>' : ""}</td>
+                  <td class="small">${esc(s.recommendation_badge_cn)}</td>
+                  <td>${evidenceBtnHtml(s.evidence_trace)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="stage-box">
+        <div class="row-between">
+          <h2 class="section-title">周期报告审阅</h2>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>投手</th><th>周期</th><th>账期</th><th>花费 / 实付</th><th>待办兑现</th><th>标题</th><th>操作</th></tr></thead>
+            <tbody>
+              ${teamReports.slice(0, 15).map((r, idx) => `
+                <tr>
+                  <td><strong>${esc(r.buyer_name)}</strong> (${esc(r.buyer_code)})</td>
+                  <td><span class="pill-tag">${r.report_type === "DAILY" ? "日报" : r.report_type === "WEEKLY" ? "周报" : "月报"}</span></td>
+                  <td class="mono">${esc(r.period_key)}</td>
+                  <td class="mono">$${Number(r.sql_truth?.spend_usd || 0).toFixed(1)} / ${r.sql_truth?.paid_orders_cnt || 0}单</td>
+                  <td class="mono">${r.fulfillment_rate != null ? Math.round(r.fulfillment_rate * 100) + "%" : "-"}</td>
+                  <td class="small">${esc((r.title_cn || "").slice(0, 36))}</td>
+                  <td>
+                    <div class="chip-row">
+                      <button type="button" class="lumi-btn lumi-btn--small" data-read-rpt="${idx}">阅读</button>
+                      ${evidenceBtnHtml(r.evidence_trace)}
+                    </div>
+                  </td>
+                </tr>
+              `).join("") || '<tr><td colspan="7" class="muted">暂无报告</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    main.querySelectorAll("[data-read-rpt]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const r = teamReports[Number(btn.dataset.readRpt)];
+        if (!r) return;
+        openModal(r.title_cn || "周期报告详情", `<div style="line-height:1.7;">${renderSimpleMd(r.markdown_body || "")}</div>`);
+      });
+    });
+    bindHorseRaceWarRoomEvents(main, true, "review_rules");
+  }
+
+  // =========================================================================
+  // ADMIN TAB 3: 🖼️ 外部爆款情报库（纯同行原图画廊 + 4条极简简报 · 零密钥零OA派单）
+  // =========================================================================
+  function renderAdminAdLibrary() {
+    const main = document.getElementById("app-main");
+    const g = STATE.intelGallery || { total_count: 0, starred_count: 0, visual_categories: [], category_counts: {}, sync_health: {}, ai_summary: null, items: [] };
+    const cats = g.visual_categories?.length ? g.visual_categories : [
+      "源头工厂与冻干产线",
+      "西林瓶与整盒Kit实拍",
+      "HPLC与第三方COA谱图背书",
+      "美仓现货与冷链包装",
+      "B2B批发阶梯与询盘转化",
+    ];
+    const lastSync = g.sync_health?.last_synced_at
+      ? g.sync_health.last_synced_at.slice(0, 16).replace("T", " ") + " UTC"
+      : "等待后台首轮自动采集完成";
+
+    const availCountries = g.available_countries?.length ? g.available_countries : ["GLOBAL", "US", "CA", "GB", "AU"];
+    const fCounts = g.funnel_counts || {};
+    const funnelBadgeStyle = (ft, badge) => {
+      if (String(badge || "").includes("斗篷")) return "background:#fef3c7; color:#92400e; border:1px solid #fcd34d;";
+      if (ft === "STOREFRONT_LP") return "background:#dcfce7; color:#166534; border:1px solid #86efac;";
+      if (ft === "WHATSAPP_DIRECT") return "background:#dbeafe; color:#1e40af; border:1px solid #93c5fd;";
+      return "background:#f3e8ff; color:#6b21a8; border:1px solid #d8b4fe;";
+    };
+
+    main.innerHTML = `
+      <div class="stage-box">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div class="chip-row">
+            <span class="${g.sync_health?.healthy !== false ? "pill-ok" : "pill-warn"}">● 全球 ALL 监控中</span>
+            <span class="small">
+              已收录全球去重爆款原图 <strong>${g.total_count || 0}</strong> 张 · 覆盖范围 <strong>${esc((g.sync_health?.covered_countries || ["ALL"]).join(" / "))}</strong> · 绑定我方真实在售货盘 · 最近更新 <span class="mono">${esc(lastSync)}</span>
+            </span>
+          </div>
+          <div class="chip-row">
+            <button type="button" id="btn-intel-refresh-summary" class="lumi-btn lumi-btn--tonal lumi-btn--small">🧠 刷新全球链路与赛马选题简报</button>
+            <button type="button" id="btn-intel-pin-memory" class="lumi-btn lumi-btn--accent lumi-btn--small">📌 一键沉淀入主管全局记忆库</button>
+          </div>
+        </div>
+
+        <div class="proposal-box">
+          <div class="row-between">
+            <span class="sub-title">🧠 外部同行核心趋势简报（4条速览 · 绑定我方真实在售 SKU）</span>
+            ${g.ai_summary?.created_at ? `<span class="small muted mono">样本 ${g.ai_summary.sample_count || 0} 组 · ${esc(g.ai_summary.model || "")} · ${esc((g.ai_summary.created_at || "").slice(0, 16).replace("T", " "))}</span>` : ""}
+          </div>
+          <div style="font-size:13px; line-height:1.7;">
+            ${g.ai_summary?.markdown
+              ? renderSimpleMd(g.ai_summary.markdown)
+              : '<span class="muted">点击右上角【刷新全球链路与赛马选题简报】即可生成 4 条精炼总结。</span>'}
+          </div>
+        </div>
+
+        <div class="recessed-box" style="gap:8px;">
+          <div class="chip-row">
+            <button type="button" class="lumi-chip ${!STATE.intelFilterCat && !STATE.intelFilterStarred ? "is-active" : ""}" data-icat="">全部流派 (${g.total_count || 0})</button>
+            ${cats.map(c => `
+              <button type="button" class="lumi-chip ${STATE.intelFilterCat === c ? "is-active" : ""}" data-icat="${esc(c)}">
+                ${esc(c)} (${g.category_counts?.[c] || 0})
+              </button>
+            `).join("")}
+            <button type="button" class="lumi-chip ${STATE.intelFilterStarred ? "is-active" : ""}" id="btn-icat-starred">⭐ 已收藏 (${g.starred_count || 0})</button>
+          </div>
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="chip-row">
+              <select id="sel-intel-funnel" class="input" style="width:auto; padding:5px 10px;">
+                <option value="" ${!STATE.intelFilterFunnel ? "selected" : ""}>全部承接链路</option>
+                <option value="STOREFRONT_LP" ${STATE.intelFilterFunnel === "STOREFRONT_LP" ? "selected" : ""}>🛒 独立站落地页 (${fCounts.STOREFRONT_LP || 0})</option>
+                <option value="WHATSAPP_DIRECT" ${STATE.intelFilterFunnel === "WHATSAPP_DIRECT" ? "selected" : ""}>💬 WhatsApp 直聊 (${fCounts.WHATSAPP_DIRECT || 0})</option>
+                <option value="MESSENGER_OR_IG_DM" ${STATE.intelFilterFunnel === "MESSENGER_OR_IG_DM" ? "selected" : ""}>📩 主页私信询盘 (${fCounts.MESSENGER_OR_IG_DM || 0})</option>
+              </select>
+              <select id="sel-intel-country" class="input" style="width:auto; padding:5px 10px;">
+                <option value="" ${!STATE.intelFilterCountry ? "selected" : ""}>🌍 全球地区 (ALL)</option>
+                ${availCountries.map(c => `<option value="${esc(c)}" ${STATE.intelFilterCountry === c ? "selected" : ""}>地区：${esc(c)}</option>`).join("")}
+              </select>
+              <select id="sel-intel-days" class="input" style="width:auto; padding:5px 10px;">
+                <option value="0" ${STATE.intelFilterMinDays === 0 ? "selected" : ""}>全部存活 (≥3天)</option>
+                <option value="14" ${STATE.intelFilterMinDays === 14 ? "selected" : ""}>跑稳潜力 (≥14天)</option>
+                <option value="60" ${STATE.intelFilterMinDays === 60 ? "selected" : ""}>长寿赢家 (≥60天)</option>
+              </select>
+              <select id="sel-intel-sort" class="input" style="width:auto; padding:5px 10px;">
+                <option value="days" ${STATE.intelSortBy === "days" ? "selected" : ""}>按存活天数最长</option>
+                <option value="score" ${STATE.intelSortBy === "score" ? "selected" : ""}>按操盘评分最高</option>
+                <option value="seen" ${STATE.intelSortBy === "seen" ? "selected" : ""}>按同行复投频次最高</option>
+                <option value="recent" ${STATE.intelSortBy === "recent" ? "selected" : ""}>按最新发现</option>
+              </select>
+            </div>
+            <div class="chip-row">
+              <input id="inp-intel-q" class="input" style="width:240px; padding:5px 10px;" placeholder="搜主页 / 域名 / NAD100 / 链路 / 文案…" value="${esc(STATE.intelSearch)}">
+              <button type="button" id="btn-intel-q" class="lumi-btn lumi-btn--small">筛选</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${(g.items || []).length ? `
+        <div class="intel-gallery-grid">
+          ${g.items.map(it => {
+            const fBadge = it.funnel_badge || (it.funnel_type === "STOREFRONT_LP" ? "🛒 跳独立站落地页" : (it.funnel_type === "MESSENGER_OR_IG_DM" ? "📩 跳主页私信询盘" : "💬 跳 WhatsApp 询盘"));
+            const cTags = (it.countries || ["GLOBAL"]).slice(0, 4).join("/");
+            const lpProbe = it.funnel_intel?.lp_probe || {};
+            return `
+            <div class="intel-card">
+              <div class="intel-img-wrap" data-lightbox-id="${it.id}">
+                <img src="${esc(it.media_url)}" alt="${esc(it.page_name || it.keyword || "intel")}" loading="lazy">
+                <button type="button" class="intel-star-btn ${it.starred ? "is-starred" : ""}" data-star-id="${it.id}" data-next-star="${it.starred ? "0" : "1"}">
+                  ${it.starred ? "★ 已收藏" : "☆ 收藏"}
+                </button>
+                <div class="intel-badges-overlay">
+                  <span class="intel-badge-dark">🔥 存活 ${it.max_running_days} 天</span>
+                  <span class="intel-badge-dark">同图 ${it.seen_ads_count} 条${(it.collation_count || 1) > 1 ? ` · 主页在投 ${it.collation_count}` : ""}</span>
+                  <span class="intel-badge-dark">🌍 ${esc(cTags)}</span>
+                </div>
+              </div>
+              <div class="intel-card-body">
+                <div class="row-between" style="flex-wrap:wrap; gap:4px;">
+                  <span class="pill-tag" style="font-weight:600; ${funnelBadgeStyle(it.funnel_type, fBadge)}">${esc(fBadge)}</span>
+                  ${it.quality_score ? `<span class="small mono">战力 <strong>${it.quality_score}</strong>/10</span>` : ""}
+                </div>
+                <div class="row-between" style="flex-wrap:wrap; gap:4px;">
+                  <span class="pill-tag">${esc(it.visual_category || "西林瓶与整盒Kit实拍")}</span>
+                  ${it.cta ? `<span class="small muted mono">CTA: ${esc(it.cta)}</span>` : ""}
+                </div>
+                <div class="small">
+                  <strong>${esc(it.page_name || "未知同行主页")}</strong>
+                  ${it.landing_domain ? `<span class="muted mono"> · ${esc(it.landing_domain)}</span>` : ""}
+                  ${it.keyword ? `<div class="muted" style="font-size:11px;">命中监控词：${esc(it.keyword)}</div>` : ""}
+                </div>
+                <div class="intel-ai-block">
+                  <div>🔗 <strong>变现链路与落地页穿透：</strong>${esc((it.funnel_summary || it.funnel_intel?.deterministic_funnel_summary || "-").replace(/^[🔗\s]*变现链路与落地页穿透[：:]\s*/, ""))}</div>
+                  <div>🎯 <strong>过审巧思与吸睛钩子：</strong>${esc((it.hook_angle || it.compliance_tactic || "-").replace(/^[🎯\s]*过审巧思与吸睛钩子[：:]\s*/, ""))}</div>
+                  <div>💰 <strong>对标我方货盘落地打法：</strong>${esc((it.sku_match_plan || "-").replace(/^[💰\s]*对标我方货盘落地打法[：:]\s*/, ""))}</div>
+                  <div>🎨 <strong>美工/投手执行指令：</strong>${esc((it.adaptation_guide || "-").replace(/^[🎨\s]*美工\/?投手执行指令[：:]\s*/, ""))}</div>
+                </div>
+                <details class="small" style="margin-top:auto;">
+                  <summary style="cursor:pointer; color:var(--primary); font-weight:500;">展开同行原文案 & 落地页穿透原始探针</summary>
+                  <div class="recessed-box" style="margin-top:6px;">
+                    ${it.link_url ? `<div class="mono" style="word-break:break-all;"><strong>承接链接：</strong>${esc(it.link_url)}</div>` : ""}
+                    ${lpProbe.probed ? `<div class="muted"><strong>LP 实测：</strong>HTTP ${lpProbe.http_status} · ${esc(lpProbe.lp_naming_label_cn || "")} ${lpProbe.lp_price_band ? `· 价格带 ${esc(lpProbe.lp_price_band)}` : ""} ${lpProbe.lp_title ? `· Title: ${esc(lpProbe.lp_title)}` : ""}</div>` : ""}
+                    ${it.headline ? `<div><strong>标题：</strong>${esc(it.headline)}</div>` : ""}
+                    <div style="white-space:pre-wrap;">${esc(it.ad_text || "(无正文)")}</div>
+                    <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(`Headline: ${it.headline || ""}\nPrimary: ${it.ad_text || ""}\nCTA: ${it.cta || ""}`)}" style="align-self:flex-start;">复制文案结构</button>
+                  </div>
+                </details>
+              </div>
+            </div>
+          `;
+          }).join("")}
+        </div>
+      ` : `
+        <div class="stage-box muted" style="text-align:center; padding:32px;">
+          当前筛选条件下暂无同行原图样本（后台采集管道按 12 小时周期自动拉取排噪入库，也可由技术运维在 tech 后台随时触发采集）。
+        </div>
+      `}
+    `;
+
+    const reloadGallery = async () => {
+      await loadIntelGalleryData();
+      renderAdminAdLibrary();
+    };
+
+    main.querySelectorAll("[data-icat]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.intelFilterCat = btn.dataset.icat;
+        STATE.intelFilterStarred = false;
+        reloadGallery();
+      });
+    });
+    document.getElementById("btn-icat-starred")?.addEventListener("click", () => {
+      STATE.intelFilterStarred = !STATE.intelFilterStarred;
+      if (STATE.intelFilterStarred) STATE.intelFilterCat = "";
+      reloadGallery();
+    });
+    document.getElementById("sel-intel-funnel")?.addEventListener("change", e => {
+      STATE.intelFilterFunnel = e.target.value;
+      reloadGallery();
+    });
+    document.getElementById("sel-intel-country")?.addEventListener("change", e => {
+      STATE.intelFilterCountry = e.target.value;
+      reloadGallery();
+    });
+    document.getElementById("sel-intel-days")?.addEventListener("change", e => {
+      STATE.intelFilterMinDays = Number(e.target.value || 0);
+      reloadGallery();
+    });
+    document.getElementById("sel-intel-sort")?.addEventListener("change", e => {
+      STATE.intelSortBy = e.target.value;
+      reloadGallery();
+    });
+    document.getElementById("btn-intel-q")?.addEventListener("click", () => {
+      STATE.intelSearch = document.getElementById("inp-intel-q")?.value.trim() || "";
+      reloadGallery();
+    });
+    document.getElementById("inp-intel-q")?.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        STATE.intelSearch = e.target.value.trim();
+        reloadGallery();
+      }
+    });
+
+    main.querySelectorAll("[data-star-id]").forEach(btn => {
+      btn.addEventListener("click", async e => {
+        e.stopPropagation();
+        const cid = Number(btn.dataset.starId);
+        const nextStar = btn.dataset.nextStar === "1";
+        await api("/api/intel/star", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: cid, starred: nextStar }),
+        });
+        toast(nextStar ? "已收藏该同行爆款原图" : "已取消收藏");
+        reloadGallery();
+      });
+    });
+
+    main.querySelectorAll("[data-lightbox-id]").forEach(box => {
+      box.addEventListener("click", () => {
+        const it = (g.items || []).find(x => String(x.id) === String(box.dataset.lightboxId));
+        if (!it) return;
+        const fBadge = it.funnel_badge || "💬 跳 WhatsApp 询盘";
+        openModal(`${it.page_name || "同行原图高清检视"} · ${fBadge} · 存活 ${it.max_running_days} 天`, `
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div style="background:#0f172a; border-radius:10px; padding:8px; text-align:center;">
+              <img src="${esc(it.media_url)}" style="max-width:100%; max-height:58vh; object-fit:contain; border-radius:6px;">
+            </div>
+            <div class="intel-ai-block">
+              <div>🔗 <strong>变现链路与落地页穿透：</strong>${esc((it.funnel_summary || it.funnel_intel?.deterministic_funnel_summary || "-").replace(/^[🔗\s]*变现链路与落地页穿透[：:]\s*/, ""))}</div>
+              <div>🎯 <strong>过审巧思与吸睛钩子：</strong>${esc((it.hook_angle || it.compliance_tactic || "-").replace(/^[🎯\s]*过审巧思与吸睛钩子[：:]\s*/, ""))}</div>
+              <div>💰 <strong>对标我方货盘落地打法：</strong>${esc((it.sku_match_plan || "-").replace(/^[💰\s]*对标我方货盘落地打法[：:]\s*/, ""))}</div>
+              <div>🎨 <strong>美工/投手执行指令：</strong>${esc((it.adaptation_guide || "-").replace(/^[🎨\s]*美工\/?投手执行指令[：:]\s*/, ""))}</div>
+            </div>
+            ${it.headline || it.ad_text || it.link_url ? `
+              <div class="recessed-box small">
+                ${it.link_url ? `<div class="mono" style="word-break:break-all;"><strong>承接链接：</strong>${esc(it.link_url)}</div>` : ""}
+                ${it.headline ? `<div><strong>标题：</strong>${esc(it.headline)}</div>` : ""}
+                <div style="white-space:pre-wrap;">${esc(it.ad_text || "")}</div>
+              </div>
+            ` : ""}
+          </div>
+        `);
+      });
+    });
+
+    main.querySelectorAll("[data-copy-txt]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyTxt));
+    });
+
+    document.getElementById("btn-intel-refresh-summary")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "生成总结中…";
+      try {
+        await api("/api/intel/synthesize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ min_days: 3, save_to_memory: false }),
+        });
+        await reloadGallery();
+        toast("已刷新外部大盘视觉流派与过审打法总结");
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "🧠 刷新 AI 趋势洞察";
+        toast(err.message);
+      }
+    });
+
+    document.getElementById("btn-intel-pin-memory")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await api("/api/intel/synthesize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ min_days: 3, save_to_memory: true }),
+        });
+        await refreshWorkbenchData();
+        await reloadGallery();
+        toast("已将最新外部同行趋势沉淀至主管全局记忆库");
+      } catch (err) { toast(err.message); }
+      finally { btn.disabled = false; }
+    });
+  }
+
+  // =========================================================================
+  // TECH EXCLUSIVE CONSOLE: 采集管道与密钥运维 + OpenAI 引擎配置 + 脱敏站点健康度
+  // =========================================================================
+  function renderTechScrapers() {
+    const main = document.getElementById("app-main");
+    const ov = STATE.techOverview || {};
+    const sc = ov.scrapers || {};
+    const provs = sc.providers || {};
+    const plan = sc.collection_plan || {};
+    const pstat = ov.pipeline_status || {};
+    const runs = ov.recent_runs || [];
+
+    main.innerHTML = `
+      <div class="stage-box">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 class="section-title">采集流水线控制台</h2>
+            <div class="small muted">
+              在库去重原图：<strong>${pstat.total_creatives_in_vault ?? 0}</strong> 张
+              · 上次成功完成：<span class="mono">${esc((pstat.last_ok_finished_at || "尚未运行").replace("T", " ").slice(0, 19))}</span>
+              · 下次计划调度：<span class="mono">${esc((pstat.next_scheduled_at || "等待首轮触发").replace("T", " ").slice(0, 19))}</span>
+            </div>
+          </div>
+          <div class="chip-row">
+            <button type="button" id="btn-tech-refresh-runs" class="lumi-btn lumi-btn--small">刷新状态</button>
+            <button type="button" id="btn-tech-run-now" class="lumi-btn lumi-btn--accent" ${pstat.is_running_now ? "disabled" : ""}>
+              ${pstat.is_running_now ? "采集运行中…" : "⚡ 立即执行一轮采集 → 去重 → AI 打标"}
+            </button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>时间 (UTC)</th><th>通道 / 触发</th><th>状态</th><th>词×国</th>
+                <th>原始拉取</th><th>短命剔除</th><th>美妆排噪</th><th>pHash去重</th><th>新图入库</th><th>AI打标</th><th>详情/报错</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${runs.map(r => `
+                <tr>
+                  <td class="mono small">${esc((r.started_at || "").slice(5, 19).replace("T", " "))}</td>
+                  <td class="small"><strong>${esc(r.provider)}</strong> <span class="muted">(${esc(r.trigger_source)})</span></td>
+                  <td><span class="${r.status === "ok" ? "pill-ok" : (r.status === "running" ? "pill-tag" : "pill-err")}">${esc(r.status)}</span></td>
+                  <td class="mono">${r.keywords_count}</td>
+                  <td class="mono">${r.fetched_count}</td>
+                  <td class="mono">${r.filtered_short_lived}</td>
+                  <td class="mono">${r.filtered_noise}</td>
+                  <td class="mono">${r.dedup_merged_count}</td>
+                  <td class="mono"><strong>${r.downloaded_new_count}</strong></td>
+                  <td class="mono">${r.ai_tagged_count}</td>
+                  <td class="small muted">${esc(r.error_message || "正常")}</td>
+                </tr>
+              `).join("") || '<tr><td colspan="11" class="muted">暂无采集运行记录</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <form id="form-tech-scrapers" class="grid-2">
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">外部三方无关联采集通道配置</span>
+            <button type="button" id="btn-tech-test-scraper" class="lumi-btn lumi-btn--tonal lumi-btn--small">测试主用通道连通性</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>当前主用采集通道</label>
+              <select class="input" name="default_provider" id="sel-tech-def-prov">
+                <option value="searchapi" ${sc.default_provider === "searchapi" ? "selected" : ""}>SearchAPI.io (meta_ad_library · 推荐主用)</option>
+                <option value="scrapecreators" ${sc.default_provider === "scrapecreators" ? "selected" : ""}>ScrapeCreators (AdLibrary REST)</option>
+                <option value="apify" ${sc.default_provider === "apify" ? "selected" : ""}>Apify (facebook-ads-scraper)</option>
+              </select>
+            </div>
+            <div class="field" style="justify-content:flex-end;">
+              <label style="display:flex; align-items:center; gap:6px; cursor:pointer; color:var(--on-surface);">
+                <input type="checkbox" name="auto_fallback" ${sc.auto_fallback ? "checked" : ""}>
+                主通道失败自动切已启用备选 (auto_fallback)
+              </label>
+            </div>
+          </div>
+
+          <div class="recessed-box">
+            <div class="row-between small">
+              <strong>1. SearchAPI.io（已存：${esc(provs.searchapi?.masked_key || "未配置")}）</strong>
+              <label><input type="checkbox" name="sa_enabled" ${provs.searchapi?.enabled !== false ? "checked" : ""}>启用</label>
+            </div>
+            <input class="input" type="password" name="sa_key" placeholder="留空保持已存密钥不变">
+            <input class="input" name="sa_url" value="${esc(provs.searchapi?.base_url || "https://www.searchapi.io/api/v1/search")}">
+          </div>
+
+          <div class="recessed-box">
+            <div class="row-between small">
+              <strong>2. ScrapeCreators（已存：${esc(provs.scrapecreators?.masked_key || "未配置")}）</strong>
+              <label><input type="checkbox" name="sc_enabled" ${provs.scrapecreators?.enabled ? "checked" : ""}>启用</label>
+            </div>
+            <input class="input" type="password" name="sc_key" placeholder="留空保持已存密钥不变">
+            <input class="input" name="sc_url" value="${esc(provs.scrapecreators?.base_url || "https://api.scrapecreators.com/v1/facebook/adLibrary/search/ads")}">
+          </div>
+
+          <div class="recessed-box">
+            <div class="row-between small">
+              <strong>3. Apify（已存：${esc(provs.apify?.masked_key || "未配置")}）</strong>
+              <label><input type="checkbox" name="ap_enabled" ${provs.apify?.enabled ? "checked" : ""}>启用</label>
+            </div>
+            <input class="input" type="password" name="ap_token" placeholder="Apify API Token（留空保持原值）">
+            <input class="input" name="ap_actor" value="${esc(provs.apify?.actor_id || "apify/facebook-ads-scraper")}">
+          </div>
+
+          <div class="recessed-box">
+            <div class="sub-title">TECH 运维账号改密（当前账号：${esc(sc.tech_account?.username || "tech")}）</div>
+            <input class="input" type="password" name="tech_password" placeholder="输入新密码以更新（留空不改）">
+          </div>
+        </div>
+
+        <div class="stage-box">
+          <span class="sub-title">定时采集计划与五步排噪规则</span>
+          <div class="form-grid">
+            <div class="field">
+              <label><input type="checkbox" name="schedule_enabled" ${plan.schedule_enabled !== false ? "checked" : ""}> 开启后台定时守护采集</label>
+            </div>
+            <div class="field">
+              <label><input type="checkbox" name="ai_auto_tag" ${plan.ai_auto_tag !== false ? "checked" : ""}> 新图入库自动调用 Vision AI 打标</label>
+            </div>
+            <div class="field"><label>定时间隔（小时）</label><input class="input" type="number" min="1" name="interval_hours" value="${plan.interval_hours ?? 12}"></div>
+            <div class="field"><label>目标地区（逗号分隔）</label><input class="input" name="countries" value="${esc((plan.countries || ["US", "PR"]).join(", "))}"></div>
+            <div class="field"><label>每词单次抓取上限</label><input class="input" type="number" min="1" max="500" name="max_ads_per_keyword" value="${plan.max_ads_per_keyword ?? 100}"></div>
+            <div class="field"><label>最低存活天数排噪门槛</label><input class="input" type="number" min="0" name="min_running_days" value="${plan.min_running_days ?? 3}"></div>
+            <div class="field"><label>pHash 去重归并阈值 (0.5~1.0)</label><input class="input" type="number" step="0.01" min="0.5" max="1" name="phash_dedup_threshold" value="${plan.phash_dedup_threshold ?? 0.90}"></div>
+          </div>
+          <div class="field">
+            <label>核心监控关键词（每行一个 · 聚焦肽全品类/工厂供应链/冻干西林瓶）</label>
+            <textarea class="input" rows="6" name="watch_keywords">${esc((plan.watch_keywords || []).join("\n"))}</textarea>
+          </div>
+          <div class="field">
+            <label>美妆/日化负向排噪过滤词（每行一个 · 命中且无正向肽锚点直接丢弃）</label>
+            <textarea class="input" rows="4" name="exclude_noise_keywords">${esc((plan.exclude_noise_keywords || []).join("\n"))}</textarea>
+          </div>
+          <div class="field">
+            <label>可选盯梢主页 Page ID / 关键词（每行一个）</label>
+            <textarea class="input" rows="2" name="watch_page_ids_or_urls">${esc((plan.watch_page_ids_or_urls || []).join("\n"))}</textarea>
+          </div>
+          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">保存采集通道与排噪配置</button>
+        </div>
+      </form>
+    `;
+
+    document.getElementById("btn-tech-refresh-runs").addEventListener("click", async () => {
+      STATE.techOverview = await api("/api/tech/overview");
+      renderTechScrapers();
+    });
+
+    document.getElementById("btn-tech-run-now").addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "已启动后台采集…";
+      try {
+        const r = await api("/api/tech/scrapers/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ async_bg: true }),
+        });
+        toast(r.note || "采集任务已启动，可点【刷新状态】查看实时进度");
+        setTimeout(async () => {
+          if (STATE.activeTab === "tech_scrapers") {
+            STATE.techOverview = await api("/api/tech/overview");
+            renderTechScrapers();
+          }
+        }, 2500);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "⚡ 立即执行一轮采集 → 去重 → AI 打标";
+        toast(err.message);
+      }
+    });
+
+    document.getElementById("btn-tech-test-scraper").addEventListener("click", async () => {
+      const prov = document.getElementById("sel-tech-def-prov").value;
+      toast(`正在测试 ${prov} 通道单条拉取连通性…`);
+      try {
+        const r = await api("/api/tech/scrapers/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider: prov, keyword: "Lyophilized Peptides", country: "US" }),
+        });
+        if (r.ok) {
+          toast(`连通正常 (${r.provider}) · 延迟 ${r.latency_ms}ms · 返回 ${r.fetched_count} 条样本`);
+        } else {
+          toast(`连通失败 (${r.provider})：${r.error}`);
+        }
+      } catch (err) { toast(err.message); }
+    });
+
+    document.getElementById("form-tech-scrapers").addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = {
+        default_provider: fd.get("default_provider"),
+        auto_fallback: Boolean(fd.get("auto_fallback")),
+        providers: {
+          searchapi: { enabled: Boolean(fd.get("sa_enabled")), api_key: fd.get("sa_key") || "", base_url: fd.get("sa_url") || "" },
+          scrapecreators: { enabled: Boolean(fd.get("sc_enabled")), api_key: fd.get("sc_key") || "", base_url: fd.get("sc_url") || "" },
+          apify: { enabled: Boolean(fd.get("ap_enabled")), api_token: fd.get("ap_token") || "", actor_id: fd.get("ap_actor") || "" },
+        },
+        collection_plan: {
+          schedule_enabled: Boolean(fd.get("schedule_enabled")),
+          ai_auto_tag: Boolean(fd.get("ai_auto_tag")),
+          interval_hours: Number(fd.get("interval_hours") || 12),
+          countries: fd.get("countries") || "US, PR",
+          max_ads_per_keyword: Number(fd.get("max_ads_per_keyword") || 100),
+          min_running_days: Number(fd.get("min_running_days") || 3),
+          phash_dedup_threshold: Number(fd.get("phash_dedup_threshold") || 0.90),
+          watch_keywords: fd.get("watch_keywords") || "",
+          exclude_noise_keywords: fd.get("exclude_noise_keywords") || "",
+          watch_page_ids_or_urls: fd.get("watch_page_ids_or_urls") || "",
+        },
+        tech_account: {
+          password: fd.get("tech_password") || "",
+        },
+      };
+      try {
+        await api("/api/tech/scrapers/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        STATE.techOverview = await api("/api/tech/overview");
+        toast("采集通道、监控词与排噪规则已保存生效");
+        renderTechScrapers();
+      } catch (err) { toast(err.message); }
+    });
+  }
+
+  function renderTechAiConfig() {
+    const main = document.getElementById("app-main");
+    const ai = STATE.techOverview?.ai_engine || {};
+    main.innerHTML = `
+      <form id="form-tech-llm" class="stage-box" style="max-width:860px;">
+        <div class="row-between">
+          <h2 class="section-title">双协议 AI 大模型路由与密钥配置（TECH 独占）</h2>
+          <span class="${ai.active ? "pill-ok" : "pill-warn"}">${ai.active ? esc(ai.provider_label_cn) + " · " + esc(ai.model || "") + " 在线" : "未配 Key · 本地规则引擎运行"}</span>
+        </div>
+        <div class="small muted">此处配置的模型与 API Key 供全系统审图、复盘流式问答、周期报告及外部同行原图视觉打标共享调用；主管与投手界面物理隐藏密钥。</div>
+        <div class="form-grid">
+          <div class="field">
+            <label>协议类型</label>
+            <select class="input" name="provider">
+              <option value="openai_compatible" ${ai.provider === "openai_compatible" ? "selected" : ""}>OpenAI 兼容协议 (/chat/completions)</option>
+              <option value="gemini_native" ${ai.provider !== "openai_compatible" ? "selected" : ""}>Google Gemini 原生协议</option>
+            </select>
+          </div>
+          <div class="field"><label>API Base URL</label><input class="input" name="base_url" value="${esc(ai.base_url || (ai.provider === "openai_compatible" ? "https://api.openai.com/v1" : "https://generativelanguage.googleapis.com"))}"></div>
+          <div class="field"><label>日常/多模态模型 (vision/model)</label><input class="input" name="model" value="${esc(ai.model || (ai.provider === "openai_compatible" ? "gpt-6.2-astra" : "gemini-4-neon"))}"></div>
+          <div class="field"><label>深度推理模型 (pro_model)</label><input class="input" name="pro_model" value="${esc(ai.pro_model || (ai.provider === "openai_compatible" ? "gpt-6.2-astra" : "gemini-4-carbon"))}"></div>
+          <div class="field"><label>非思考极速预生成模型 (fast_model)</label><input class="input" name="fast_model" value="${esc(ai.fast_model || (ai.provider === "openai_compatible" ? "gpt-4.1" : "gemini-4-hydrogen"))}"></div>
+          <div class="field">
+            <label>日常/视觉思考深度 (reasoning_effort)</label>
+            <select class="input" name="reasoning_effort">
+              ${[["low", "low · 极速低延迟"], ["medium", "medium · 均衡推荐"], ["high", "high · 深度思考"], ["xhigh", "xhigh · 极限推理"]].map(([v, l]) => `<option value="${v}" ${(ai.reasoning_effort || "medium") === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>深度复盘思考深度 (pro_reasoning_effort)</label>
+            <select class="input" name="pro_reasoning_effort">
+              ${[["low", "low · 极速"], ["medium", "medium · 均衡"], ["high", "high · 深度推荐"], ["xhigh", "xhigh · 极限推理"]].map(([v, l]) => `<option value="${v}" ${(ai.pro_reasoning_effort || "high") === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label>采样温度 (${esc(ai.temperature_note_cn || "1.0")})</label><input class="input" type="number" step="0.05" min="0" max="2" name="temperature" value="${ai.temperature ?? 1.0}"></div>
+          <div class="field">
+            <label>多模态审图精度 (image_detail)</label>
+            <select class="input" name="image_detail">
+              <option value="high" ${(ai.image_detail || "high") === "high" ? "selected" : ""}>high · 高清切片</option>
+              <option value="auto" ${ai.image_detail === "auto" ? "selected" : ""}>auto · 自动</option>
+              <option value="low" ${ai.image_detail === "low" ? "selected" : ""}>low · 低清省流</option>
+            </select>
+          </div>
+        </div>
+        <div class="field"><label>API Key（当前：${esc(ai.masked_key || "未设置")}）</label><input class="input" type="password" name="api_key" placeholder="留空保持现有密钥不变"></div>
+        <div class="chip-row">
+          <button type="submit" class="lumi-btn lumi-btn--accent">保存大模型配置</button>
+          <button type="button" id="btn-tech-test-ai" class="lumi-btn lumi-btn--tonal">测试 AI 连通与延迟</button>
+        </div>
+      </form>
+    `;
+
+    const llmForm = document.getElementById("form-tech-llm");
+    const provSel = llmForm.querySelector('select[name="provider"]');
+    if (provSel) {
+      provSel.addEventListener("change", () => {
+        const isOai = provSel.value === "openai_compatible";
+        const baseEl = llmForm.querySelector('input[name="base_url"]');
+        const modEl = llmForm.querySelector('input[name="model"]');
+        const proEl = llmForm.querySelector('input[name="pro_model"]');
+        const fastEl = llmForm.querySelector('input[name="fast_model"]');
+        if (baseEl && (baseEl.value.includes("openai.com") || baseEl.value.includes("googleapis.com") || !baseEl.value.trim())) {
+          baseEl.value = isOai ? "https://api.openai.com/v1" : "https://generativelanguage.googleapis.com";
+        }
+        if (modEl && (modEl.value.startsWith("gpt-") || modEl.value.startsWith("gemini-"))) {
+          modEl.value = isOai ? "gpt-6.2-astra" : "gemini-4-neon";
+        }
+        if (proEl && (proEl.value.startsWith("gpt-") || proEl.value.startsWith("gemini-"))) {
+          proEl.value = isOai ? "gpt-6.2-astra" : "gemini-4-carbon";
+        }
+        if (fastEl && (fastEl.value.startsWith("gpt-") || fastEl.value.startsWith("gemini-"))) {
+          fastEl.value = isOai ? "gpt-4.1" : "gemini-4-hydrogen";
+        }
+      });
+    }
+
+    llmForm.addEventListener("submit", async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      try {
+        await api("/api/ai/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        STATE.techOverview = await api("/api/tech/overview");
+        toast("AI 引擎配置已热更新");
+        renderTechAiConfig();
+      } catch (err) { toast(err.message); }
+    });
+
+    document.getElementById("btn-tech-test-ai").addEventListener("click", async () => {
+      const body = Object.fromEntries(new FormData(document.getElementById("form-tech-llm")).entries());
+      toast("正在呼叫大模型接口实测延迟…");
+      try {
+        const r = await api("/api/ai/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        toast(r.ok ? `连通成功：${r.model} · 延迟 ${r.latency_ms}ms` : `连通失败：${r.error || "未知错误"}`);
+      } catch (err) { toast(err.message); }
+    });
+  }
+
+  function renderTechSiteHealth() {
+    const main = document.getElementById("app-main");
+    const sites = STATE.techOverview?.sites_tech_health || [];
+    const topo = STATE.techOverview?.topology_health || null;
+    const topoHtml = topo ? `
+      <div class="stage-box">
+        <div class="row-between">
+          <div>
+            <h2 class="section-title">全站数据拓扑单主干连通性自检（零孤岛 · 零双头引擎）</h2>
+            <div class="small muted">只读扫描全库 ${topo.active_tables_count} 张活跃表上下游读写链路与已清退死表状态，100% 物理剥离商业金额数据。</div>
+          </div>
+          <span class="${topo.healthy ? "pill-ok" : "pill-err"}">${topo.healthy ? "✅ 全链路 100% 焊通健康" : "⚠️ 发现拓扑告警"}</span>
+        </div>
+        <div class="kpi-grid">
+          <div class="recessed-box small"><strong>活跃主干表数：</strong><span class="mono">${topo.active_tables_count}</span> 张</div>
+          <div class="recessed-box small"><strong>废弃孤岛表清退：</strong><span class="${topo.retired_dead_tables_purged ? "pill-ok" : "pill-err"}">${topo.retired_dead_tables_purged ? "已物理清除 3 张死表" : "存在残留"}</span></div>
+          <div class="recessed-box small"><strong>旧双头引擎清退：</strong><span class="${topo.retired_dual_engines_purged ? "pill-ok" : "pill-err"}">${topo.retired_dual_engines_purged ? "唯一赛马单脑运行" : "存在双轨残留"}</span></div>
+          <div class="recessed-box small"><strong>有进无出/无源孤表：</strong><span class="mono">${(topo.isolated_write_only_tables || []).length + (topo.orphan_no_writer_tables || []).length}</span> 张</div>
+        </div>
+      </div>
+    ` : "";
+    main.innerHTML = `
+      ${topoHtml}
+      <div class="stage-box">
+        <div class="row-between">
+          <div>
+            <h2 class="section-title">站点导入与埋点技术健康面板（零财务物理脱敏）</h2>
+            <div class="small muted">仅展示域名、CAPI 槽位、离线 CSV 解析时间与前端 14 维探针状态，供技术排查导表报错或埋点中断，严格物理剥离一切商业金额与成单数据。</div>
+          </div>
+          <span class="pill-ok">共 ${sites.length} 个站点</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>站点 ID</th><th>站点名称 / 域名</th><th>CAPI 槽位</th><th>Cloak 状态</th>
+                <th>离线 CSV 导入状态</th><th>14维访客探针状态</th><th>技术排障结论</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sites.map(s => `
+                <tr>
+                  <td class="mono"><strong>${esc(s.site_id)}</strong></td>
+                  <td>${esc(s.site_display_name)}<div class="small muted mono">${esc(s.domain)}</div></td>
+                  <td class="mono small">${esc(s.capi_slot)}</td>
+                  <td><span class="${s.cloak_status === "ok" ? "pill-ok" : "pill-warn"}">${esc(s.cloak_status)}</span></td>
+                  <td class="small">
+                    <span class="${s.csv_ingest_status === "ok" ? "pill-ok" : "pill-warn"}">${esc(s.csv_ingest_status)}</span>
+                    <span class="mono muted">${esc((s.last_csv_imported_at || "无记录").slice(0, 16).replace("T", " "))}</span>
+                  </td>
+                  <td class="small">
+                    <span class="${s.pixel_probe_status === "ok" ? "pill-ok" : "pill-warn"}">${esc(s.pixel_probe_status)}</span>
+                    <span class="mono muted">${esc((s.last_visitor_ping_at || "无回传").slice(0, 16).replace("T", " "))}</span>
+                  </td>
+                  <td class="small">${esc(s.diagnostic_note)}</td>
+                </tr>
+              `).join("") || '<tr><td colspan="7" class="muted">暂无站点记录</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // PROTOTYPE 1: 主动复盘分析 + 本地 SQLite 双螺旋持久记忆 + 成长诊断
+  // =========================================================================
+  async function runStreamingReviewTurn({ question, preset_key, labelHint, forceNewSession, isAdminView }) {
+    const streamEl = document.getElementById("review-chat-stream");
+    const askInput = document.querySelector('#form-review-ask input[name="question"]');
+    const submitBtn = document.querySelector('#form-review-ask button[type="submit"]');
+    const displayQ = question || labelHint || "正在发起实盘诊断…";
+
+    // 1. Optimistic UI at 0ms — zero stateless freeze!
+    if (streamEl) {
+      const emptyHint = streamEl.querySelector(".recessed-box");
+      if (emptyHint) emptyHint.remove();
+      const userDiv = document.createElement("div");
+      userDiv.className = "msg-user";
+      userDiv.textContent = displayQ;
+      streamEl.appendChild(userDiv);
+
+      const aiDiv = document.createElement("div");
+      aiDiv.className = "msg-ai";
+      aiDiv.innerHTML = `
+        <div class="ai-live-status">
+          <span class="pulse-dot"></span>
+          <span id="live-stage-txt">正在挂载实盘账本、14维访客画像与本地持久记忆… (0.0s)</span>
+        </div>
+        <div id="live-stream-md" class="small muted">等待首字输出…</div>
+      `;
+      streamEl.appendChild(aiDiv);
+      streamEl.scrollTop = streamEl.scrollHeight;
+    }
+    if (askInput) askInput.value = "";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "流式分析中…";
+    }
+
+    const t0 = performance.now();
+    let stagePrefix = "正在挂载实盘数据与记忆库";
+    const tick = setInterval(() => {
+      const el = document.getElementById("live-stage-txt");
+      if (el) {
+        const sec = ((performance.now() - t0) / 1000).toFixed(1);
+        el.textContent = `${stagePrefix} (${sec}s)`;
+      }
+    }, 100);
+
+    try {
+      const useSessionId = (!forceNewSession && STATE.activeSession) ? STATE.activeSession.session_id : null;
+      const payload = {
+        session_id: useSessionId,
+        question: question || "",
+        preset_key: preset_key || null,
+        days: 7,
+        mode: preset_key ? "fast" : (STATE.reviewAskMode || "deep"),
+        ...(useSessionId ? {} : (STATE.reviewMountedSelection || {})),
+      };
+      const res = await fetch("/api/review/stream", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`流式分析请求失败 (${res.status})`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      let accMd = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const block of parts) {
+          const line = block.trim();
+          if (!line.startsWith("data: ")) continue;
+          let evt = null;
+          try { evt = JSON.parse(line.slice(6)); } catch (_) { continue; }
+          if (!evt) continue;
+
+          if (evt.type === "meta") {
+            stagePrefix = evt.instant_cache
+              ? `⚡ 命中非思考预生成缓存 · 已穿透 ${evt.ads_count} 条广告与 ${evt.orders_count} 笔订单`
+              : `已挂载 ${evt.ads_count} 条广告 · ${evt.orders_count} 笔订单 · 14维访客(${evt.visitors_n}人) · ${evt.model_label}推演中`;
+          } else if (evt.type === "delta") {
+            accMd += evt.text || "";
+            stagePrefix = "正在实时流式生成结构化结论";
+            const mdBox = document.getElementById("live-stream-md");
+            if (mdBox) {
+              mdBox.className = "";
+              mdBox.innerHTML = renderSimpleMd(accMd);
+              if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+            }
+          } else if (evt.type === "error") {
+            throw new Error(evt.detail || "分析中断");
+          } else if (evt.type === "done" && evt.session) {
+            STATE.activeSession = evt.session;
+            STATE.reviewMountedSelection = null;
+          }
+        }
+      }
+      clearInterval(tick);
+      try {
+        if (!isAdminView) {
+          const pm = await api("/api/memory/personal");
+          if (STATE.wb) STATE.wb.personal_memories = pm.memories || [];
+        } else {
+          const dr = await api("/api/memory/domain-rules");
+          if (STATE.wb) {
+            STATE.wb.domain_rules = dr.rules || [];
+            if (dr.standup_radar) STATE.wb.standup_radar = dr.standup_radar;
+            if (dr.calibration_status) STATE.wb.calibration_status = dr.calibration_status;
+          }
+        }
+      } catch (_) {}
+      renderReviewAndMemoryHub(isAdminView);
+      const afterStream = document.getElementById("review-chat-stream");
+      if (afterStream) afterStream.scrollTop = afterStream.scrollHeight;
+    } catch (err) {
+      clearInterval(tick);
+      toast("分析失败：" + err.message);
+      renderReviewAndMemoryHub(isAdminView);
+    }
+  }
+
+  function _extractDistilledRuleFromAiMsg(msgObj, sessTitle) {
+    const raw = String(msgObj?.content_md || "").trim();
+    const lines = raw
+      .split(/\r?\n/)
+      .map(l => l.replace(/^#{1,6}\s*/, "").replace(/\*\*/g, "").replace(/`/g, "").trim())
+      .filter(l => l && !l.startsWith("|") && !/^[-:| ]+$/.test(l));
+    let summaryLine = lines.find(l => l.includes("核心定性裁决") || l.includes("核心结论") || l.includes("执行边界")) || lines[0] || "";
+    summaryLine = summaryLine.replace(/^[一二三四1234]+[、.．]\s*(?:核心定性裁决|核心结论|立即执行边界)?[:：]?\s*/, "").trim();
+    if (summaryLine.length < 18 && lines.length > 1) {
+      summaryLine = (summaryLine ? summaryLine + "；" : "") + lines[1].replace(/^[-•*]\s*/, "");
+    }
+    const chk0 = (msgObj?.action_checklist || [])[0]?.text || "";
+    const bodyDraft = (summaryLine + (chk0 && !summaryLine.includes(chk0.slice(0, 10)) ? ` 执行红线：${chk0}` : "")).slice(0, 260);
+    const cleanTitle = sessTitle ? `复盘铁律 · ${String(sessTitle).replace(/…$/, "").slice(0, 20)}` : "复盘提炼操盘规矩";
+    return {
+      rule_id: "",
+      source_label: "复盘提炼",
+      title_cn: cleanTitle,
+      rule_text_cn: bodyDraft || "请在此微调本轮复盘得出的团队操盘规矩…",
+    };
+  }
+
+  function renderReviewAndMemoryHub(isAdminView) {
+    const main = document.getElementById("app-main");
+    const presets = STATE.wb.review_presets || [];
+    const recInfo = STATE.reviewRecommendations || {};
+    const smartCards = recInfo.cards?.length ? recInfo.cards : presets;
+    const warmingNow = Boolean(recInfo.warming_in_progress);
+    const sess = STATE.activeSession;
+    const msgs = sess?.messages || [];
+    const lastAi = [...msgs].reverse().find(m => m.sender_role === "ASSISTANT");
+    const capsuleText = sess?.mounted_context?.capsule_label || (
+      STATE.reviewMountedSelection
+        ? `待挂载：已勾选 ${(STATE.reviewMountedSelection.selected_ad_ids || STATE.reviewMountedSelection.selected_cr_ids || []).length} 条记录`
+        : (isAdminView ? `默认范围：全盘 ${(STATE.wb.sites || []).length} 站 · 近 7 天实盘` : `隔离范围：仅本人授权站点 · 近 7 天实盘`)
+    );
+
+    const personalMems = STATE.wb.personal_memories || [];
+    const domainRules = STATE.wb.domain_rules || [];
+    const standupRadar = STATE.wb.standup_radar || { all_clear: true, items: [] };
+    const calStatus = STATE.wb.calibration_status || { settled_count: 0, required_min: 30, ready_for_auto_tuning: false };
+    const coachingCards = STATE.wb.coaching_cards || [];
+    const draft = STATE.playbookDraft || null;
+
+    const memSrcLabel = st => {
+      const s = String(st || "").toUpperCase();
+      if (s === "AUTO_SQL") return "实盘提炼";
+      if (s === "AUTO_REVIEW" || s === "REVIEW_CHAT") return "复盘沉淀";
+      if (s === "PERIODIC_REPORT") return "周报沉淀";
+      return "人工备注";
+    };
+
+    const playbookRules = domainRules.filter(r => r.status === "ACTIVE" || r.status === "PAUSED");
+    const proposedTuningRules = calStatus.ready_for_auto_tuning
+      ? domainRules.filter(r => r.status === "PROPOSED" && r.is_tuning_proposal)
+      : [];
+
+    const rightColumnHtml = isAdminView
+      ? `
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <!-- Module A (Top-Right): Real-Time Standup Supervision Radar -->
+          <div class="stage-box">
+            <div class="row-between">
+              <span class="sub-title">🚨 今日站会督办雷达（实时巡检）</span>
+              <span class="${standupRadar.all_clear ? "pill-ok" : "pill-warn"}">${standupRadar.all_clear ? "全盘健康" : `待督办 ${(standupRadar.items || []).length} 项`}</span>
+            </div>
+            ${standupRadar.all_clear ? `
+              <div class="recessed-box small" style="border-left:3px solid var(--positive); color:var(--positive); font-weight:500;">
+                ✅ 今日全队追踪链接齐全、无超标空烧未关停计划
+              </div>
+            ` : `
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                ${(standupRadar.items || []).map(it => `
+                  <div class="recessed-box" style="gap:6px; border-left:3px solid ${it.severity === "danger" ? "var(--error)" : "#d97706"};">
+                    <div class="row-between" style="gap:6px; flex-wrap:wrap;">
+                      <span class="${it.severity === "danger" ? "pill-err" : "pill-warn"}">${esc(it.badge_cn)}</span>
+                      <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-radar-ask="${esc(it.ask_prompt)}">在左侧追问拆解 →</button>
+                    </div>
+                    <div class="small"><strong>${esc(it.headline_cn)}</strong></div>
+                    ${it.detail_cn ? `<div class="small muted">${esc(it.detail_cn)}</div>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            `}
+          </div>
+
+          <!-- Module B (Bottom-Right): Team Playbook Iron Laws -->
+          <div class="stage-box" id="playbook-vault-box">
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <span class="sub-title">📖 团队操盘铁律本（长期管住 AI 判断）</span>
+              <button type="button" id="btn-open-playbook-form" class="lumi-btn lumi-btn--accent lumi-btn--small">+ 新增一条团队铁律</button>
+            </div>
+            <div class="small muted">写在这里的业务铁律会自动注入每次 AI 复盘、赛马诊断与日周月报，确保 AI 严格按你的生意规矩判断。</div>
+
+            <form id="form-playbook-rule" class="recessed-box ${draft ? "" : "is-hidden"}" style="gap:8px; border:1px solid var(--primary);">
+              <div class="row-between">
+                <strong class="small">${draft?.rule_id ? "编辑团队操盘铁律" : (draft?.source_label === "复盘提炼" ? "📌 从左侧复盘对话提炼铁律（确认后入库）" : "新增团队操盘铁律")}</strong>
+                <span class="pill-tag">${esc(draft?.source_label || "主管亲定")}</span>
+              </div>
+              <input type="hidden" name="rule_id" value="${esc(draft?.rule_id || "")}">
+              <input type="hidden" name="source_label" value="${esc(draft?.source_label || "主管亲定")}">
+              <input class="input" name="title_cn" placeholder="一句话铁律标题（如：美区新图未满48h防误杀纪律）" value="${esc(draft?.title_cn || "")}" required>
+              <textarea class="input" name="rule_text_cn" rows="3" placeholder="写清具体业务规矩，AI 每次分析都会无条件遵守…" required>${esc(draft?.rule_text_cn || "")}</textarea>
+              <div class="chip-row">
+                <button type="submit" class="lumi-btn lumi-btn--accent lumi-btn--small">保存进团队铁律本</button>
+                <button type="button" id="btn-cancel-playbook-form" class="lumi-btn lumi-btn--small">取消</button>
+              </div>
+            </form>
+
+            ${playbookRules.length ? playbookRules.map(r => `
+              <div class="mem-item ${r.status === "PAUSED" ? "inactive" : ""}">
+                <div class="mem-meta">
+                  <div class="chip-row" style="gap:6px;">
+                    <span class="pill-tag">${esc(r.source_label_cn || "主管亲定")}</span>
+                    <span class="${r.status === "ACTIVE" ? "pill-ok" : "pill-muted"}">${r.status === "ACTIVE" ? "生效中" : "已停用"}</span>
+                  </div>
+                  <div class="chip-row" style="gap:4px;">
+                    <button type="button" class="lumi-btn lumi-btn--small" data-toggle-playbook="${r.rule_id}" data-next-act="${r.status === "ACTIVE" ? "0" : "1"}">${r.status === "ACTIVE" ? "停用" : "启用"}</button>
+                    <button type="button" class="lumi-btn lumi-btn--small" data-edit-playbook="${r.rule_id}">编辑</button>
+                    <button type="button" class="lumi-btn lumi-btn--small" data-del-playbook="${r.rule_id}">删除</button>
+                  </div>
+                </div>
+                <div style="font-weight:600; margin-top:2px;">${esc(r.title_cn)}</div>
+                <div class="small muted" style="line-height:1.55;">${renderSimpleMd(r.rule_text_cn)}</div>
+                ${r.status === "ACTIVE" && r.is_tuning_proposal ? `
+                  <div class="chip-row" style="margin-top:4px;">
+                    <button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-rollback-rule="${r.rule_id}">回滚原参数</button>
+                  </div>
+                ` : ""}
+              </div>
+            `).join("") : `
+              <div class="recessed-box small muted">暂无团队铁律，点击右上角「+ 新增一条团队铁律」或从左侧复盘回复一键提炼。</div>
+            `}
+
+            <!-- Honest Bottom Calibration Progress Bar -->
+            <div class="recessed-box small muted" style="padding:8px 10px;">
+              ⚙️ 系统阈值自校准：当前已沉淀满 72h 稳定赛马素材 <strong>${calStatus.settled_count || 0} / ${calStatus.required_min || 30}</strong> 套${calStatus.ready_for_auto_tuning ? "（已达统计校准门槛）" : "（未满 30 套前锁定人工标准阈值，不生成自动改参提案）"}
+            </div>
+
+            ${proposedTuningRules.map(r => `
+              <div class="proposal-box">
+                <div class="row-between">
+                  <span class="sub-title">${esc(r.title_cn)}（真实满72h样本 ${r.empirical_n} 套）</span>
+                  <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-apply-rule="${r.rule_id}">采纳校准</button>
+                </div>
+                <div class="small">${renderSimpleMd(r.rule_text_cn)}</div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `
+      : `
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">${esc(STATE.user.display_name)}的个人长期记忆库</span>
+            <span class="pill-ok">自动沉淀 · ${personalMems.filter(m => m.is_active).length} 条生效</span>
+          </div>
+          <div class="small muted">记录你的强项打法与易错习惯，每次复盘与日报自动结合你的个人风格给出建议。</div>
+          ${personalMems.map(m => `
+            <div class="mem-item ${m.is_active ? "" : "inactive"}">
+              <div class="mem-meta">
+                <div class="chip-row" style="gap:6px;">
+                  <span class="pill-tag">${esc(m.slot_label_cn)}</span>
+                  <span class="small muted">${esc(m.source_label_cn || memSrcLabel(m.source_type))}</span>
+                </div>
+                <button type="button" class="lumi-btn lumi-btn--small" data-toggle-mem="${m.mem_id}" data-next-act="${m.is_active ? "0" : "1"}">${m.is_active ? "停用" : "恢复"}</button>
+              </div>
+              <div style="font-weight:600;">${esc(m.title_cn)}</div>
+              <div class="small muted">${renderSimpleMd(m.content_cn)}</div>
+            </div>
+          `).join("")}
+          <details class="recessed-box" style="margin-top:4px;">
+            <summary class="small muted" style="cursor:pointer;">+ 手动补充一条个人习惯备注</summary>
+            <form id="form-add-personal-mem" style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
+              <select class="input" name="memory_slot">
+                <option value="STRENGTH_ZONE">强项舒适区</option>
+                <option value="HABIT_PITFALL">高频易错习惯</option>
+                <option value="PREFERENCE_STYLE">排期与沟通偏好</option>
+                <option value="ACTIVE_GOAL">当前突破目标</option>
+              </select>
+              <input class="input" name="title_cn" placeholder="一句话标题" required>
+              <input class="input" name="content_cn" placeholder="具体说明" required>
+              <button type="submit" class="lumi-btn lumi-btn--tonal lumi-btn--small">保存备注</button>
+            </form>
+          </details>
+        </div>
+      `;
+
+    let proposalHtml = "";
+    if (!isAdminView && lastAi?.memory_proposal) {
+      const mp = lastAi.memory_proposal;
+      proposalHtml = `
+        <div class="recessed-box small" style="border-left:3px solid var(--positive); flex-direction:row; justify-content:space-between; align-items:center;">
+          <span>✓ 本轮结论已自动归档至个人记忆库：<strong>${esc(mp.title_cn)}</strong></span>
+          <span class="pill-ok">${esc(mp.slot_label_cn || "已归档")}</span>
+        </div>
+      `;
+    } else if (isAdminView && calStatus.ready_for_auto_tuning && lastAi?.rule_proposal) {
+      const rp = lastAi.rule_proposal;
+      proposalHtml = `
+        <div class="proposal-box">
+          <div class="row-between">
+            <span class="sub-title">系统阈值校准建议（基于 ${rp.empirical_n} 套满 72h 稳定样本）</span>
+            <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-apply-rule="${rp.rule_id}">确认校准</button>
+          </div>
+          <div class="small"><strong>${esc(rp.title_cn)}</strong>：${renderSimpleMd(rp.rule_text_cn)}</div>
+        </div>
+      `;
+    }
+
+    main.innerHTML = `
+      <div class="split-grid" style="align-items:start;">
+        <!-- Left: Active Multi-Turn Review Chat -->
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">实盘复盘对话</span>
+            <div class="chip-row">
+              <span class="pill-tag">${esc(capsuleText)}</span>
+              <button type="button" id="btn-prewarm-recs" class="lumi-btn lumi-btn--small">${warmingNow ? "预热中…" : "刷新推荐"}</button>
+            </div>
+          </div>
+
+          <div class="chip-row">
+            ${smartCards.map(p => `
+              <button type="button" class="lumi-chip ${p.pregenerated ? "lumi-chip--pregen" : ""}" data-preset="${esc(p.key)}" data-preset-label="${esc(p.prompt || p.label)}">
+                ${esc(p.smart_label || p.label)}${p.badge_cn ? ` <span class="muted" style="font-size:11px;">· ${esc(p.badge_cn)}</span>` : ""}
+              </button>
+            `).join("")}
+          </div>
+
+          <div class="chat-stream" id="review-chat-stream">
+            ${msgs.length ? msgs.map((m, idx) => m.sender_role === "USER" ? `
+              <div class="msg-user">${esc(m.content_md)}</div>
+            ` : `
+              <div class="msg-ai">
+                <div>${renderSimpleMd(m.content_md)}</div>
+                <div class="row-between" style="margin-top:6px; flex-wrap:wrap; gap:6px;">
+                  <div class="chip-row">
+                    ${evidenceBtnHtml(m.evidence_trace)}
+                    ${(m.evidence_trace?.inline_citations || []).map(ic => evidenceBtnHtml(m.evidence_trace, ic.label)).join("")}
+                  </div>
+                  ${isAdminView ? `
+                    <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-distill-msg-idx="${idx}">📌 提炼为团队铁律</button>
+                  ` : ""}
+                </div>
+                ${(m.action_checklist || []).length ? `
+                  <div style="border-top:1px solid var(--stroke-default); padding-top:6px;">
+                    <div class="small" style="font-weight:600;">执行清单：</div>
+                    ${m.action_checklist.map(a => `<div class="small">☐ ${esc(a.text)}</div>`).join("")}
+                  </div>
+                ` : ""}
+                ${(m.evidence_trace?.follow_up_questions || []).length ? `
+                  <div style="border-top:1px dashed var(--stroke-default); padding-top:6px;">
+                    <div class="chip-row">
+                      ${m.evidence_trace.follow_up_questions.map(fq => `<button type="button" class="lumi-chip--fup" data-fup-q="${esc(fq)}">${esc(fq)}</button>`).join("")}
+                    </div>
+                  </div>
+                ` : ""}
+              </div>
+            `).join("") : `
+              <div class="recessed-box small muted">点击上方推荐问题、点击右上角【今日站会督办雷达】异常项一键拆解，或在下方直接输入问题。</div>
+            `}
+          </div>
+
+          ${proposalHtml}
+
+          <form id="form-review-ask" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <input class="input" style="flex:1; min-width:220px;" name="question" placeholder="${sess ? "继续追问…" : "输入问题（如：各投手近期短板与待办兑现率对比）"}" required>
+            <select id="sel-ask-mode" class="input" style="width:auto; padding:7px 10px; font-size:12px;">
+              <option value="fast" ${STATE.reviewAskMode === "fast" ? "selected" : ""}>极速</option>
+              <option value="deep" ${STATE.reviewAskMode !== "fast" ? "selected" : ""}>深度</option>
+            </select>
+            <button type="submit" class="lumi-btn lumi-btn--accent">发送</button>
+            ${sess ? `<button type="button" id="btn-new-review-sess" class="lumi-btn">新会话</button>` : ""}
+          </form>
+        </div>
+
+        <!-- Right: Standup Supervision Radar + Team Playbook Iron Laws (Admin) OR Personal Memory Vault (Buyer) -->
+        ${rightColumnHtml}
+      </div>
+
+      <!-- Bottom: 5-Dimension Buyer Evaluation -->
+      <div class="stage-box">
+        <div class="row-between">
+          <h2 class="section-title">投手五维评估</h2>
+          <span class="pill-ok">每日 16:00 北京自动评估</span>
+        </div>
+
+        ${coachingCards.map(card => `
+          <div class="recessed-box" style="gap:10px;">
+            <div class="row-between">
+              <div>
+                <strong>${esc(card.display_name)} (${esc(card.buyer_code)})</strong>
+                <span class="pill-ok" style="margin-left:6px;">${card.overall_score} 分</span>
+                <span class="pill-muted">${esc(card.environment_baseline?.pixel_maturity || "-")}</span>
+              </div>
+              <div class="chip-row">
+                <span class="small muted">未绑专属链接 ${card.wild_unregistered_count} 条 · 日报待办兑现率 ${card.daily_action_fulfillment_pct != null ? card.daily_action_fulfillment_pct + "%" : "暂无记录"}</span>
+                ${evidenceBtnHtml(card.evidence_trace)}
+              </div>
+            </div>
+            <div class="grid-3">
+              ${(card.dimensions || []).map(d => `
+                <div class="stage-box" style="padding:12px;">
+                  <div class="row-between">
+                    <span class="sub-title">${esc(d.label_cn)}</span>
+                    <span class="${d.score >= 80 ? "pill-ok" : d.score >= 65 ? "pill-tag" : "pill-err"}">${d.score} 分</span>
+                  </div>
+                  ${d.score >= 75
+                    ? `<div class="small"><strong style="color:var(--positive);">亮点：</strong>${esc(d.why_high_analysis)}</div>`
+                    : `<div class="small"><strong style="color:var(--error);">短板：</strong>${esc(d.why_low_analysis)}</div>`}
+                  <div class="small"><strong>改进：</strong>${(d.actionable_next_steps || []).slice(0, 2).map(s => `<div>• ${esc(s)}</div>`).join("")}</div>
+                  <div class="row-between" style="margin-top:auto; padding-top:6px;">
+                    ${evidenceBtnHtml(d.evidence_trace)}
+                    <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-dim-review="${esc(d.review_jump_prompt)}">在左侧追问</button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+
+    // Auto-poll once if background non-thinking prewarm is currently running
+    clearTimeout(STATE.reviewWarmTimer);
+    if (warmingNow) {
+      STATE.reviewWarmTimer = setTimeout(async () => {
+        if (STATE.activeTab !== "review_rules" && STATE.activeTab !== "my_review_growth") return;
+        try {
+          const rec = await api("/api/review/recommendations");
+          STATE.reviewRecommendations = rec;
+          const askInp = document.querySelector('#form-review-ask input[name="question"]');
+          if (!askInp || !askInp.value.trim()) {
+            renderReviewAndMemoryHub(isAdminView);
+          }
+        } catch (_) {}
+      }, 3200);
+    }
+
+    const prewarmBtn = document.getElementById("btn-prewarm-recs");
+    if (prewarmBtn) {
+      prewarmBtn.addEventListener("click", async () => {
+        prewarmBtn.disabled = true;
+        prewarmBtn.textContent = "预热中…";
+        try {
+          const rec = await api("/api/review/recommendations/prewarm", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ days: 7 }),
+          });
+          STATE.reviewRecommendations = rec;
+          toast("已在后台启动刷新，完成后自动更新");
+          renderReviewAndMemoryHub(isAdminView);
+        } catch (err) {
+          prewarmBtn.disabled = false;
+          prewarmBtn.textContent = "刷新推荐";
+          toast("刷新失败：" + err.message);
+        }
+      });
+    }
+
+    const modeSel = document.getElementById("sel-ask-mode");
+    if (modeSel) {
+      modeSel.addEventListener("change", e => { STATE.reviewAskMode = e.target.value; });
+    }
+
+    // 1. Right-Top Standup Radar -> 1-Click Left Chat Deep Breakdown!
+    main.querySelectorAll("[data-radar-ask]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const q = btn.dataset.radarAsk;
+        if (!q) return;
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        runStreamingReviewTurn({
+          question: q,
+          forceNewSession: true,
+          isAdminView,
+        });
+      });
+    });
+
+    // 2. Left Chat AI Bubble -> 1-Click Distill into Right Playbook Form!
+    main.querySelectorAll("[data-distill-msg-idx]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.distillMsgIdx);
+        const msgObj = msgs[idx];
+        if (!msgObj) return;
+        STATE.playbookDraft = _extractDistilledRuleFromAiMsg(msgObj, sess?.title_cn);
+        renderReviewAndMemoryHub(isAdminView);
+        const box = document.getElementById("playbook-vault-box");
+        if (box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+        const ta = document.querySelector('#form-playbook-rule textarea[name="rule_text_cn"]');
+        if (ta) ta.focus();
+        toast("已将复盘结论预填至右侧「团队操盘铁律本」，微调确认后点击保存即可");
+      });
+    });
+
+    // 3. Team Playbook Iron Laws CRUD (Add / Edit / Toggle / Delete)
+    document.getElementById("btn-open-playbook-form")?.addEventListener("click", () => {
+      STATE.playbookDraft = { rule_id: "", source_label: "主管亲定", title_cn: "", rule_text_cn: "" };
+      renderReviewAndMemoryHub(isAdminView);
+      document.querySelector('#form-playbook-rule input[name="title_cn"]')?.focus();
+    });
+
+    document.getElementById("btn-cancel-playbook-form")?.addEventListener("click", () => {
+      STATE.playbookDraft = null;
+      renderReviewAndMemoryHub(isAdminView);
+    });
+
+    const pbForm = document.getElementById("form-playbook-rule");
+    if (pbForm) {
+      pbForm.addEventListener("submit", async e => {
+        e.preventDefault();
+        const fd = new FormData(pbForm);
+        const payload = {
+          rule_id: fd.get("rule_id") || null,
+          source_label: fd.get("source_label") || "主管亲定",
+          title_cn: String(fd.get("title_cn") || "").trim(),
+          rule_text_cn: String(fd.get("rule_text_cn") || "").trim(),
+        };
+        try {
+          const r = await api("/api/memory/domain-rules/upsert", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          STATE.playbookDraft = null;
+          STATE.wb.domain_rules = r.rules || [];
+          toast("已永久保存进团队操盘铁律本，后续 AI 诊断将自动遵循");
+          renderReviewAndMemoryHub(isAdminView);
+        } catch (err) { toast(err.message); }
+      });
+    }
+
+    main.querySelectorAll("[data-toggle-playbook]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const rid = btn.dataset.togglePlaybook;
+        const nextAct = btn.dataset.nextAct === "1";
+        try {
+          const r = await api(`/api/memory/domain-rules/${rid}/toggle`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ is_active: nextAct }),
+          });
+          STATE.wb.domain_rules = r.rules || [];
+          toast(nextAct ? "该团队铁律已恢复生效" : "该团队铁律已暂停注入");
+          renderReviewAndMemoryHub(isAdminView);
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    main.querySelectorAll("[data-edit-playbook]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const rid = String(btn.dataset.editPlaybook);
+        const target = domainRules.find(x => String(x.rule_id) === rid);
+        if (!target) return;
+        STATE.playbookDraft = {
+          rule_id: target.rule_id,
+          source_label: target.source_label_cn || "主管亲定",
+          title_cn: target.title_cn,
+          rule_text_cn: target.rule_text_cn,
+        };
+        renderReviewAndMemoryHub(isAdminView);
+        document.querySelector('#form-playbook-rule textarea[name="rule_text_cn"]')?.focus();
+      });
+    });
+
+    main.querySelectorAll("[data-del-playbook]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const rid = btn.dataset.delPlaybook;
+        try {
+          const r = await api(`/api/memory/domain-rules/${rid}/delete`, { method: "POST" });
+          STATE.wb.domain_rules = r.rules || [];
+          toast("已从团队操盘铁律本移除");
+          renderReviewAndMemoryHub(isAdminView);
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    // Bind preset chips -> instant `<50ms` open (from pregen cache) or live stream!
+    main.querySelectorAll("[data-preset]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        runStreamingReviewTurn({
+          preset_key: btn.dataset.preset,
+          labelHint: btn.dataset.presetLabel || btn.textContent.trim(),
+          forceNewSession: true,
+          isAdminView,
+        });
+      });
+    });
+
+    // Bind follow-up chips inside AI messages
+    main.querySelectorAll("[data-fup-q]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        runStreamingReviewTurn({
+          question: btn.dataset.fupQ,
+          forceNewSession: false,
+          isAdminView,
+        });
+      });
+    });
+
+    // Bind chat submit -> live optimistic bubble + SSE token stream
+    document.getElementById("form-review-ask").addEventListener("submit", e => {
+      e.preventDefault();
+      const q = String(new FormData(e.target).get("question") || "").trim();
+      if (!q) return;
+      runStreamingReviewTurn({
+        question: q,
+        forceNewSession: false,
+        isAdminView,
+      });
+    });
+
+    const newBtn = document.getElementById("btn-new-review-sess");
+    if (newBtn) newBtn.addEventListener("click", () => { STATE.activeSession = null; renderReviewAndMemoryHub(isAdminView); });
+
+    // Manual add personal memory (Buyer)
+    const addMemForm = document.getElementById("form-add-personal-mem");
+    if (addMemForm) {
+      addMemForm.addEventListener("submit", async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await api("/api/memory/personal/upsert", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ memory_slot: fd.get("memory_slot"), title_cn: fd.get("title_cn"), content_cn: fd.get("content_cn"), source_type: "MANUAL" }),
+          });
+          await refreshWorkbenchData();
+          toast("个人习惯备注已永久保存");
+          renderReviewAndMemoryHub(isAdminView);
+        } catch (err) { toast(err.message); }
+      });
+    }
+
+    main.querySelectorAll("[data-toggle-mem]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        await api(`/api/memory/personal/${btn.dataset.toggleMem}/toggle`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: btn.dataset.nextAct === "1" }),
+        });
+        await refreshWorkbenchData();
+        renderReviewAndMemoryHub(isAdminView);
+      });
+    });
+
+    main.querySelectorAll("[data-apply-rule]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          const r = await api(`/api/memory/domain-rules/${btn.dataset.applyRule}/apply-tuning`, { method: "POST" });
+          await refreshWorkbenchData();
+          toast(`已采纳校准：${r.old_value} → ${r.new_value}`);
+          renderReviewAndMemoryHub(isAdminView);
+        } catch (err) { toast(err.message); }
+      });
+    });
+    main.querySelectorAll("[data-rollback-rule]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          const r = await api(`/api/memory/domain-rules/${btn.dataset.rollbackRule}/rollback`, { method: "POST" });
+          await refreshWorkbenchData();
+          toast(`已一键回滚至原值：${r.restored_value}`);
+          renderReviewAndMemoryHub(isAdminView);
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    main.querySelectorAll("[data-dim-review]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        runStreamingReviewTurn({
+          question: btn.dataset.dimReview,
+          forceNewSession: true,
+          isAdminView,
+        });
+      });
+    });
+    bindEvidenceClicks(main);
+  }
+
+  // =========================================================================
+  // ADMIN TAB 5: 系统与货盘配置（多阶梯报价表 + 在线表格 + 成本基键 + 双协议 LLM + 时区户）
+  // =========================================================================
+  function renderAdminConfig() {
+    const main = document.getElementById("app-main");
+    const skus = STATE.wb.sku_catalog || [];
+    const fxRate = Number(STATE.wb.fx_usd_cny || skus[0]?.fx_usd_cny || 6.67);
+    const currView = STATE.skuCurrencyView || "USD"; // "USD" | "CNY" | "ORIGIN"
+    const retCurrMode = currView === "CNY" ? "CNY" : "USD";
+    const costCurrMode = currView === "USD" ? "USD" : "CNY";
+    const retSym = retCurrMode === "CNY" ? "¥" : "$";
+    const costSym = costCurrMode === "USD" ? "$" : "¥";
+    const pricedSkusCnt = skus.filter(s => s.has_retail_price !== false).length;
+    const unpricedSkusCnt = skus.filter(s => s.has_retail_price === false).length;
+    const promoSkusCnt = skus.filter(s => s.is_promoted_focus).length;
+    const filteredSkus = skus.filter(s => {
+      if (STATE.skuFilter === "PRICED" && s.has_retail_price === false) return false;
+      if (STATE.skuFilter === "UNPRICED" && s.has_retail_price !== false) return false;
+      if (STATE.skuFilter === "PROMOTED" && !s.is_promoted_focus) return false;
+      if (STATE.skuSearch) {
+        const q = STATE.skuSearch.toLowerCase();
+        const hay = `${s.sku_code || ""} ${s.product_full_name || ""} ${s.product_name_en || ""} ${s.spec_label || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    const basisKeys = STATE.wb.available_cost_basis_keys || [];
+    const activeBasis = STATE.wb.active_cogs_basis_key || "cost_100box_cny";
+    const simCmp = STATE.wb.simulated_profit_comparison || {};
+    const snaps = STATE.wb.sku_import_snapshots || [];
+    const ai = STATE.wb.ai_status || {};
+    const accounts = STATE.wb.vendor_topup_sheet?.accounts || [];
+    const sites = STATE.wb.sites || [];
+    const allUsers = (STATE.wb.users || []).filter(u => u.role === "BUYER");
+    const activeBuyers = allUsers.filter(u => u.is_active);
+    const activeAssigns = (STATE.wb.assignments_history || []).filter(a => !a.effective_to_gmt && a.assignment_role === "PRIMARY_BUYER");
+    const sitesByUser = {};
+    const primaryBySite = {};
+    activeAssigns.forEach(a => {
+      (sitesByUser[a.user_id] = sitesByUser[a.user_id] || []).push(a.site_display_name || a.site_id);
+      primaryBySite[a.site_id] = a.user_id;
+    });
+    const lexicon = STATE.wb.lexicon || [];
+
+    main.innerHTML = `
+      <!-- 0. Team Members & Sites Manager -->
+      <div class="grid-2" id="team-site-manager">
+        <div class="stage-box">
+          <div class="row-between">
+            <h2 class="section-title">投手账号管理</h2>
+            <span class="pill-ok">在岗 ${activeBuyers.length} 人</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>短码</th><th>姓名 / 登录名</th><th>负责站点</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody>
+                ${allUsers.map(u => `
+                  <tr>
+                    <td class="mono"><strong>${esc(u.buyer_code)}</strong></td>
+                    <td>${esc(u.display_name)} <span class="small muted">(${esc(u.username)})</span></td>
+                    <td class="small">${esc((sitesByUser[u.user_id] || []).join("、") || "未分配")}</td>
+                    <td><span class="${u.is_active ? "pill-ok" : "pill-muted"}">${u.is_active ? "启用" : "停用"}</span></td>
+                    <td>
+                      <div class="chip-row">
+                        ${u.is_active ? `<button type="button" class="lumi-btn lumi-btn--small" data-jump-buyer="${esc(u.user_id)}">看板</button>` : ""}
+                        <button type="button" class="lumi-btn lumi-btn--small" data-edit-buyer="${esc(u.user_id)}">改密</button>
+                        <button type="button" class="lumi-btn lumi-btn--small" data-toggle-buyer="${esc(u.user_id)}" data-next-act="${u.is_active ? "0" : "1"}">${u.is_active ? "停用" : "启用"}</button>
+                        <button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-del-buyer="${esc(u.user_id)}">删除</button>
+                      </div>
+                    </td>
+                  </tr>
+                `).join("") || '<tr><td colspan="5" class="muted">暂无投手账号</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+          <form id="form-add-buyer" class="recessed-box">
+            <div class="sub-title">新增投手</div>
+            <div class="form-grid">
+              <input class="input" name="buyer_code" placeholder="短码（如 ZS，也将作为登录名）" required>
+              <input class="input" name="display_name" placeholder="姓名（如 张三）" required>
+              <input class="input" name="password" placeholder="初始密码（默认 buyer123）" value="buyer123" required>
+              <select class="input" name="site_id">
+                <option value="">暂不绑定站点</option>
+                ${sites.filter(s => s.is_active).map(s => `<option value="${esc(s.site_id)}">直接指派：${esc(s.site_display_name)}</option>`).join("")}
+              </select>
+            </div>
+            <button type="submit" class="lumi-btn lumi-btn--accent lumi-btn--small" style="align-self:flex-start;">+ 新增投手</button>
+          </form>
+        </div>
+
+        <div class="stage-box">
+          <div class="row-between">
+            <h2 class="section-title">独立站与主责分配</h2>
+            <span class="pill-tag">恒定结算周期：每日 00:00 美西(UTC-8) / 16:00 北京</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>站点</th><th>名称 / 域名</th><th>日上限($)</th><th>主责投手</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody>
+                ${sites.map(s => `
+                  <tr data-site-row="${esc(s.site_id)}">
+                    <td class="mono"><strong>${esc(s.site_id)}</strong></td>
+                    <td>
+                      <input class="input" style="padding:3px 6px; font-size:12px; margin-bottom:3px;" data-sf="site_display_name" value="${esc(s.site_display_name)}">
+                      <div class="small muted">${esc(s.current_brand_name)} · ${esc(s.active_clean_domain)}</div>
+                    </td>
+                    <td><input class="cell-edit" type="number" step="10" data-sf="daily_budget_cap_usd" value="${s.daily_budget_cap_usd}"></td>
+                    <td>
+                      <select class="input" style="width:118px; padding:4px 6px; font-size:12px;" data-sf="primary_user_id">
+                        <option value="">(未指派)</option>
+                        ${activeBuyers.map(b => `<option value="${esc(b.user_id)}" ${primaryBySite[s.site_id] === b.user_id ? "selected" : ""}>${esc(b.display_name)} (${esc(b.buyer_code)})</option>`).join("")}
+                      </select>
+                    </td>
+                    <td>
+                      <label class="small"><input type="checkbox" data-sf="is_active" ${s.is_active ? "checked" : ""}>启用</label>
+                    </td>
+                    <td><button type="button" class="lumi-btn lumi-btn--small" data-save-site="${esc(s.site_id)}">保存</button></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+          <form id="form-add-site" class="recessed-box">
+            <div class="sub-title">新增独立站</div>
+            <div class="form-grid">
+              <input class="input" name="site_display_name" placeholder="站点名称（如 阿杰主力站）" required>
+              <input class="input" name="current_brand_name" placeholder="品牌名（如 VialCove）" required>
+              <input class="input" name="active_clean_domain" placeholder="主域名（如 vialcove.com）" required>
+              <input class="input" type="number" step="10" name="daily_budget_cap_usd" placeholder="日预算上限($)" value="250" required>
+              <select class="input" name="primary_user_id">
+                <option value="">指派主责投手（可选）</option>
+                ${activeBuyers.map(b => `<option value="${esc(b.user_id)}">${esc(b.display_name)} (${esc(b.buyer_code)})</option>`).join("")}
+              </select>
+            </div>
+            <button type="submit" class="lumi-btn lumi-btn--tonal lumi-btn--small" style="align-self:flex-start;">+ 新增站点</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- 1. Flexible SKU Cost / Retail Sheet Importer, Dual-Currency Toggle & Cost Basis Switcher -->
+      <div class="stage-box">
+        <div class="row-between">
+          <div>
+            <h2 class="section-title">货盘成本与前端售价管理</h2>
+            <div class="small muted">成本表与前端售价表可分开导入；支持 CNY / USD 自动识别与统一汇率口径折算，历史订单快照利润保持不变</div>
+          </div>
+          <div class="chip-row">
+            <a href="/api/admin/skus/export" class="lumi-btn lumi-btn--small">导出 CSV</a>
+            ${snaps.length ? `<button type="button" id="btn-sku-rollback" class="lumi-btn lumi-btn--danger lumi-btn--small">回退上一版 (${snaps.length})</button>` : ""}
+          </div>
+        </div>
+
+        <div class="proposal-box">
+          <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+            <div class="chip-row">
+              <strong>核算成本档：</strong>
+              <select id="sel-global-basis" class="input" style="width:auto; font-weight:600;">
+                ${basisKeys.map(k => `<option value="${esc(k.key)}" ${k.key === activeBasis ? "selected" : ""}>${esc(k.label)} (${esc(k.key)})</option>`).join("")}
+              </select>
+              <span class="small muted" style="margin-left:6px;">统一汇率：1 USD =</span>
+              <input id="inp-fx-rate" class="cell-edit" style="width:68px;" type="number" step="0.01" min="0.1" value="${fxRate}">
+              <span class="small muted">CNY</span>
+              <button type="button" id="btn-save-fx" class="lumi-btn lumi-btn--small">保存汇率</button>
+            </div>
+            <div class="chip-row">
+              <span class="small muted">显示/编辑口径：</span>
+              <button type="button" class="lumi-btn lumi-btn--small ${currView === "USD" ? "lumi-btn--accent" : ""}" data-sku-curr="USD">统一 USD ($)</button>
+              <button type="button" class="lumi-btn lumi-btn--small ${currView === "CNY" ? "lumi-btn--accent" : ""}" data-sku-curr="CNY">统一 CNY (¥)</button>
+              <button type="button" class="lumi-btn lumi-btn--small ${currView === "ORIGIN" ? "lumi-btn--accent" : ""}" data-sku-curr="ORIGIN">售$ / 本¥ 对照</button>
+            </div>
+          </div>
+          <div class="small muted" style="margin-top:6px;">
+            共 <strong>${skus.length}</strong> 款（已配售价 ${pricedSkusCnt} 款${unpricedSkusCnt ? ` · <strong style="color:var(--warn);">待配售价 ${unpricedSkusCnt} 款</strong>` : ""}）
+            · 历史冻结毛利 <strong>$${simCmp.frozen_profit_usd ?? 0}</strong> vs 当前档位模拟 <strong>$${simCmp.simulated_profit_usd ?? 0}</strong>（${Number(simCmp.delta_usd || 0) >= 0 ? "+" : ""}$${simCmp.delta_usd ?? 0}）
+          </div>
+        </div>
+
+        <div class="recessed-box" style="flex-direction:row; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+          <form id="form-sku-upload" class="chip-row" style="margin:0;">
+            <input class="input" style="width:auto;" type="file" name="file" accept=".xlsx,.csv" required>
+            <button type="submit" class="lumi-btn lumi-btn--tonal lumi-btn--small">导入成本表 / 售价表</button>
+          </form>
+          <div class="chip-row">
+            <input id="sku-search" class="input" style="width:175px; padding:5px 8px;" placeholder="搜 SKU简称 / 产品全称…" value="${esc(STATE.skuSearch)}">
+            <select id="sku-filter" class="input" style="width:auto; padding:5px 8px;">
+              <option value="ALL" ${STATE.skuFilter === "ALL" ? "selected" : ""}>全部 (${skus.length})</option>
+              <option value="PRICED" ${STATE.skuFilter === "PRICED" ? "selected" : ""}>已配售价 (${pricedSkusCnt})</option>
+              <option value="UNPRICED" ${STATE.skuFilter === "UNPRICED" ? "selected" : ""}>待配售价 (${unpricedSkusCnt})</option>
+              <option value="PROMOTED" ${STATE.skuFilter === "PROMOTED" ? "selected" : ""}>主推款 (${promoSkusCnt})</option>
+            </select>
+            <button type="button" id="btn-add-sku-row" class="lumi-btn lumi-btn--accent lumi-btn--small">+ 新增商品</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>SKU 简称</th><th>产品全称 / 规格</th><th>前端售价(${retSym})</th>
+                <th>1盒成本(${costSym})</th><th>50盒成本(${costSym})</th><th>100盒成本(${costSym})</th><th>协议成本(${costSym})</th>
+                <th>指定成本档</th><th>生效货本 / 单盒净利</th><th>外部热度</th><th>主推/置顶</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredSkus.map(s => {
+                const tMap = costCurrMode === "USD" ? (s.cost_tiers_usd || {}) : (s.cost_tiers || {});
+                const retVal = s.has_retail_price === false ? "" : (retCurrMode === "CNY" ? s.retail_price_cny : s.retail_price_usd);
+                const retStep = retCurrMode === "CNY" ? "1" : "0.5";
+                const costStep = costCurrMode === "USD" ? "0.1" : "1";
+                const costMain = currView === "CNY" ? `¥${s.effective_cost_cny}` : `$${s.effective_cost_usd}`;
+                const costSub = currView === "CNY" ? `$${s.effective_cost_usd}` : `¥${s.effective_cost_cny}`;
+                const profMain = currView === "CNY" ? `¥${s.est_unit_net_profit_cny}` : `$${s.est_unit_net_profit_usd}`;
+                return `
+                <tr data-sku-row="${esc(s.sku_code)}">
+                  <td class="mono"><strong>${esc(s.sku_code)}</strong></td>
+                  <td>
+                    <input class="input" style="padding:3px 6px; font-size:12px; min-width:165px; margin-bottom:2px;" data-f="product_full_name" value="${esc(s.product_full_name || s.product_name_en || s.product_name_cn)}">
+                    <div class="small muted">规格：<input class="cell-edit" style="width:95px; padding:1px 4px; font-size:11px;" data-f="spec_label" value="${esc(s.spec_label || "-")}"></div>
+                  </td>
+                  <td>
+                    <input class="cell-edit" type="number" step="${retStep}" placeholder="待配售价" style="${s.has_retail_price === false ? "border-color:#f59e0b;background:#fffbeb;" : ""}" data-price-cell="1" data-f="retail_price" value="${retVal}">
+                    ${s.has_retail_price !== false ? `<div class="small muted mono">${retCurrMode === "CNY" ? "$" + s.retail_price_usd : "¥" + s.retail_price_cny}</div>` : ""}
+                  </td>
+                  <td><input class="cell-edit" type="number" step="${costStep}" data-price-cell="1" data-f="cost_1box_cny" value="${tMap.cost_1box_cny ?? ""}"></td>
+                  <td><input class="cell-edit" type="number" step="${costStep}" data-price-cell="1" data-f="cost_50box_cny" value="${tMap.cost_50box_cny ?? ""}"></td>
+                  <td><input class="cell-edit" type="number" step="${costStep}" data-price-cell="1" data-f="cost_100box_cny" value="${tMap.cost_100box_cny ?? ""}"></td>
+                  <td><input class="cell-edit" type="number" step="${costStep}" data-price-cell="1" data-f="cost_custom_cny" value="${tMap.cost_custom_cny ?? ""}"></td>
+                  <td>
+                    <select class="input" style="width:112px; padding:4px 6px; font-size:12px;" data-f="preferred_cost_key">
+                      <option value="FOLLOW_GLOBAL" ${!s.preferred_cost_key ? "selected" : ""}>跟随全局档</option>
+                      ${basisKeys.map(k => `<option value="${esc(k.key)}" ${s.preferred_cost_key === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
+                    </select>
+                  </td>
+                  <td class="mono small">
+                    ${s.has_cost_price === false
+                      ? '<span class="pill-warn">待配成本</span>'
+                      : `货本 ${costMain} <span class="muted">(${costSub})</span>`}
+                    <br>
+                    ${s.has_retail_price === false
+                      ? '<span class="pill-warn">待配售价</span>'
+                      : (s.has_cost_price === false
+                        ? '<span class="muted">补齐成本后算净利</span>'
+                        : `<strong style="color:${s.low_margin_warning ? "var(--warn)" : "var(--positive)"};">净利 ${profMain} (${Math.round(s.net_margin_pct * 100)}%)</strong>`)}
+                  </td>
+                  <td>
+                    <select class="input" style="width:92px; padding:4px; font-size:12px;" data-f="external_market_heat">
+                      ${[["HOT_EXPLOSIVE", "全网爆款"], ["RISING", "上升趋势"], ["NORMAL", "常规款"], ["COLD", "冷门款"]].map(([v, l]) => `<option value="${v}" ${s.external_market_heat === v ? "selected" : ""}>${l}</option>`).join("")}
+                    </select>
+                  </td>
+                  <td class="small">
+                    <label><input type="checkbox" data-f="is_promoted_focus" ${s.is_promoted_focus ? "checked" : ""}>主推</label>
+                    <label><input type="checkbox" data-f="is_manual_pinned" ${s.is_manual_pinned ? "checked" : ""}>置顶</label>
+                  </td>
+                  <td>
+                    <div class="chip-row">
+                      <button type="button" class="lumi-btn lumi-btn--small" data-save-sku="${esc(s.sku_code)}">保存</button>
+                      <button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-del-sku="${esc(s.sku_code)}">删</button>
+                    </div>
+                  </td>
+                </tr>
+                `;
+              }).join("") || '<tr><td colspan="12" class="muted">无匹配商品记录</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 2. Read-Only AI Engine Status (Keys Isolated to TECH) + Ad Account Timezone Ledger -->
+      <div class="grid-2">
+        <div class="stage-box">
+          <div class="row-between">
+            <span class="sub-title">AI 推理与外部采集底座运行状态（只读）</span>
+            <span class="${ai.active ? "pill-ok" : "pill-warn"}">${ai.active ? esc(ai.provider_label_cn) + " · " + esc(ai.model || "") + " 在线" : "本地规则引擎运行中"}</span>
+          </div>
+          <div class="recessed-box small">
+            <div><strong>日常/多模态审图模型：</strong><span class="mono">${esc(ai.model || "-")}</span>（思考深度：${esc(ai.reasoning_effort || "-")}）</div>
+            <div><strong>深度复盘推理模型：</strong><span class="mono">${esc(ai.pro_model || "-")}</span>（思考深度：${esc(ai.pro_reasoning_effort || "-")}）</div>
+            <div><strong>极速预生成模型：</strong><span class="mono">${esc(ai.fast_model || "-")}</span></div>
+            <div class="muted" style="margin-top:4px;">权限物理隔离：OpenAI / Gemini API Key 及外部三方采集（SearchAPI / ScrapeCreators / Apify）密钥与定时调度已全部剥离至独立 <strong>tech</strong> 技术运维账号管理，业务页隐藏所有密钥表单以防误改。</div>
+          </div>
+        </div>
+
+        <div class="stage-box">
+          <span class="sub-title">广告户账本（默认恒定美西 UTC-8 结算）</span>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>广告户编号</th><th>站点</th><th>时区</th><th>状态</th></tr></thead>
+              <tbody>
+                ${accounts.map(a => `
+                  <tr>
+                    <td class="mono">${esc(a.ad_account_id)}</td>
+                    <td>${esc(a.site_id)}</td>
+                    <td>${a.account_timezone === "Asia/Shanghai" ? '<span class="pill-warn">存量+8户</span>' : '<span class="pill-ok">美西 UTC-8</span>'}</td>
+                    <td><span class="${a.account_status === "ACTIVE" ? "pill-ok" : "pill-err"}">${esc(a.account_status)}</span></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+          <form id="form-add-account" class="form-grid">
+            <input class="input" name="ad_account_id" placeholder="新广告户编号" required>
+            <select class="input" name="site_id">${sites.filter(s => s.is_active).map(s => `<option value="${esc(s.site_id)}">${esc(s.site_display_name)}</option>`).join("")}</select>
+            <select class="input" name="account_timezone">
+              <option value="UTC-8" selected>UTC-8 (恒定美西 · 固定北京16:00切日)</option>
+              <option value="Asia/Shanghai">Asia/Shanghai (存量+8老户)</option>
+            </select>
+            <button type="submit" class="lumi-btn lumi-btn--tonal">登记广告户</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- 3. Compliance Lexicon Hot Update -->
+      <div class="stage-box">
+        <div class="row-between">
+          <span class="sub-title">动态合规红线词库与废弃品牌拦截（热更新 0 重启生效）</span>
+          <span class="small muted">共 ${lexicon.length} 条规则</span>
+        </div>
+        <form id="form-add-lexicon" class="form-grid">
+          <select class="input" name="entry_type">
+            <option value="DEPRECATED_BRAND_WORD">废弃品牌词拦截</option>
+            <option value="BANNED_MEDICAL_TERM">高危医疗词拦截</option>
+            <option value="BANNED_VISUAL_RULE">高危视觉禁令</option>
+            <option value="BANNED_INQUIRY_PHRASE">低意向询盘词提醒</option>
+          </select>
+          <input class="input" name="pattern_text" placeholder="关键词或正则表达式" required>
+          <input class="input" name="reason_note" placeholder="白话拦截说明">
+          <button type="submit" class="lumi-btn lumi-btn--accent">新增合规规则</button>
+        </form>
+      </div>
+    `;
+
+    // ---- Team Member & Site Manager Event Handlers ----
+    document.getElementById("form-add-buyer").addEventListener("submit", async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      try {
+        const r = await api("/api/admin/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        await refreshWorkbenchData();
+        toast(`已新增投手 ${r.buyer_code}（右上角视角切换器已实时同步）`);
+        renderAdminConfig();
+      } catch (err) { toast(err.message); }
+    });
+
+    main.querySelectorAll("[data-jump-buyer]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        STATE.previewUserId = btn.dataset.jumpBuyer;
+        syncAdminPreviewSelect();
+        STATE.activeTab = "my_cockpit";
+        renderNavTabs();
+        await switchTab("my_cockpit");
+      });
+    });
+
+    main.querySelectorAll("[data-edit-buyer]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const u = allUsers.find(x => x.user_id === btn.dataset.editBuyer);
+        if (!u) return;
+        openModal(`编辑投手 · ${u.display_name} (${u.buyer_code})`, `
+          <form id="form-edit-buyer-modal" style="display:flex; flex-direction:column; gap:10px;">
+            <div class="form-grid">
+              <div class="field"><label>姓名</label><input class="input" name="display_name" value="${esc(u.display_name)}" required></div>
+              <div class="field"><label>登录账号</label><input class="input" name="username" value="${esc(u.username)}" required></div>
+              <div class="field"><label>新密码（留空不改）</label><input class="input" type="password" name="password" placeholder="留空保持原密码"></div>
+              <div class="field"><label>每周新图试错额度</label><input class="input" type="number" name="weekly_explore_quota" value="${u.weekly_explore_quota ?? 2}"></div>
+            </div>
+            <button type="submit" class="lumi-btn lumi-btn--accent">保存修改</button>
+          </form>
+        `);
+        document.getElementById("form-edit-buyer-modal").addEventListener("submit", async ev => {
+          ev.preventDefault();
+          const body = Object.fromEntries(new FormData(ev.target).entries());
+          body.user_id = u.user_id;
+          body.buyer_code = u.buyer_code;
+          body.weekly_explore_quota = Number(body.weekly_explore_quota || 2);
+          await api("/api/admin/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          closeModal();
+          await refreshWorkbenchData();
+          toast("投手信息已更新");
+          renderAdminConfig();
+        });
+      });
+    });
+
+    main.querySelectorAll("[data-toggle-buyer]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const nextAct = btn.dataset.nextAct === "1";
+        await api("/api/admin/users", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: btn.dataset.toggleBuyer, is_active: nextAct }),
+        });
+        await refreshWorkbenchData();
+        toast(nextAct ? "已启用该投手账号" : "已停用该投手账号（已从右上角切换器移除）");
+        renderAdminConfig();
+      });
+    });
+
+    main.querySelectorAll("[data-del-buyer]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          const r = await api(`/api/admin/users/${encodeURIComponent(btn.dataset.delBuyer)}`, { method: "DELETE" });
+          await refreshWorkbenchData();
+          toast(r.mode === "DELETED" ? "已彻底删除该账号" : "该投手有历史订单/消耗记录，已归档停用并从列表隐藏");
+          renderAdminConfig();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    document.getElementById("form-add-site").addEventListener("submit", async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      body.daily_budget_cap_usd = Number(body.daily_budget_cap_usd || 250);
+      try {
+        const r = await api("/api/admin/sites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        await refreshWorkbenchData();
+        toast(`已新增站点 ${r.site_id}`);
+        renderAdminConfig();
+      } catch (err) { toast(err.message); }
+    });
+
+    main.querySelectorAll("[data-save-site]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.saveSite;
+        const tr = main.querySelector(`tr[data-site-row="${sid}"]`);
+        const payload = { site_id: sid };
+        tr.querySelectorAll("[data-sf]").forEach(inp => {
+          const k = inp.dataset.sf;
+          if (inp.type === "checkbox") payload[k] = inp.checked ? 1 : 0;
+          else if (inp.type === "number") payload[k] = Number(inp.value || 250);
+          else payload[k] = inp.value;
+        });
+        try {
+          await api("/api/admin/sites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+          await refreshWorkbenchData();
+          toast(`站点 ${sid} 及排班绑定已更新`);
+          renderAdminConfig();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    // Bind Global Cost Basis Switch, FX Rate Save & Currency Display Mode
+    document.getElementById("sel-global-basis").addEventListener("change", async e => {
+      try {
+        await api("/api/admin/skus/cost-basis", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ active_cogs_basis_key: e.target.value }),
+        });
+        await refreshWorkbenchData();
+        toast("核算成本档已切换，净利与保本线已实时重算");
+        renderAdminConfig();
+      } catch (err) { toast(err.message); }
+    });
+
+    document.getElementById("btn-save-fx").addEventListener("click", async () => {
+      const val = Number(document.getElementById("inp-fx-rate").value);
+      if (!val || val <= 0) { toast("请输入有效汇率"); return; }
+      try {
+        await api("/api/admin/skus/cost-basis", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fx_usd_cny: val }),
+        });
+        await refreshWorkbenchData();
+        toast(`统一折算汇率已更新为 1 USD = ${val} CNY`);
+        renderAdminConfig();
+      } catch (err) { toast(err.message); }
+    });
+
+    main.querySelectorAll("[data-sku-curr]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.skuCurrencyView = btn.dataset.skuCurr;
+        renderAdminConfig();
+      });
+    });
+
+    const skuSearchEl = document.getElementById("sku-search");
+    if (skuSearchEl) {
+      skuSearchEl.addEventListener("input", e => {
+        STATE.skuSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderAdminConfig();
+        const nextEl = document.getElementById("sku-search");
+        if (nextEl) { nextEl.focus(); nextEl.setSelectionRange(pos, pos); }
+      });
+    }
+    const skuFilterEl = document.getElementById("sku-filter");
+    if (skuFilterEl) {
+      skuFilterEl.addEventListener("change", e => {
+        STATE.skuFilter = e.target.value;
+        renderAdminConfig();
+      });
+    }
+
+    // Track dirty price/cost inputs so untouched converted cells never suffer round-trip FX drift
+    main.querySelectorAll("tr[data-sku-row] [data-price-cell]").forEach(inp => {
+      inp.addEventListener("input", () => { inp.dataset.dirty = "1"; });
+    });
+
+    // Bind inline SKU save & delete
+    main.querySelectorAll("[data-save-sku]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const code = btn.dataset.saveSku;
+        const tr = main.querySelector(`tr[data-sku-row="${code}"]`);
+        const payload = {
+          sku_code: code,
+          retail_currency: retCurrMode,
+          cost_currency: costCurrMode,
+        };
+        tr.querySelectorAll("[data-f]").forEach(inp => {
+          const f = inp.dataset.f;
+          if (inp.type === "checkbox") {
+            payload[f] = inp.checked;
+          } else if (inp.dataset.priceCell) {
+            if (inp.dataset.dirty === "1") {
+              payload[f] = inp.value === "" ? "" : Number(inp.value);
+            }
+          } else {
+            payload[f] = inp.value;
+          }
+        });
+        try {
+          await api("/api/admin/skus", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+          await refreshWorkbenchData();
+          toast(`已保存 ${code}`);
+          renderAdminConfig();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    main.querySelectorAll("[data-del-sku]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const code = btn.dataset.delSku;
+        try {
+          await api(`/api/admin/skus/${encodeURIComponent(code)}`, { method: "DELETE" });
+          await refreshWorkbenchData();
+          toast(`已删除 ${code}`);
+          renderAdminConfig();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    // Add new SKU row modal (Unified SKU 简称 + 产品全称 + CNY/USD currency choice + optional retail price)
+    document.getElementById("btn-add-sku-row").addEventListener("click", () => {
+      openModal("新增商品", `
+        <form id="form-new-sku" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="form-grid">
+            <div class="field"><label>SKU 简称</label><input class="input" name="sku_code" placeholder="如 RT60" required></div>
+            <div class="field"><label>产品全称</label><input class="input" name="product_full_name" placeholder="如 Retatrutide 60mg*10vials" required></div>
+            <div class="field"><label>规格（可留空自动提取）</label><input class="input" name="spec_label" placeholder="如 60mg*10vials"></div>
+            <div class="field">
+              <label>前端售价（可留空=待配售价）</label>
+              <div class="chip-row">
+                <select class="input" style="width:86px;" name="retail_currency">
+                  <option value="USD" selected>USD $</option>
+                  <option value="CNY">CNY ¥</option>
+                </select>
+                <input class="input" style="flex:1;" type="number" step="0.01" name="retail_price" placeholder="选填">
+              </div>
+            </div>
+            <div class="field">
+              <label>拿货成本币种</label>
+              <select class="input" name="cost_currency">
+                <option value="CNY" selected>CNY 人民币 (¥)</option>
+                <option value="USD">USD 美元 ($)</option>
+              </select>
+            </div>
+            <div class="field"><label>1盒成本</label><input class="input" type="number" step="0.01" name="cost_1box_cny" placeholder="选填"></div>
+            <div class="field"><label>50盒成本</label><input class="input" type="number" step="0.01" name="cost_50box_cny" placeholder="选填"></div>
+            <div class="field"><label>100盒成本</label><input class="input" type="number" step="0.01" name="cost_100box_cny" placeholder="选填"></div>
+          </div>
+          <button type="submit" class="lumi-btn lumi-btn--accent">保存商品</button>
+        </form>
+      `);
+      document.getElementById("form-new-sku").addEventListener("submit", async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const body = Object.fromEntries(fd.entries());
+        for (const k of ["retail_price", "cost_100box_cny", "cost_50box_cny", "cost_1box_cny"]) {
+          if (body[k] !== "" && body[k] != null) body[k] = Number(body[k]); else delete body[k];
+        }
+        await api("/api/admin/skus", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        closeModal();
+        await refreshWorkbenchData();
+        toast("已新增商品");
+        renderAdminConfig();
+      });
+    });
+
+    // SKU Cost / Retail Sheet Upload -> Decoupled Scope + Unified Short/Full Name + CNY/USD Mapping Modal
+    document.getElementById("form-sku-upload").addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const prev = await api("/api/admin/skus/parse-preview", { method: "POST", body: fd });
+        STATE.skuPreviewData = prev;
+        const m = prev.suggested_mapping || {};
+        const initScope = prev.suggested_import_scope || "COST_ONLY";
+        const detectedTiers = prev.detected_cost_tier_columns || [];
+        const opts = h => prev.headers.map(col => `<option value="${esc(col)}" ${col === h ? "selected" : ""}>${esc(col)}</option>`).join("");
+
+        openModal(`导入确认 · ${prev.filename}（共 ${prev.total_rows} 行）`, `
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div class="form-grid">
+              <div class="field" style="grid-column:1 / -1;">
+                <label>本张表导入内容</label>
+                <select class="input" id="map-scope" style="font-weight:600;">
+                  <option value="COST_ONLY" ${initScope === "COST_ONLY" ? "selected" : ""}>工厂成本表（仅导入拿货成本 · 已有售价保留，新商品标为待配售价）</option>
+                  <option value="RETAIL_ONLY" ${initScope === "RETAIL_ONLY" ? "selected" : ""}>前端售价表（按 SKU 简称匹配更新售价 · 已有拿货成本保留）</option>
+                  <option value="BOTH" ${initScope === "BOTH" ? "selected" : ""}>综合报价表（同时导入拿货成本与前端售价）</option>
+                </select>
+              </div>
+              <div class="field"><label>SKU 简称列</label><select class="input" id="map-sku">${opts(m.sku_code)}</select></div>
+              <div class="field"><label>产品全称列</label><select class="input" id="map-fullname"><option value="">(不更新全称)</option>${opts(m.product_full_name || m.product_name_en || m.product_name_cn)}</select></div>
+              <div class="field"><label>规格列</label><select class="input" id="map-spec"><option value="">(从产品全称自动提取)</option>${opts(m.spec_label)}</select></div>
+              <div class="field" id="field-map-mode">
+                <label>导入方式</label>
+                <select class="input" id="map-mode">
+                  <option value="INCREMENTAL">增量合并（保留已有售价/成本与主推设置）</option>
+                  <option value="OVERWRITE">全表覆盖（导入前自动备份快照）</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="box-map-cost" class="recessed-box small">
+              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                <strong>拿货成本列（识别到 ${detectedTiers.length} 档）</strong>
+                <div class="chip-row">
+                  <span>成本币种：</span>
+                  <select class="input" style="width:auto; padding:3px 8px;" id="map-cost-curr">
+                    <option value="CNY" ${prev.detected_cost_currency !== "USD" ? "selected" : ""}>CNY 人民币 (¥ / 元)</option>
+                    <option value="USD" ${prev.detected_cost_currency === "USD" ? "selected" : ""}>USD 美元 ($)</option>
+                  </select>
+                  ${prev.cost_currency_auto_detected ? '<span class="pill-ok">已自动识别币种</span>' : ""}
+                </div>
+              </div>
+              ${detectedTiers.length
+                ? `<div class="chip-row" style="margin-top:4px;">${detectedTiers.map(c => `<span class="pill-tag">${esc(c.source_column)} → ${esc(c.tier_label)} (${esc(c.tier_key)})</span>`).join(" ")}</div>`
+                : `<div class="field" style="margin-top:4px;"><label>未自动识别到阶梯表头，请手动指定单盒拿货价列：</label><select class="input" id="map-manual-cost"><option value="">-- 请选择成本列 --</option>${opts("")}</select></div>`}
+            </div>
+
+            <div id="box-map-retail" class="recessed-box small">
+              <div class="form-grid">
+                <div class="field">
+                  <label>前端售价列</label>
+                  <select class="input" id="map-retail"><option value="">-- 请选择售价列 --</option>${opts(m.retail_price || m.retail_price_usd)}</select>
+                </div>
+                <div class="field">
+                  <label>售价币种 ${prev.retail_currency_auto_detected ? '<span class="pill-ok">自动识别</span>' : ""}</label>
+                  <select class="input" id="map-retail-curr">
+                    <option value="USD" ${prev.detected_retail_currency !== "CNY" ? "selected" : ""}>USD 美元 ($)</option>
+                    <option value="CNY" ${prev.detected_retail_currency === "CNY" ? "selected" : ""}>CNY 人民币 (¥ / 元)</option>
+                  </select>
+                </div>
+                <div class="field" id="field-unknown-policy" style="grid-column:1 / -1;">
+                  <label>库内不存在的新 SKU 处理方式</label>
+                  <select class="input" id="map-unknown-policy">
+                    <option value="CREATE">顺带新建商品（标为待配成本）</option>
+                    <option value="SKIP">跳过，仅更新库内已有 SKU 的售价</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="row-between small recessed-box" style="flex-direction:row; align-items:center; flex-wrap:wrap;">
+              <div class="chip-row">
+                <span>折算汇率基准：1 USD =</span>
+                <input class="cell-edit" style="width:72px;" type="number" step="0.01" min="0.1" id="map-fx-rate" value="${prev.current_fx_usd_cny || fxRate}">
+                <span>CNY</span>
+              </div>
+              <label><input type="checkbox" id="map-persist-fx"> 同步更新全局汇率</label>
+            </div>
+
+            <div id="map-live-preview" class="table-wrap"></div>
+
+            <button type="button" id="btn-confirm-sku-import" class="lumi-btn lumi-btn--accent" style="justify-content:center;">确认导入全部 ${prev.total_rows} 行</button>
+          </div>
+        `);
+
+        const syncScopeUi = () => {
+          const sc = document.getElementById("map-scope").value;
+          document.getElementById("box-map-cost").style.display = sc === "RETAIL_ONLY" ? "none" : "flex";
+          document.getElementById("box-map-retail").style.display = sc === "COST_ONLY" ? "none" : "block";
+          document.getElementById("field-map-mode").style.display = sc === "RETAIL_ONLY" ? "none" : "flex";
+          const unkEl = document.getElementById("field-unknown-policy");
+          if (unkEl) unkEl.style.display = sc === "RETAIL_ONLY" ? "flex" : "none";
+
+          // Render 3-row live sample preview
+          const skuC = document.getElementById("map-sku").value;
+          const fnC = document.getElementById("map-fullname").value;
+          const retC = document.getElementById("map-retail")?.value || "";
+          const cCurr = document.getElementById("map-cost-curr")?.value || "CNY";
+          const rCurr = document.getElementById("map-retail-curr")?.value || "USD";
+          const manualCostC = document.getElementById("map-manual-cost")?.value || "";
+          const activeTiers = detectedTiers.length
+            ? detectedTiers
+            : (manualCostC ? [{ source_column: manualCostC, tier_label: "1盒拿货价" }] : []);
+          const sample = (prev.preview_rows || []).slice(0, 3);
+          document.getElementById("map-live-preview").innerHTML = `
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>SKU 简称</th><th>产品全称</th>
+                  ${sc !== "RETAIL_ONLY" ? `<th>成本预览 (${cCurr})</th>` : ""}
+                  ${sc !== "COST_ONLY" ? `<th>售价预览 (${rCurr})</th>` : ""}
+                </tr>
+              </thead>
+              <tbody>
+                ${sample.map(r => `
+                  <tr>
+                    <td class="mono"><strong>${esc(r[skuC] || "-")}</strong></td>
+                    <td class="small">${esc(fnC ? (r[fnC] || "-") : "(保持原全称)")}</td>
+                    ${sc !== "RETAIL_ONLY" ? `<td class="mono small">${activeTiers.map(t => `${esc(t.tier_label)}: ${esc(r[t.source_column] || "-")}`).join(" / ") || "-"}</td>` : ""}
+                    ${sc !== "COST_ONLY" ? `<td class="mono small">${esc(retC ? (r[retC] || "待配售价") : "未选列")}</td>` : ""}
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          `;
+        };
+
+        ["map-scope", "map-sku", "map-fullname", "map-spec", "map-cost-curr", "map-retail", "map-retail-curr", "map-manual-cost"].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.addEventListener("change", syncScopeUi);
+        });
+        syncScopeUi();
+
+        document.getElementById("btn-confirm-sku-import").addEventListener("click", async () => {
+          const sc = document.getElementById("map-scope").value;
+          const manualCostC = document.getElementById("map-manual-cost")?.value || "";
+          const tierColsPayload = detectedTiers.length
+            ? detectedTiers
+            : (manualCostC ? [{ source_column: manualCostC, tier_key: "cost_1box_cny", tier_label: "1盒拿货价" }] : []);
+          try {
+            const r = await api("/api/admin/skus/confirm-import", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                filename: prev.filename,
+                rows: prev.all_rows,
+                import_scope: sc,
+                import_mode: sc === "RETAIL_ONLY" ? "INCREMENTAL" : document.getElementById("map-mode").value,
+                cost_currency: document.getElementById("map-cost-curr")?.value || "CNY",
+                retail_currency: document.getElementById("map-retail-curr")?.value || "USD",
+                fx_rate: Number(document.getElementById("map-fx-rate").value || fxRate),
+                persist_fx_rate: Boolean(document.getElementById("map-persist-fx")?.checked),
+                unknown_sku_policy: document.getElementById("map-unknown-policy")?.value || "CREATE",
+                mapping: {
+                  sku_code: document.getElementById("map-sku").value,
+                  product_full_name: document.getElementById("map-fullname").value,
+                  spec_label: document.getElementById("map-spec").value,
+                  retail_price: sc === "COST_ONLY" ? "" : (document.getElementById("map-retail")?.value || ""),
+                },
+                cost_tier_columns: sc === "RETAIL_ONLY" ? [] : tierColsPayload,
+              }),
+            });
+            closeModal();
+            await refreshWorkbenchData();
+            const extraNote = r.unpriced_retail_count ? `（其中 ${r.unpriced_retail_count} 款待配前端售价）` : "";
+            toast(`导入完成：共处理 ${r.imported_count} 款（新增 ${r.created_count}，更新 ${r.updated_count}）${extraNote}`);
+            renderAdminConfig();
+          } catch (err) { toast("导入失败：" + err.message); }
+        });
+      } catch (err) { toast("表格解析失败：" + err.message); }
+    });
+
+    const rbBtn = document.getElementById("btn-sku-rollback");
+    if (rbBtn) {
+      rbBtn.addEventListener("click", async () => {
+        const r = await api("/api/admin/skus/rollback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ snapshot_index: 0 }) });
+        await refreshWorkbenchData();
+        toast(`已回退至 ${r.restored_from} 快照（${r.restored_sku_count} 款商品）`);
+        renderAdminConfig();
+      });
+    }
+
+    document.getElementById("form-add-account").addEventListener("submit", async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      await api("/api/admin/accounts-ledger", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      await refreshWorkbenchData();
+      toast("广告户时区登记已保存");
+      renderAdminConfig();
+    });
+
+    document.getElementById("form-add-lexicon").addEventListener("submit", async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      await api("/api/admin/lexicon", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      await refreshWorkbenchData();
+      toast("新合规规则已即时生效");
+      renderAdminConfig();
+    });
+  }
+
+  function bindEvidenceClicks(root) {
+    root.querySelectorAll("[data-evid]").forEach(el => {
+      el.addEventListener("click", e => {
+        e.stopPropagation();
+        const trace = STATE.evidenceMap.get(el.dataset.evid);
+        if (trace) openEvidenceDrawer(trace);
+      });
+    });
+  }
+
+  // ---- Global Event Listeners ----
+  document.getElementById("login-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const errEl = document.getElementById("login-error");
+    errEl.classList.add("is-hidden");
+    try {
+      await api("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("login-username").value.trim(),
+          password: document.getElementById("login-password").value,
+        }),
+      });
+      await bootstrapWorkspace();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("is-hidden");
+    }
+  });
+
+  document.getElementById("btn-logout").addEventListener("click", async () => {
+    await api("/api/auth/logout", { method: "POST" });
+    location.reload();
+  });
+
+  document.getElementById("btn-open-onboarding").addEventListener("click", openOnboardingDrawer);
+  document.getElementById("btn-close-onboarding").addEventListener("click", () => document.getElementById("onboarding-drawer").classList.add("is-hidden"));
+  document.getElementById("btn-close-evidence").addEventListener("click", () => document.getElementById("evidence-drawer").classList.add("is-hidden"));
+  document.getElementById("btn-close-modal").addEventListener("click", closeModal);
+
+  document.getElementById("evidence-drawer").addEventListener("click", e => { if (e.target.id === "evidence-drawer") e.target.classList.add("is-hidden"); });
+  document.getElementById("onboarding-drawer").addEventListener("click", e => { if (e.target.id === "onboarding-drawer") e.target.classList.add("is-hidden"); });
+  document.getElementById("global-modal").addEventListener("click", e => { if (e.target.id === "global-modal") closeModal(); });
+
+  document.getElementById("admin-preview-select").addEventListener("change", async e => {
+    if (e.target.value === "__MANAGE__") {
+      STATE.previewUserId = "";
+      syncAdminPreviewSelect();
+      STATE.activeTab = "config";
+      renderNavTabs();
+      await switchTab("config");
+      return;
+    }
+    STATE.previewUserId = e.target.value;
+    STATE.activeTab = STATE.previewUserId ? "my_cockpit" : "overview";
+    renderNavTabs();
+    await switchTab(STATE.activeTab);
+  });
+
+  // Boot check
+  loadQuickAccounts();
+  bootstrapWorkspace().catch(() => {
+    document.getElementById("login-view").classList.remove("is-hidden");
+    document.getElementById("app-shell").classList.add("is-hidden");
+  });
+})();

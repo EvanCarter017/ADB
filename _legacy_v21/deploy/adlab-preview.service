@@ -1,0 +1,16 @@
+# Install:  sudo cp deploy/adlab-preview.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now adlab-preview
+#
+# Serves the synthetic sandbox (demo/). For the real workspace, drop "--home demo".
+[Unit]
+Description=adlab preview: synthetic sandbox (loopback only; nginx serves it on port 8765)
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/workspace/Ad
+ExecStart=/usr/bin/python3 -u -m adlab --home demo serve --host 127.0.0.1 --port 58765
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

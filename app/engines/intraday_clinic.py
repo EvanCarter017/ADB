@@ -1,0 +1,162 @@
+"""Intraday Anomaly Check Engine (`app/engines/intraday_clinic.py`).
+Computes ΔSpend / ΔClicks / ΔVisits / ΔPurchases between consecutive intraday snapshots.
+IRON LAW #3 PHYSICAL ISOLATION:
+This module ONLY reads `ad_insights_snapshots` and `unified_orders`. It NEVER imports, calls,
+or writes to `scoring_rubric_weights` or periodic reports under any circumstance.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from ..config.dynamic_registry import DynamicRegistry
+
+
+def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]:
+    """Compare the latest two snapshot batches for `site_id` without touching scoring weights."""
+    batches = reg.con.execute(
+        """
+        SELECT batch_id, snapshot_kind, MIN(imported_at) AS imported_at, COUNT(*) AS rows_n, SUM(spend_usd) AS tot_spend
+        FROM ad_insights_snapshots
+        WHERE site_id = ? AND snapshot_kind = 'INTRADAY_DIFF' AND batch_id IS NOT NULL
+        GROUP BY batch_id
+        ORDER BY MAX(snapshot_id) DESC
+        LIMIT 2
+        """,
+        (site_id,),
+    ).fetchall()
+    if len(batches) < 2:
+        batches = reg.con.execute(
+            """
+            SELECT batch_id, snapshot_kind, MIN(imported_at) AS imported_at, COUNT(*) AS rows_n, SUM(spend_usd) AS tot_spend
+            FROM ad_insights_snapshots
+            WHERE site_id = ? AND batch_id IS NOT NULL
+            GROUP BY batch_id
+            ORDER BY MAX(snapshot_id) DESC
+            LIMIT 2
+            """,
+            (site_id,),
+        ).fetchall()
+
+    if len(batches) < 2:
+        return {
+            "site_id": site_id,
+            "ready_for_diff": False,
+            "isolation_guarantee": "PHYSICAL_ISOLATED_FROM_RUBRIC_WEIGHTS",
+            "message": "当前站点尚不足 2 份同日快照，美西 09:30–10:30 PT 巡检时上传一份「盘中实时看数表」即可对比异常消耗差值。",
+            "deltas": [],
+            "alerts": [],
+        }
+
+    latest_batch = batches[0]["batch_id"]
+    prev_batch = batches[1]["batch_id"]
+
+    def _load_batch(bid: str) -> dict[tuple[str, str], dict[str, Any]]:
+        rows = reg.con.execute(
+            """
+            SELECT COALESCE(NULLIF(ad_id,''), NULLIF(ad_name,''), campaign_name_raw) AS ent_key,
+                   campaign_name_raw, ad_name, global_cr_id, country_code, budget_type,
+                   SUM(spend_usd) AS spend, SUM(link_clicks) AS clicks,
+                   SUM(landing_page_views) AS lpv, SUM(fb_purchases) AS fb_p
+            FROM ad_insights_snapshots
+            WHERE site_id = ? AND batch_id = ?
+            GROUP BY ent_key, country_code
+            """,
+            (site_id, bid),
+        ).fetchall()
+        return {(r["ent_key"], r["country_code"]): dict(r) for r in rows}
+
+    cur_map = _load_batch(latest_batch)
+    prev_map = _load_batch(prev_batch)
+
+    checkout_by_cr = {
+        r["attributed_cr_id"]: int(r["n"] or 0)
+        for r in reg.con.execute(
+            """
+            SELECT attributed_cr_id, COUNT(DISTINCT customer_hash) AS n
+            FROM unified_orders
+            WHERE site_id = ? AND is_internal_test = 0 AND attributed_cr_id IS NOT NULL
+            GROUP BY attributed_cr_id
+            """,
+            (site_id,),
+        ).fetchall()
+    }
+
+    deltas: list[dict[str, Any]] = []
+    alerts: list[dict[str, Any]] = []
+    total_delta_spend = 0.0
+    total_delta_fb_p = 0
+
+    for key, cur in cur_map.items():
+        prv = prev_map.get(key, {})
+        d_spend = round(float(cur["spend"] or 0.0) - float(prv.get("spend") or 0.0), 2)
+        d_clicks = int(cur["clicks"] or 0) - int(prv.get("clicks") or 0)
+        d_lpv = int(cur["lpv"] or 0) - int(prv.get("lpv") or 0)
+        d_fb_p = int(cur["fb_p"] or 0) - int(prv.get("fb_p") or 0)
+        cr_id = cur.get("global_cr_id")
+        chk_n = checkout_by_cr.get(cr_id, 0) if cr_id else 0
+
+        total_delta_spend += max(0.0, d_spend)
+        total_delta_fb_p += max(0, d_fb_p)
+
+        status_tag = "NORMAL"
+        if cur.get("budget_type") == "CBO" and d_spend >= 35.0 and d_clicks >= 20 and chk_n == 0 and d_fb_p == 0:
+            status_tag = "CBO_CLICKBAIT_VAMPIRE"
+            alerts.append(
+                {
+                    "severity": "HIGH",
+                    "type": "CBO_CLICKBAIT_VAMPIRE",
+                    "entity": cur.get("ad_name") or cur["campaign_name_raw"],
+                    "detail": f"盘中异常提醒：该条广告在两次看数间吸走主力计划预算 +${d_spend:.2f}（+{d_clicks} 次点击），但站内 0 人发起结账，建议盘中暂停释放预算给稳定出单的素材。",
+                }
+            )
+        elif d_clicks >= 15 and d_lpv < d_clicks * 0.50:
+            status_tag = "CLOAK_OR_LANDING_DROP"
+            alerts.append(
+                {
+                    "severity": "HIGH",
+                    "type": "CLOAK_OR_LANDING_DROP",
+                    "entity": cur.get("ad_name") or cur["campaign_name_raw"],
+                    "detail": f"盘中异常提醒：新增点击 +{d_clicks} 次但成功打开网页仅 +{d_lpv} 人（点击进站率过低），请立即检查网站访问速度或跳转链接。",
+                }
+            )
+
+        deltas.append(
+            {
+                "entity": cur.get("ad_name") or cur["campaign_name_raw"],
+                "country_code": cur["country_code"],
+                "budget_type": cur["budget_type"],
+                "global_cr_id": cr_id,
+                "delta_spend_usd": d_spend,
+                "delta_clicks": d_clicks,
+                "delta_lpv": d_lpv,
+                "delta_fb_purchases": d_fb_p,
+                "store_checkout_users": chk_n,
+                "status_tag": status_tag,
+            }
+        )
+
+    store_paid_cnt = reg.con.execute(
+        "SELECT COUNT(*) AS n FROM unified_orders WHERE site_id = ? AND is_internal_test = 0 AND payment_status = 'PAID'",
+        (site_id,),
+    ).fetchone()["n"]
+    if store_paid_cnt >= 2 and total_delta_spend >= 40.0 and total_delta_fb_p == 0:
+        alerts.append(
+            {
+                "severity": "CRITICAL",
+                "type": "CAPI_CALLBACK_DROP",
+                "entity": site_id,
+                "detail": f"像素回传异常提醒：站内已有 {store_paid_cnt} 笔实际付款单且盘中继续花费 +${total_delta_spend:.2f}，但广告后台新增购买回传为 0，请核查独立站像素回传状态。",
+            }
+        )
+
+    deltas.sort(key=lambda x: -x["delta_spend_usd"])
+    return {
+        "site_id": site_id,
+        "ready_for_diff": True,
+        "isolation_guarantee": "PHYSICAL_ISOLATED_FROM_RUBRIC_WEIGHTS",
+        "prev_batch": {"batch_id": prev_batch, "imported_at": batches[1]["imported_at"]},
+        "latest_batch": {"batch_id": latest_batch, "imported_at": batches[0]["imported_at"]},
+        "total_delta_spend_usd": round(total_delta_spend, 2),
+        "deltas": deltas,
+        "alerts": alerts,
+    }
