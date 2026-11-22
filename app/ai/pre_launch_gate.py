@@ -43,6 +43,29 @@ from .llm_router import LLMRouter
 
 DIRECT_BUY_RE = re.compile(r"\b(shop|buy|order|restock|checkout|pricing on our website|in stock|ready to ship)\b", re.I)
 
+COMPLETE_META_POST_FORMATS = {
+    "SINGLE_IMAGE_VIDEO",
+    "CAROUSEL",
+    "FLEXIBLE",
+    "EXISTING_POST",
+    "LINK_CARD",
+}
+
+META_FORMAT_LABELS_CN = {
+    "SINGLE_IMAGE_VIDEO": "单图片或视频 (Single image or video)",
+    "CAROUSEL": "轮播 (Carousel)",
+    "FLEXIBLE": "灵活 (Flexible)",
+    "EXISTING_POST": "使用现有帖子 (Use existing post · 锁 Post ID)",
+    "LINK_CARD": "单图片或视频 (Single image or video)",
+    "PHOTO_POST": "单图片或视频 (Single image or video)",
+}
+
+META_CTA_LABELS_CN = {
+    "SHOP_NOW": "去逛逛 (Shop Now)",
+    "LEARN_MORE": "了解更多 (Learn More)",
+    "ORDER_NOW": "立即下单 (Order Now)",
+}
+
 
 def build_standard_ad_name(
     reg: DynamicRegistry,
@@ -54,7 +77,16 @@ def build_standard_ad_name(
     mmdd: str | None = None,
 ) -> str:
     tpl = str(reg.get_hyperparam("ad_naming_template", "{buyer_code}_{country}_{bucket}_{cr_code}_{post_format}_{mmdd}"))
-    fmt_clean = "LinkCard" if str(post_format).upper() == "LINK_CARD" else "PhotoPost"
+    fmt_upper = str(post_format or "SINGLE_IMAGE_VIDEO").strip().upper()
+    fmt_map = {
+        "SINGLE_IMAGE_VIDEO": "SingleMedia",
+        "CAROUSEL": "Carousel",
+        "FLEXIBLE": "Flexible",
+        "EXISTING_POST": "PostID",
+        "LINK_CARD": "LinkCard",
+        "PHOTO_POST": "PhotoPost",
+    }
+    fmt_clean = fmt_map.get(fmt_upper, "SingleMedia")
     day_tag = mmdd or datetime.now(timezone.utc).strftime("%m%d")
     return tpl.format(
         buyer_code=(buyer_code or "BY").upper(),
@@ -64,6 +96,113 @@ def build_standard_ad_name(
         post_format=fmt_clean,
         mmdd=day_tag,
     )
+
+
+def build_meta_ads_setup_card(
+    site: dict[str, Any],
+    *,
+    target_country: str = "US",
+    post_format: str = "SINGLE_IMAGE_VIDEO",
+    per_abo_budget_usd: float = 25.0,
+    clock_info: dict[str, Any] | None = None,
+    page_name_used: str = "",
+    tracking_url: str = "",
+    primary_text: str = "",
+    headline_text: str = "",
+    description_text: str = "",
+    call_to_action: str = "SHOP_NOW",
+) -> dict[str, Any]:
+    """Build 1:1 Meta Ads Manager (`广告管理工具`) 3-layer Chinese setup instructions from live site rules."""
+    clk = clock_info or get_dual_clock_status()
+    cc = (target_country or "US").strip().upper()
+    country_label = "美国 (United States)" if cc == "US" else ("波多黎各 (Puerto Rico)" if cc == "PR" else cc)
+    has_cloak = bool(site.get("has_cloak_enabled", 1))
+    age_range = str(site.get("default_age_range") or "30-65+").strip() or "30-65+"
+    raw_devs = site.get("allowed_devices") or ["mobile"]
+    raw_pubs = site.get("allowed_publishers") or ["facebook", "instagram"]
+
+    dev_map = {"mobile": "移动设备", "desktop": "桌面设备"}
+    pub_map = {
+        "facebook": "Facebook",
+        "instagram": "Instagram",
+        "audience_network": "Audience Network",
+        "messenger": "Messenger",
+    }
+    dev_labels = [dev_map.get(str(d).lower(), str(d)) for d in raw_devs] or ["移动设备"]
+    pub_labels = [pub_map.get(str(p).lower(), str(p)) for p in raw_pubs] or ["Facebook", "Instagram"]
+    excluded_pubs = [
+        lbl for key, lbl in (("audience_network", "Audience Network"), ("messenger", "Messenger"), ("desktop_pub", ""))
+        if lbl and key not in {str(p).lower() for p in raw_pubs}
+    ]
+    dev_desc = (
+        "设备仅勾「移动设备」（取消桌面设备）"
+        if [str(d).lower() for d in raw_devs] == ["mobile"]
+        else f"设备勾选「{' + '.join(dev_labels)}」"
+    )
+    pub_desc = f"平台只勾「{' + '.join(pub_labels)}」" + (
+        f"（取消 {' 与 '.join(excluded_pubs)}）" if excluded_pubs else ""
+    )
+    placement_text = (
+        f"切「手动版位」→ {dev_desc} + {pub_desc}"
+        if has_cloak
+        else f"版位：{dev_desc} · {pub_desc}"
+    )
+
+    fmt_upper = str(post_format or "SINGLE_IMAGE_VIDEO").strip().upper()
+    ad_setup_label = "使用现有帖子 (Use existing post)" if fmt_upper == "EXISTING_POST" else "创建广告 (Create ad)"
+    format_label = META_FORMAT_LABELS_CN.get(fmt_upper, "单图片或视频 (Single image or video)")
+    cta_key = str(call_to_action or "SHOP_NOW").strip().upper()
+    cta_label = META_CTA_LABELS_CN.get(cta_key, cta_key if "逛逛" in cta_key else "去逛逛 (Shop Now)")
+    sched_pt = clk.get("recommended_schedule_pt") or "04:00"
+    sched_bjt = clk.get("recommended_schedule_bjt") or "北京 20:00"
+
+    return {
+        "site_id": site.get("site_id") or "",
+        "has_cloak_enabled": has_cloak,
+        "allowed_devices": list(raw_devs),
+        "allowed_publishers": list(raw_pubs),
+        "default_age_range": age_range,
+        "post_format": fmt_upper,
+        "call_to_action": cta_label,
+        "layer1_campaign": {
+            "title_cn": "第一层【广告系列 Campaign】",
+            "buying_type": "竞拍",
+            "objective": "销量 (Sales) → 手动销量广告系列",
+            "special_ad_categories": "留空（未声明类别）",
+            "ab_test": "关 (Off)",
+            "advantage_campaign_budget": "测新图选「关 (Off)」（1-1-1 一刀流：1 个系列 = 1 个广告组 = 1 条广告）",
+        },
+        "layer2_adset": {
+            "title_cn": "第二层【广告组 Ad Set】",
+            "conversion_location": "网站 (Website)",
+            "performance_goal": "最大化转化量",
+            "dataset_and_event": "本站绑定 Pixel + 转化事件「购物 (Purchase)」",
+            "attribution_setting": "点击后 7 天内或浏览后 1 天内",
+            "daily_budget_cn": f"${per_abo_budget_usd:g}/天",
+            "schedule_cn": f"开始日期 美西(-8) {sched_pt}（{sched_bjt}）· 结束日期 不勾选（长期）",
+            "audience_cn": f"地区 {country_label} · 点底部「切换到原始受众选项」锁年龄 {age_range} 宽放（细分定位留空）",
+            "placements_cn": placement_text,
+        },
+        "layer3_ad": {
+            "title_cn": "第三层【广告 Ad】",
+            "identity_cn": page_name_used or f"{site.get('current_brand_name') or '本站'} 公共主页",
+            "ad_setup_cn": ad_setup_label,
+            "creative_source_cn": "手动上传 (Manual upload)",
+            "format_cn": format_label,
+            "multi_advertiser_ads_cn": "取消勾选「多广告主广告」",
+            "website_url": tracking_url or "",
+            "primary_text": primary_text or "",
+            "headline_text": headline_text or "",
+            "description_text": description_text or "",
+            "call_to_action_cn": cta_label,
+            "advantage_plus_creative_cn": "「进阶赋能型创意 (Advantage+ creative)」全部 AI 增强项手动关掉 (Off)（防 AI 扩图/改字篡改瓶贴触发拒登）",
+            "url_parameters_cn": "留空（防重复拼接）",
+        },
+        "compact_checklist_cn": (
+            f"购物 (Purchase) · 切换到原始受众选项 {age_range} 宽放 · {placement_text} · "
+            f"取消勾选多广告主广告 · 行动号召 {cta_label} · 进阶赋能型创意 AI 增强全部关掉 (Off)"
+        ),
+    }
 
 
 def audit_and_prepare_link_package(
@@ -180,7 +319,8 @@ def audit_and_prepare_link_package(
 
     # ---- Effect Optimization Score ----
     detected_features: list[str] = []
-    if str(post_format).upper() == "LINK_CARD" and headline_text.strip() and description_text.strip():
+    fmt_norm = str(post_format or "SINGLE_IMAGE_VIDEO").strip().upper()
+    if fmt_norm in COMPLETE_META_POST_FORMATS and headline_text.strip():
         detected_features.append("FORMAT_LINK_CARD")
 
     has_direct_buy = bool(DIRECT_BUY_RE.search(combined_text))
@@ -321,6 +461,22 @@ def audit_and_prepare_link_package(
         f"排期提醒：新建测新图计划建议将启动时间排期在美西 {clock_info['recommended_schedule_pt']}"
         f"（{clock_info['recommended_schedule_bjt']}，对应美东清晨 07:00），避开 00:00–03:30 PT 全美深夜低质流量空烧。"
     )
+    per_set_budget = float(
+        c_rule["single_test_abo_usd"]
+        if c_rule["market_tier"] == "TIER_1_PRIMARY"
+        else site["secondary_geo_cap_usd"]
+    )
+    meta_setup_card = build_meta_ads_setup_card(
+        site,
+        target_country=cc,
+        post_format=post_format or "SINGLE_IMAGE_VIDEO",
+        per_abo_budget_usd=per_set_budget,
+        clock_info=clock_info,
+        page_name_used=page_name_used,
+        primary_text=primary_text,
+        headline_text=headline_text,
+        description_text=description_text,
+    )
     audit_bundle = {
         "verdict": verdict,
         "lab_analysis_id": clean_lab_id,
@@ -332,10 +488,11 @@ def audit_and_prepare_link_package(
         "dynamic_pass_score": pass_line,
         "optimized_copy": optimized_copy,
         "schedule_tip_cn": schedule_tip,
+        "meta_ads_setup_card": meta_setup_card,
         "target_bucket_advice": (
-            f"建议投往【{cc} 测新图计划 · ABO · 单组 ${c_rule['single_test_abo_usd']:g}/天】；{schedule_tip}"
+            f"建议新建 1-1-1 独立【销量】测款系列（赋能型广告系列预算=关 Off · 单组 ${c_rule['single_test_abo_usd']:g}/天）；{schedule_tip}"
             if c_rule["market_tier"] == "TIER_1_PRIMARY"
-            else f"建议投往【{cc} 低成本引流计划 · ABO · 上限 ${site['secondary_geo_cap_usd']:g}/天】；{schedule_tip}"
+            else f"建议投往【{cc} 低成本引流系列 · 赋能型广告系列预算=关 Off · 上限 ${site['secondary_geo_cap_usd']:g}/天】；{schedule_tip}"
         ),
     }
 
@@ -370,7 +527,7 @@ def audit_and_prepare_link_package(
             user_id,
             cc,
             media_type or "STATIC_IMAGE",
-            post_format or "LINK_CARD",
+            post_format or "SINGLE_IMAGE_VIDEO",
             str(saved_path.relative_to(settings.root_dir)),
             md5_hex,
             phash_hex,
@@ -428,6 +585,7 @@ def audit_and_prepare_link_package(
         "optimized_copy": optimized_copy,
         "schedule_tip_cn": schedule_tip,
         "strategy_advice": audit_bundle["target_bucket_advice"],
+        "meta_ads_setup_card": meta_setup_card,
         "file_md5": md5_hex,
         "image_phash": phash_hex,
     }
@@ -448,10 +606,32 @@ def confirm_and_issue_store_link(
     if not row:
         raise ValueError(f"未找到待生成链接的素材记录: {draft_cr_id}")
     cv = dict(row)
+    site_info = reg.get_site(cv["site_id"]) or {"site_id": cv["site_id"]}
+    c_rule = reg.get_country_rule(cv.get("target_country") or "US")
+    per_set_usd = float(
+        c_rule["single_test_abo_usd"]
+        if c_rule.get("market_tier") == "TIER_1_PRIMARY"
+        else (site_info.get("secondary_geo_cap_usd") or 25.0)
+    )
     clock_info = get_dual_clock_status()
     schedule_tip = f"建议在 Meta 广告组把启动时间排期为美西 {clock_info['recommended_schedule_pt']}（{clock_info['recommended_schedule_bjt']}），精准承接美东早高峰。"
+    ov = overrides or {}
+    cta_choice = str(ov.get("call_to_action") or "SHOP_NOW")
 
     if cv.get("store_cr_code") and cv.get("tracking_url"):
+        setup_card = build_meta_ads_setup_card(
+            site_info,
+            target_country=cv.get("target_country") or "US",
+            post_format=cv.get("post_format") or "SINGLE_IMAGE_VIDEO",
+            per_abo_budget_usd=per_set_usd,
+            clock_info=clock_info,
+            page_name_used=cv.get("page_name_used") or "",
+            tracking_url=cv["tracking_url"],
+            primary_text=cv.get("primary_text") or "",
+            headline_text=cv.get("headline_text") or "",
+            description_text=cv.get("description_text") or "",
+            call_to_action=cta_choice,
+        )
         return {
             "ok": True,
             "idempotent_replay": True,
@@ -459,6 +639,12 @@ def confirm_and_issue_store_link(
             "store_cr_code": cv["store_cr_code"],
             "tracking_url": cv["tracking_url"],
             "standard_ad_name": cv.get("suggested_ad_name"),
+            "primary_text": cv.get("primary_text") or "",
+            "headline_text": cv.get("headline_text") or "",
+            "description_text": cv.get("description_text") or "",
+            "post_format": cv.get("post_format") or "SINGLE_IMAGE_VIDEO",
+            "call_to_action": setup_card["call_to_action"],
+            "meta_ads_setup_card": setup_card,
             "schedule_tip_cn": schedule_tip,
         }
 
@@ -477,7 +663,6 @@ def confirm_and_issue_store_link(
             (user_id,),
         )
 
-    ov = overrides or {}
     linked_lab_id = str(ov.get("lab_analysis_id") or audit.get("lab_analysis_id") or "").strip() or None
     hook_tag = str(ov.get("hook_tag") or cv["hook_tag"])
     format_tag = str(ov.get("format_tag") or cv["format_tag"])
@@ -513,6 +698,19 @@ def confirm_and_issue_store_link(
                 (dup["global_cr_id"], linked_lab_id),
             )
         con.commit()
+        setup_card = build_meta_ads_setup_card(
+            site_info,
+            target_country=cv.get("target_country") or "US",
+            post_format=cv.get("post_format") or "SINGLE_IMAGE_VIDEO",
+            per_abo_budget_usd=per_set_usd,
+            clock_info=clock_info,
+            page_name_used=cv.get("page_name_used") or "",
+            tracking_url=dup["tracking_url"],
+            primary_text=cv.get("primary_text") or "",
+            headline_text=cv.get("headline_text") or "",
+            description_text=cv.get("description_text") or "",
+            call_to_action=cta_choice,
+        )
         return {
             "ok": True,
             "idempotent_replay": True,
@@ -520,6 +718,12 @@ def confirm_and_issue_store_link(
             "store_cr_code": dup["store_cr_code"],
             "tracking_url": dup["tracking_url"],
             "standard_ad_name": dup["suggested_ad_name"],
+            "primary_text": cv.get("primary_text") or "",
+            "headline_text": cv.get("headline_text") or "",
+            "description_text": cv.get("description_text") or "",
+            "post_format": cv.get("post_format") or "SINGLE_IMAGE_VIDEO",
+            "call_to_action": setup_card["call_to_action"],
+            "meta_ads_setup_card": setup_card,
             "spawned_from_lab_analysis_id": linked_lab_id,
             "schedule_tip_cn": schedule_tip,
         }
@@ -616,6 +820,19 @@ def confirm_and_issue_store_link(
         )
     con.commit()
 
+    setup_card = build_meta_ads_setup_card(
+        site_info,
+        target_country=cv.get("target_country") or "US",
+        post_format=cv.get("post_format") or "SINGLE_IMAGE_VIDEO",
+        per_abo_budget_usd=per_set_usd,
+        clock_info=clock_info,
+        page_name_used=cv.get("page_name_used") or "",
+        tracking_url=issued["tracking_url"],
+        primary_text=cv.get("primary_text") or "",
+        headline_text=cv.get("headline_text") or "",
+        description_text=cv.get("description_text") or "",
+        call_to_action=cta_choice,
+    )
     return {
         "ok": True,
         "idempotent_replay": bool(issued.get("idempotent_replay")),
@@ -624,6 +841,12 @@ def confirm_and_issue_store_link(
         "store_cr_code": cr_code,
         "tracking_url": issued["tracking_url"],
         "standard_ad_name": std_ad_name,
+        "primary_text": cv.get("primary_text") or "",
+        "headline_text": cv.get("headline_text") or "",
+        "description_text": cv.get("description_text") or "",
+        "post_format": cv.get("post_format") or "SINGLE_IMAGE_VIDEO",
+        "call_to_action": setup_card["call_to_action"],
+        "meta_ads_setup_card": setup_card,
         "spawned_from_lab_analysis_id": linked_lab_id,
         "used_exploration_bypass": bool(use_exploration_bypass),
         "schedule_tip_cn": schedule_tip,

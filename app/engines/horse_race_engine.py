@@ -2454,6 +2454,14 @@ def build_site_1600_battle_blueprints(
         # Surviving ABO test slots: count ONLY creatives that currently have an active running ABO ad in `active_site_ads`!
         active_abo_budget_by_cr: dict[str, float] = {}
         seen_abo_sets: set[tuple[str, str, str]] = set()
+        acct_sets_by_cr: dict[str, set[str]] = {}
+        for a in site_ads:
+            cid_any = a.get("global_cr_id")
+            acc_any = str(a.get("ad_account_id") or "").strip()
+            if cid_any and acc_any:
+                acct_sets_by_cr.setdefault(str(cid_any), set()).add(acc_any)
+        accts_by_cr = {cid_k: " / ".join(sorted(vals)) for cid_k, vals in acct_sets_by_cr.items()}
+
         for a in active_site_ads:
             cid = a.get("global_cr_id")
             if not cid or str(a.get("budget_type") or "ABO").upper() != "ABO":
@@ -2739,6 +2747,7 @@ def build_site_1600_battle_blueprints(
                 ],
                 "cost_over_cap_ads": [
                     {
+                        "ad_account_id": accts_by_cr.get(c["global_cr_id"], ""),
                         "global_cr_id": c["global_cr_id"],
                         "spend_usd": c["spend_usd"],
                         "realized_cpa_usd": c["realized_cpa_usd"],
@@ -2752,6 +2761,7 @@ def build_site_1600_battle_blueprints(
                 ],
                 "protected_surviving_ads": [
                     {
+                        "ad_account_id": accts_by_cr.get(c["global_cr_id"], ""),
                         "global_cr_id": c["global_cr_id"],
                         "spend_usd": c["spend_usd"],
                         "daily_budget_usd": active_abo_budget_by_cr.get(c["global_cr_id"], per_abo_usd),
@@ -2762,6 +2772,7 @@ def build_site_1600_battle_blueprints(
                 ],
                 "scale_plus20_winners": [
                     {
+                        "ad_account_id": accts_by_cr.get(w["global_cr_id"], ""),
                         "global_cr_id": w["global_cr_id"],
                         "store_cr_code": w["store_cr_code"],
                         "ad_objective_kind": w.get("ad_objective_kind", "WEBSITE_CONVERSION"),
@@ -2778,6 +2789,7 @@ def build_site_1600_battle_blueprints(
                 ],
                 "messaging_winners": [
                     {
+                        "ad_account_id": accts_by_cr.get(w["global_cr_id"], ""),
                         "global_cr_id": w["global_cr_id"],
                         "store_cr_code": w["store_cr_code"],
                         "ad_objective_kind": "MESSAGING",
@@ -2875,10 +2887,20 @@ def build_unified_leaderboard_view(
         dict(r)
         for r in reg.con.execute(
             f"""
-            SELECT site_id, ad_account_id, COALESCE(reporting_tz,'America/Los_Angeles') AS reporting_tz,
-                   campaign_name_raw, ad_id, ad_name, country_code, spend_usd, fb_purchases
+            SELECT site_id,
+                   ad_account_id,
+                   MAX(COALESCE(reporting_tz, 'America/Los_Angeles')) AS reporting_tz,
+                   MAX(campaign_name_raw) AS campaign_name_raw,
+                   COALESCE(NULLIF(MAX(ad_id), ''), '') AS ad_id,
+                   MAX(COALESCE(NULLIF(ad_name, ''), campaign_name_raw)) AS ad_name,
+                   MAX(country_code) AS country_code,
+                   ROUND(SUM(spend_usd), 2) AS spend_usd,
+                   SUM(fb_purchases) AS fb_purchases
             FROM v_ad_canonical_latest
             WHERE is_unregistered_wild = 1 {wild_where}
+            GROUP BY site_id,
+                     ad_account_id,
+                     COALESCE(NULLIF(ad_id, ''), COALESCE(NULLIF(ad_name, ''), campaign_name_raw))
             ORDER BY spend_usd DESC
             """,
             site_ids or [],

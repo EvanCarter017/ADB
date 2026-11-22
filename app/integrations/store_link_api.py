@@ -273,19 +273,21 @@ class StoreLinkAPIClient:
 
         now = utc_now_iso()
         synced_count = 0
+        direct_backfilled = 0
         backfilled_ads = 0
         backfilled_orders = 0
 
         for it in items:
             ad_id = str(it.get("ad_id") or it.get("meta_ad_id") or "").strip()
             cr_code = str(it.get("cr_code") or it.get("reclaimed_cr_code") or "").strip().upper()
-            ad_name = str(it.get("ad_name") or it.get("meta_ad_name") or "").strip()
-            if not ad_id or not cr_code:
+            ad_name = str(it.get("ad_name") or it.get("meta_ad_name") or it.get("campaign_name_raw") or "").strip()
+            if (not ad_id and not ad_name) or not cr_code:
                 continue
             global_cr_id = f"{site_id}_{cr_code}"
             exists = self.con.execute("SELECT 1 FROM creatives_vault WHERE global_cr_id = ?", (global_cr_id,)).fetchone()
             if not exists:
                 continue
+            synthetic_key = ad_id or f"NAME::{ad_name}"
             self.con.execute(
                 """
                 INSERT INTO store_reclaimed_ads_map (site_id, meta_ad_id, meta_ad_name, reclaimed_cr_code, global_cr_id, synced_at_gmt)
@@ -296,19 +298,45 @@ class StoreLinkAPIClient:
                     global_cr_id = excluded.global_cr_id,
                     synced_at_gmt = excluded.synced_at_gmt
                 """,
-                (site_id, ad_id, ad_name, cr_code, global_cr_id, now),
+                (site_id, synthetic_key, ad_name, cr_code, global_cr_id, now),
             )
             synced_count += 1
+            cur = self.con.execute(
+                """
+                UPDATE ad_insights_snapshots
+                SET global_cr_id = ?,
+                    is_unregistered_wild = 0,
+                    cohort_mode = CASE
+                        WHEN COALESCE(cohort_mode, '') = 'legacy_unverified' AND UPPER(COALESCE(country_code, 'US')) IN ('US', 'PR') THEN 'standard_abo'
+                        ELSE COALESCE(NULLIF(cohort_mode, ''), 'standard_abo')
+                    END
+                WHERE site_id = ?
+                  AND (
+                      (? != '' AND ad_id = ?)
+                      OR (
+                          ? = ''
+                          AND ? != ''
+                          AND (COALESCE(ad_id, '') = '' OR is_unregistered_wild = 1)
+                          AND COALESCE(NULLIF(ad_name, ''), campaign_name_raw) = ?
+                      )
+                  )
+                  AND (COALESCE(global_cr_id, '') != ? OR is_unregistered_wild = 1)
+                """,
+                (global_cr_id, site_id, ad_id, ad_id, ad_id, ad_name, ad_name, global_cr_id),
+            )
+            direct_backfilled += max(0, int(cur.rowcount or 0))
 
         from ..ingestors.store_sync import ingest_store_bridge_payload, reconcile_all_attributions
 
         self.con.commit()
         rec = reconcile_all_attributions(self.con, site_id=site_id)
-        backfilled_ads = int(rec.get("stitched_ad_snapshots") or 0)
+        backfilled_ads = direct_backfilled + int(rec.get("stitched_ad_snapshots") or 0)
         backfilled_orders = int(rec.get("stitched_orders") or 0)
         return {
+            "ok": True,
             "site_id": site_id,
             "synced_mappings": synced_count,
+            "reclaimed_count": backfilled_ads,
             "backfilled_ad_snapshots": backfilled_ads,
             "backfilled_orders": backfilled_orders,
             "reconciliation": rec,

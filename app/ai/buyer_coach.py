@@ -83,7 +83,7 @@ def _assemble_7d_buyer_dossier(reg: DynamicRegistry, user_id: str, viewer_role: 
         dict(r)
         for r in con.execute(
             """
-            SELECT global_cr_id, post_format, lifecycle_state, alpha_score, ai_pre_score, hook_tag, selling_point_tag, created_at
+            SELECT global_cr_id, post_format, headline_text, lifecycle_state, alpha_score, ai_pre_score, hook_tag, selling_point_tag, created_at
             FROM creatives_vault
             WHERE created_by_user_id = ?
             ORDER BY created_at DESC LIMIT 20
@@ -93,7 +93,13 @@ def _assemble_7d_buyer_dossier(reg: DynamicRegistry, user_id: str, viewer_role: 
     ]
     winners_cnt = sum(1 for c in cr_rows if c["lifecycle_state"] == "TOP10_ACTIVE")
     hard_blocked_cnt = sum(1 for c in cr_rows if c["lifecycle_state"] == "HARD_BLOCKED")
-    link_card_cnt = sum(1 for c in cr_rows if c["post_format"] == "LINK_CARD")
+    valid_meta_formats = {"SINGLE_IMAGE_VIDEO", "CAROUSEL", "FLEXIBLE", "EXISTING_POST", "LINK_CARD"}
+    link_card_cnt = sum(
+        1
+        for c in cr_rows
+        if str(c.get("post_format") or "").upper() in valid_meta_formats
+        and (str(c.get("headline_text") or "").strip() or str(c.get("post_format") or "").upper() == "LINK_CARD")
+    )
 
     # 3. Daily report action commitment fulfillment rate
     rpt_rows = con.execute(
@@ -220,9 +226,9 @@ def _evaluate_five_dimensions_contextual(dossier: dict[str, Any], viewer_role: s
     s2 = 66.0 + dossier["winners_count"] * 10.0 + (8.0 if dossier["link_card_ratio_pct"] >= 80 else -6.0) - dossier["hard_blocked_count"] * 12.0
     s2 = round(max(45.0, min(97.0, s2)), 1)
     d2_high = (
-        f"已产出 {dossier['winners_count']} 套跑进全队爆款榜的优质素材，且原生网站链接大卡片占比达 {dossier['link_card_ratio_pct']:.0f}%，画面与三槽位直购结构扎实。"
+        f"已产出 {dossier['winners_count']} 套跑进全队爆款榜的优质素材，且标准单图片或视频/轮播完整版式占比达 {dossier['link_card_ratio_pct']:.0f}%，画面与三槽位直购结构扎实。"
         if dossier["winners_count"] > 0
-        else f"已提交 {dossier['creatives_count']} 套测试素材，版式规范度（链接大卡片占比 {dossier['link_card_ratio_pct']:.0f}%）保持稳定。"
+        else f"已提交 {dossier['creatives_count']} 套测试素材，版式规范度（完整三槽位直购版式占比 {dossier['link_card_ratio_pct']:.0f}%）保持稳定。"
     )
     d2_low = (
         f"近期有 {dossier['hard_blocked_count']} 次上新草稿触碰合规红线被拦截，反映出套用外部文案时缺少先走【素材解析与改优】清洗敏感词的习惯。"

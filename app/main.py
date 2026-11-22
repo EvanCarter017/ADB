@@ -466,10 +466,14 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
 
         if scoped_sites == []:
             creatives_list = []
+            ad_accounts_list = []
         else:
             cv_where = "WHERE store_cr_code IS NOT NULL AND lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED')"
+            acct_where = "WHERE account_status = 'ACTIVE'"
             if scoped_sites is not None:
-                cv_where += f" AND site_id IN ({','.join('?' * len(scoped_sites))})"
+                ph_sites = ",".join("?" * len(scoped_sites))
+                cv_where += f" AND site_id IN ({ph_sites})"
+                acct_where += f" AND site_id IN ({ph_sites})"
             creatives_list = [
                 dict(r)
                 for r in con.execute(
@@ -486,6 +490,18 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                     scoped_sites or [],
                 ).fetchall()
             ]
+            ad_accounts_list = [
+                dict(r)
+                for r in con.execute(
+                    f"""
+                    SELECT ad_account_id, site_id, account_timezone, account_status
+                    FROM ad_accounts_ledger
+                    {acct_where}
+                    ORDER BY site_id, ad_account_id
+                    """,
+                    scoped_sites or [],
+                ).fetchall()
+            ]
 
         out: dict[str, Any] = {
             "user": user,
@@ -493,6 +509,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             "ai_status": ai_status,
             "auto_lifecycle_status": reg.get_hyperparam("auto_lifecycle_status_json", {"enabled": True}),
             "sites": visible_sites,
+            "ad_accounts": ad_accounts_list,
             "selected_site_id": selected_sid,
             "phase_status": phase_status,
             "breakeven_benchmarks": breakeven_benchmarks,
@@ -829,7 +846,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
         body = await request.json()
-        mappings = body.get("mappings") or ([body] if body.get("ad_id") else [])
+        mappings = body.get("mappings") or (
+            [body] if (body.get("ad_id") or body.get("ad_name") or body.get("campaign_name_raw")) else []
+        )
         res = StoreLinkAPIClient(app.state.settings, con).sync_reclaimed_ads(site_id, mappings)
         app.state.auto_lifecycle.trigger_event()
         return res
@@ -1460,8 +1479,16 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         }
         if "allowed_devices" in body and isinstance(body["allowed_devices"], list):
             body["allowed_devices_json"] = json.dumps(body["allowed_devices"])
+        if "allowed_publishers" in body and isinstance(body["allowed_publishers"], list):
+            body["allowed_publishers_json"] = json.dumps(body["allowed_publishers"])
         if "active_promos" in body and isinstance(body["active_promos"], dict):
             body["active_promos_json"] = json.dumps(body["active_promos"], ensure_ascii=False)
+        if "has_cloak_enabled" in body and body["has_cloak_enabled"] is not None:
+            body["has_cloak_enabled"] = 1 if body["has_cloak_enabled"] else 0
+        if "is_active" in body and body["is_active"] is not None:
+            body["is_active"] = 1 if body["is_active"] else 0
+        if "default_age_range" in body and body["default_age_range"] is not None:
+            body["default_age_range"] = str(body["default_age_range"]).strip() or "30-65+"
         merged = {**base, **{k: v for k, v in body.items() if k in base and v is not None}, "site_id": sid, "updated_at": utc_now_iso()}
 
         con.execute(
@@ -1483,7 +1510,10 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 active_clean_domain = excluded.active_clean_domain,
                 has_cloak_enabled = excluded.has_cloak_enabled,
                 allowed_devices_json = excluded.allowed_devices_json,
+                allowed_publishers_json = excluded.allowed_publishers_json,
+                default_age_range = excluded.default_age_range,
                 store_api_base_url = excluded.store_api_base_url,
+                capi_primary_slot = excluded.capi_primary_slot,
                 daily_budget_cap_usd = excluded.daily_budget_cap_usd,
                 secondary_geo_cap_usd = excluded.secondary_geo_cap_usd,
                 active_promos_json = excluded.active_promos_json,

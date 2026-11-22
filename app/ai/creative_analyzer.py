@@ -428,7 +428,7 @@ def analyze_creative_standalone(
             fault_title = f"实盘磨合诊断（花费 ${tot_spend:.2f} / 点击率 {ctr}% / 点击进站率 {visit_rate}%）"
             visual_tweaks = [
                 "补强画面的信任背书元素（>=99% COA 质检角标 + 明确发货天数），拉高进站后的发起结账率",
-                "确保广告版式使用原生网站链接大卡片，并完整填满主文案、标题与副标题三槽位",
+                "确保广告格式选「单图片或视频」并完整填满正文、标题与描述三槽位（行动号召选去逛逛 Shop Now）",
             ]
 
         comb = f"{primary_text}\n{headline_text}\n{description_text}"
@@ -751,7 +751,12 @@ def list_creative_lab_history(con: sqlite3.Connection, user_id: str | None = Non
         try:
             from ..engines.horse_race_engine import build_horse_race_war_room
 
-            war = build_horse_race_war_room(DynamicRegistry(con), viewer_role="BUYER")
+            target_site_ids = sorted({cid.split("_", 1)[0] for cid in spawned_ids if "_" in cid})
+            war = build_horse_race_war_room(
+                DynamicRegistry(con),
+                site_ids=target_site_ids if target_site_ids else None,
+                viewer_role="BUYER",
+            )
             for cr_item in (war.get("all_scored_creatives") or []):
                 hr_by_cr[str(cr_item["global_cr_id"])] = cr_item
         except Exception:

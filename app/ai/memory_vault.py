@@ -295,17 +295,31 @@ def upsert_auto_memory_dedup(
     existing = None
     if source_ref_id:
         existing = con.execute(
-            "SELECT mem_id FROM buyer_memory_vault WHERE user_id = ? AND source_ref_id = ? LIMIT 1",
+            "SELECT * FROM buyer_memory_vault WHERE user_id = ? AND source_ref_id = ? LIMIT 1",
             (user_id, source_ref_id),
         ).fetchone()
     if not existing:
         existing = con.execute(
-            "SELECT mem_id FROM buyer_memory_vault WHERE user_id = ? AND memory_slot = ? AND title_cn = ? LIMIT 1",
+            "SELECT * FROM buyer_memory_vault WHERE user_id = ? AND memory_slot = ? AND title_cn = ? LIMIT 1",
             (user_id, slot, t_clean),
         ).fetchone()
 
     if existing:
         mem_id = int(existing["mem_id"])
+        if (
+            str(existing["memory_slot"] or "") == slot
+            and str(existing["title_cn"] or "") == t_clean
+            and str(existing["content_cn"] or "") == c_clean
+            and str(existing["source_type"] or "").upper() == source_type.upper()
+            and round(float(existing["confidence"] or 0.0), 4) == round(float(confidence), 4)
+            and int(existing["is_active"] or 0) == 1
+        ):
+            d = dict(existing)
+            d["slot_label_cn"] = SLOT_LABELS_CN.get(d["memory_slot"], "实操记录")
+            d["source_label_cn"] = SOURCE_LABELS_CN.get(str(d.get("source_type") or "").upper(), "自动沉淀")
+            d["is_active"] = bool(d["is_active"])
+            return d
+
         con.execute(
             """
             UPDATE buyer_memory_vault

@@ -279,6 +279,7 @@ def build_buyer_cockpit(
     for ad in ueval["ads"][:15]:
         active_actions.append(
             {
+                "ad_account_id": ad.get("ad_account_id") or "-",
                 "ad_id": ad["ad_id"],
                 "ad_name": ad["ad_name"],
                 "campaign_name": ad["campaign_name"],
