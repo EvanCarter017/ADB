@@ -106,7 +106,8 @@ def test_no_winner_holds_cbo_over_breakeven_blocks_scale_and_dedups_copies(clean
     bp0 = next(b for b in wb0["battle_blueprints_1600"] if b["site_id"] == "s0008")
     assert bp0["has_proven_winner"] is False
     assert bp0["main_cbo_70pct_usd"] == 0.0
-    assert bp0["campaigns_total_cnt"] == 1
+    assert bp0["campaigns_total_cnt"] == 3
+    assert bp0["new_test_campaigns_to_create"] == 3
     assert bp0["new_abo_adsets_to_create"] == 3
     assert bp0["new_ads_to_create"] == 3
 

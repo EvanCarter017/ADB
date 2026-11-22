@@ -20,7 +20,7 @@ from typing import Any
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
 from ..engines.margin_and_breakeven import compute_order_profits
 from ..utils.table_reader import decode_bytes_robust, norm_header, parse_float, read_any_table
-from ..utils.tz_clock import today_pt_str, to_settlement_date_pt
+from ..utils.tz_clock import parse_iso_to_utc, today_pt_str, to_settlement_date_pt
 
 WA_REF_RE = re.compile(r"\[?\s*Ref\s*:\s*([a-z0-9_]+)\s*[-_]\s*(C\d{4,})\s*\]?", re.IGNORECASE)
 CR_CODE_FIND_RE = re.compile(r"(?<![A-Za-z0-9])(C\d{4,})(?![A-Za-z0-9])", re.IGNORECASE)
@@ -35,10 +35,17 @@ def normalize_phone_10(phone: str | None) -> str:
     return digits
 
 
-def compute_customer_hash(email: str | None, phone: str | None, fallback_fp: str | None = None) -> str:
+def compute_customer_hash(
+    email: str | None,
+    phone: str | None,
+    fallback_fp: str | None = None,
+    order_id: str | None = None,
+) -> str:
     em = str(email or "").strip().lower()
     ph = normalize_phone_10(phone)
-    key = em or ph or (fallback_fp or "anon")
+    fp = str(fallback_fp or "").strip()
+    oid = str(order_id or "").strip()
+    key = em or ph or fp or (f"anon:{oid}" if oid else "anon")
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
 
 
@@ -49,10 +56,10 @@ def compute_prob_fingerprint(
     screen_resolution: str | None,
     browser_lang: str | None,
 ) -> str:
-    raw = "|".join(
-        str(x or "").strip().lower()
-        for x in (city, isp, os_version, screen_resolution, browser_lang)
-    )
+    core_dims = [str(x or "").strip().lower() for x in (city, isp, os_version, screen_resolution)]
+    if sum(1 for d in core_dims if d) < 2:
+        return ""
+    raw = "|".join([*core_dims, str(browser_lang or "").strip().lower()])
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
@@ -222,8 +229,9 @@ def ingest_visitor_profile(reg: DynamicRegistry, payload: dict[str, Any], *, run
         payload.get("screen_resolution"),
         payload.get("browser_lang"),
     )
-    visited_at = str(payload.get("visited_at_gmt") or utc_now_iso())
-    settlement_pt = str(payload.get("settlement_date_pt") or to_settlement_date_pt(visited_at))
+    raw_visited_at = payload.get("visited_at_gmt")
+    visited_at = parse_iso_to_utc(raw_visited_at).strftime("%Y-%m-%dT%H:%M:%SZ") if raw_visited_at else utc_now_iso()
+    settlement_pt = str(payload.get("settlement_date_pt") or to_settlement_date_pt(raw_visited_at or visited_at))
     pv_cnt = int(payload.get("page_views_count") if payload.get("page_views_count") is not None else 1)
     dwell_sec = int(payload.get("dwell_seconds") if payload.get("dwell_seconds") is not None else (25 if pv_cnt >= 2 else 6))
     stage = str(payload.get("funnel_stage") or "Browse")
@@ -302,8 +310,9 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
     """Ingest full-status Store or WhatsApp order with PT settlement date, static FX/COGS/Shipping freeze & fingerprint stitching."""
     site_id = str(payload["site_id"]).strip()
     order_id = str(payload["order_id"]).strip()
-    created_at = str(payload.get("created_at_gmt") or utc_now_iso())
-    settlement_pt = str(payload.get("settlement_date_pt") or to_settlement_date_pt(created_at))
+    raw_created_at = payload.get("created_at_gmt")
+    created_at = parse_iso_to_utc(raw_created_at).strftime("%Y-%m-%dT%H:%M:%SZ") if raw_created_at else utc_now_iso()
+    settlement_pt = str(payload.get("settlement_date_pt") or to_settlement_date_pt(raw_created_at or created_at))
     order_source = str(payload.get("order_source") or "STORE_1ST").strip().upper()
     payment_status = str(payload.get("payment_status") or "PAID").strip().upper()
     payment_channel = str(payload.get("payment_channel") or "REPAY_CARD").strip().upper()
@@ -318,14 +327,14 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
         payload.get("zip_code"),
     )
 
-    fp = payload.get("prob_fingerprint") or compute_prob_fingerprint(
+    fp = str(payload.get("prob_fingerprint") or "").strip() or compute_prob_fingerprint(
         payload.get("city_name"),
         payload.get("isp_name"),
         payload.get("os_version"),
         payload.get("screen_resolution"),
         payload.get("browser_lang"),
     )
-    cust_hash = compute_customer_hash(email, phone, fp)
+    cust_hash = compute_customer_hash(email, phone, fp, order_id=order_id)
     is_test = 1 if is_internal_test_order(reg, email, phone, cname) else 0
 
     attributed_cr_id = payload.get("attributed_cr_id")
@@ -359,10 +368,7 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
 
     if not attributed_cr_id and fp:
         stitch_days = reg.get_int("fingerprint_stitch_window_days", 7)
-        try:
-            dt_ord = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-        except ValueError:
-            dt_ord = datetime.now(timezone.utc)
+        dt_ord = parse_iso_to_utc(created_at)
         cutoff_fp = (dt_ord - timedelta(days=stitch_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         v_hit = reg.con.execute(
             """
@@ -370,6 +376,7 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
             FROM visitor_profiles_14d
             WHERE site_id = ?
               AND prob_fingerprint = ?
+              AND prob_fingerprint != ''
               AND global_cr_id IS NOT NULL
               AND visited_at_gmt BETWEEN ? AND ?
             ORDER BY visited_at_gmt DESC
@@ -620,8 +627,9 @@ def ingest_whatsapp_inquiry(reg: DynamicRegistry, payload: dict[str, Any], *, ru
     """Record a qualified wholesale WhatsApp Contact inquiry into `whatsapp_inquiries_ledger` & immediately sync `creatives_vault`."""
     site_id = str(payload["site_id"]).strip()
     inq_id = str(payload.get("inquiry_id") or f"wa_{uuid.uuid4().hex[:12]}").strip()
-    created_at = str(payload.get("created_at_gmt") or utc_now_iso())
-    settlement_pt = str(payload.get("settlement_date_pt") or to_settlement_date_pt(created_at))
+    raw_created_at = payload.get("created_at_gmt")
+    created_at = parse_iso_to_utc(raw_created_at).strftime("%Y-%m-%dT%H:%M:%SZ") if raw_created_at else utc_now_iso()
+    settlement_pt = str(payload.get("settlement_date_pt") or to_settlement_date_pt(raw_created_at or created_at))
     global_cr_id = payload.get("global_cr_id")
     if not global_cr_id and payload.get("store_cr_code"):
         global_cr_id = f"{site_id}_{str(payload['store_cr_code']).strip().upper()}"
@@ -897,7 +905,11 @@ def reconcile_all_attributions(con: sqlite3.Connection, *, site_id: str | None =
         aid = str(orow["attributed_ad_id"] or "").strip()
         note = str(orow["rescue_note"] or "")
         fp = str(orow["prob_fingerprint"] or "").strip()
-        created_gmt = str(orow["created_at_gmt"] or utc_now_iso())
+        created_gmt = (
+            parse_iso_to_utc(orow["created_at_gmt"]).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if orow["created_at_gmt"]
+            else utc_now_iso()
+        )
 
         new_cid: str | None = cur_cid
         new_aid: str | None = aid or None
@@ -930,10 +942,7 @@ def reconcile_all_attributions(con: sqlite3.Connection, *, site_id: str | None =
                     new_cid = vault_by_site_code.get((sid, ccode)) or f"{sid}_{ccode}"
                     new_method = "EXACT_PROBE"
         if not new_cid and fp:
-            try:
-                dt_ord = datetime.fromisoformat(created_gmt.replace("Z", "+00:00"))
-            except ValueError:
-                dt_ord = datetime.now(timezone.utc)
+            dt_ord = parse_iso_to_utc(created_gmt)
             cutoff_fp = (dt_ord - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
             v_hit = con.execute(
                 """
@@ -941,6 +950,7 @@ def reconcile_all_attributions(con: sqlite3.Connection, *, site_id: str | None =
                 FROM visitor_profiles_14d
                 WHERE site_id = ?
                   AND prob_fingerprint = ?
+                  AND prob_fingerprint != ''
                   AND global_cr_id IS NOT NULL
                   AND visited_at_gmt BETWEEN ? AND ?
                 ORDER BY visited_at_gmt DESC

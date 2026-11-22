@@ -271,7 +271,7 @@ def dynamic_breakeven_cpa(
         WHERE country_code = ?
           AND is_internal_test = 0
           AND payment_status = 'PAID'
-          AND order_source IN ('STORE_1ST', 'WHATSAPP_RESCUE', 'WHATSAPP_REPEAT')
+          AND order_source IN ('STORE_1ST', 'STORE_REPEAT', 'WHATSAPP_RESCUE', 'WHATSAPP_REPEAT')
           AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) >= ?
           {where_site}
         """,
@@ -405,9 +405,9 @@ def compute_dual_roi_ledger(reg: DynamicRegistry, site_ids: list[str] | None = N
             SUM(CASE WHEN payment_status='PAID' THEN gross_paid_usd ELSE 0 END) AS total_paid_usd,
             SUM(CASE WHEN payment_status='PAID' THEN acct_net_profit_usd ELSE 0 END) AS total_acct_profit_usd,
             SUM(CASE WHEN payment_status='PAID' THEN cash_net_profit_usd ELSE 0 END) AS total_cash_profit_usd,
-            SUM(CASE WHEN payment_status IN ('FAILED','CANCELLED','PENDING') THEN gross_paid_usd ELSE 0 END) AS unpaid_checkout_usd,
+            SUM(CASE WHEN payment_status IN ('FAILED', 'CANCELLED', 'PENDING', 'UNPAID_CHECKOUT', 'CHECKOUT_UNPAID') THEN gross_paid_usd ELSE 0 END) AS unpaid_checkout_usd,
             COUNT(CASE WHEN payment_status='PAID' THEN 1 END) AS paid_orders_cnt,
-            COUNT(CASE WHEN payment_status IN ('FAILED','CANCELLED','PENDING') THEN 1 END) AS unpaid_checkout_cnt
+            COUNT(CASE WHEN payment_status IN ('FAILED', 'CANCELLED', 'PENDING', 'UNPAID_CHECKOUT', 'CHECKOUT_UNPAID') THEN 1 END) AS unpaid_checkout_cnt
         FROM unified_orders
         {"WHERE is_internal_test = 0 AND site_id IN (" + ",".join("?" * len(site_ids)) + ")" if site_ids is not None else "WHERE is_internal_test = 0"}
     """

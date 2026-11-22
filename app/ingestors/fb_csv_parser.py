@@ -7,9 +7,11 @@ V3.1 Timezone Upgrade:
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import uuid
+from pathlib import Path
 from typing import Any
 
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
@@ -168,18 +170,42 @@ def ingest_meta_csv_bytes(
     today_pt = today_pt_str()
     batch_id = f"b_{uuid.uuid4().hex[:10]}"
 
-    default_acc = (ad_account_id or "").strip()
-    if not default_acc:
-        row_acc = con.execute(
-            "SELECT ad_account_id FROM ad_accounts_ledger WHERE site_id = ? AND account_status = 'ACTIVE' LIMIT 1",
-            (site_id,),
-        ).fetchone()
-        default_acc = row_acc["ad_account_id"] if row_acc else f"{site_id.upper()}_ACC_01"
-
+    ledger_rows = con.execute(
+        "SELECT ad_account_id, site_id, account_timezone, account_status FROM ad_accounts_ledger ORDER BY ad_account_id ASC"
+    ).fetchall()
+    account_site_map = {str(r["ad_account_id"]): str(r["site_id"]) for r in ledger_rows}
     account_tz_map = {
-        r["ad_account_id"]: (r["account_timezone"] or "America/Los_Angeles")
-        for r in con.execute("SELECT ad_account_id, account_timezone FROM ad_accounts_ledger").fetchall()
+        str(r["ad_account_id"]): (r["account_timezone"] or "America/Los_Angeles")
+        for r in ledger_rows
     }
+
+    default_acc = clean_meta_id(ad_account_id) if (ad_account_id or "").strip() else ""
+    if default_acc and default_acc in account_site_map and account_site_map[default_acc] != site_id:
+        ledger_site_id = account_site_map[default_acc]
+        raise TableParseError(f"广告账户 {default_acc} 已绑定站点 {ledger_site_id}，禁止错传至 {site_id}")
+    if not default_acc:
+        site_active_accs = [
+            str(r["ad_account_id"])
+            for r in ledger_rows
+            if str(r["site_id"]) == site_id and str(r["account_status"] or "ACTIVE") == "ACTIVE"
+        ]
+        site_all_accs = [str(r["ad_account_id"]) for r in ledger_rows if str(r["site_id"]) == site_id]
+        cands = site_active_accs or site_all_accs
+        fname_stem = Path(filename or "").stem.strip().lower()
+        matched_acc = next(
+            (
+                acc
+                for acc in sorted(cands, key=lambda x: (-len(x), x))
+                if fname_stem and fname_stem.startswith(acc.lower())
+            ),
+            None,
+        )
+        if matched_acc:
+            default_acc = matched_acc
+        elif cands:
+            default_acc = cands[0]
+        else:
+            default_acc = f"{site_id.upper()}_ACC_01"
 
     reclaimed_map = {
         r["meta_ad_id"]: r["global_cr_id"]
@@ -222,30 +248,33 @@ def ingest_meta_csv_bytes(
 
     def _norm_delivery_status(raw_st: str, end_sched: str, report_end_iso: str) -> str:
         low = (raw_st or "").strip().lower()
-        if low in {"archived", "已归档"}:
-            return "ARCHIVED"
         if low in {"deleted", "已删除"}:
             return "DELETED"
-        if low in {"completed", "已完成"}:
-            return "COMPLETED"
-        if low in {
-            "inactive",
-            "not_delivering",
-            "not delivering",
-            "paused",
-            "off",
-            "campaign_disabled",
-            "adset_disabled",
-            "ad_disabled",
-            "0",
-            "未投放",
-            "已暂停",
-            "暂停",
-            "未获批",
-            "disapproved",
-            "rejected",
-            "error",
-        }:
+        if low in {"0", "off"} or low.startswith(("off_", "off ")) or any(
+            tok in low
+            for tok in (
+                "已关闭",
+                "关闭",
+                "paused",
+                "inactive",
+                "not_delivering",
+                "not delivering",
+                "archived",
+                "completed",
+                "disabled",
+                "_off",
+                " off",
+                "未投放",
+                "已暂停",
+                "暂停",
+                "已归档",
+                "已完成",
+                "未获批",
+                "disapproved",
+                "rejected",
+                "error",
+            )
+        ):
             return "PAUSED"
         sched_s = (end_sched or "").strip()
         if sched_s and sched_s.lower() not in {"ongoing", "进行中", "-", "0"}:
@@ -253,7 +282,7 @@ def ingest_meta_csv_bytes(
             if m_end:
                 end_iso = f"{int(m_end.group(1)):04d}-{int(m_end.group(2)):02d}-{int(m_end.group(3)):02d}"
                 if end_iso < report_end_iso:
-                    return "COMPLETED"
+                    return "PAUSED"
         return "ACTIVE"
 
     def _detect_budget_type(btype_col: str, camp_s: str, adset_s: str) -> str:
@@ -300,11 +329,16 @@ def ingest_meta_csv_bytes(
         for id_fld in ("campaign_id", "adset_id", "ad_id", "ad_account_id"):
             raw_id = get_val(row, id_fld)
             if is_scientific_corrupted_id(raw_id):
+                con.rollback()
                 raise TableParseError(
                     f"检测到被 Excel 损坏为科学计数法的编号 '{raw_id}'（字段 {id_fld}）！请上传从 Meta 直接下载的原始 CSV，切勿用 Excel 打开后覆盖保存。"
                 )
 
         row_acc = clean_meta_id(get_val(row, "ad_account_id")) or default_acc
+        ledger_site_id = account_site_map.get(row_acc)
+        if ledger_site_id is not None and ledger_site_id != site_id:
+            con.rollback()
+            raise TableParseError(f"广告账户 {row_acc} 已绑定站点 {ledger_site_id}，禁止错传至 {site_id}")
         if row_acc not in account_tz_map:
             con.execute(
                 """
@@ -316,6 +350,7 @@ def ingest_meta_csv_bytes(
                 (row_acc, site_id, f"{site['current_brand_name']} Ltd", canonical_tz, now),
             )
             account_tz_map[row_acc] = canonical_tz
+            account_site_map[row_acc] = site_id
         rep_tz = account_tz_map[row_acc] or canonical_tz
         tz_seen.add(rep_tz)
 
@@ -333,14 +368,22 @@ def ingest_meta_csv_bytes(
             country = "PR"
         countries_seen.add(country)
 
-        if not ad_id and not camp_id and not adset_id:
-            # Stable occurrence-indexed entity ID so Campaign-level exports ("005@01", "新互动广告系列")
-            # stay deterministic across daily uploads even when row order shifts, while keeping sibling copies distinct.
-            occ_key = (row_acc, camp_raw, adset_name, ad_name, country, f"{d_start}_{d_end}")
+        if not ad_id:
+            # Deterministic hierarchy-preserving synthetic ad_id across Campaign/AdSet/Ad exports lacking an explicit Ad ID
+            camp_tok = camp_id or camp_raw or ""
+            adset_tok = adset_id or adset_name or ""
+            ad_tok = ad_name or ""
+            occ_key = (row_acc, camp_tok, adset_tok, ad_tok, country, f"{d_start}_{d_end}")
             occ_n = entity_occ_counter.get(occ_key, 0) + 1
             entity_occ_counter[occ_key] = occ_n
-            slug = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff@_-]+", "_", (ad_name or adset_name or camp_raw))[:28]
-            ad_id = f"{row_acc}_{slug}_{country}" if occ_n == 1 else f"{row_acc}_{slug}_{occ_n}_{country}"
+            hier_parts = [p for p in (camp_tok, adset_tok, ad_tok) if p]
+            slug = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff@_-]+", "_", "_".join(hier_parts))[:28]
+            h8 = hashlib.sha1(f"{row_acc}|{camp_tok}|{adset_tok}|{ad_tok}|{country}|{occ_n}".encode("utf-8")).hexdigest()[:8]
+            ad_id = (
+                f"{row_acc}_{slug}_h{h8}_{country}"
+                if occ_n == 1
+                else f"{row_acc}_{slug}_{occ_n}_h{h8}_{country}"
+            )
 
         spend = parse_float(get_val(row, "spend"))
         impr = int(round(parse_float(get_val(row, "impressions"))))
@@ -382,7 +425,7 @@ def ingest_meta_csv_bytes(
         if purchase_cols:
             fb_purchases = max(int(round(parse_float(row.get(pc, "0")))) for pc in purchase_cols)
         if fb_purchases == 0 and res_raw:
-            if is_pur_ind or (not ind_raw and not is_messaging_ind and not is_engagement_ind and not is_ic_ind and not is_lead_ind):
+            if is_pur_ind:
                 fb_purchases = int(round(parse_float(res_raw)))
 
         name_blob_low = f"{camp_raw} {adset_name} {ad_name}".lower()
@@ -447,7 +490,7 @@ def ingest_meta_csv_bytes(
 
         # Upsert canonical daily rows AND prevent overlapping multi-day summary exports from multiplying spend!
         if snap_kind == "DAILY_CANONICAL":
-            dedup_entity = ad_id or ad_name or camp_raw
+            dedup_entity = ad_id or f"{camp_id or camp_raw or ''}::{adset_id or adset_name or ''}::{ad_name or ''}"
             if d_start < d_end:
                 # Multi-day cumulative summary export: supersede prior overlapping range rows for the same entity
                 con.execute(
@@ -455,7 +498,12 @@ def ingest_meta_csv_bytes(
                     DELETE FROM ad_insights_snapshots
                     WHERE snapshot_kind = 'DAILY_CANONICAL'
                       AND ad_account_id = ?
-                      AND COALESCE(NULLIF(ad_id, ''), NULLIF(ad_name, ''), campaign_name_raw) = ?
+                      AND COALESCE(
+                          NULLIF(ad_id, ''),
+                          COALESCE(NULLIF(campaign_id, ''), campaign_name_raw, '')
+                          || '::' || COALESCE(NULLIF(adset_id, ''), adset_name, '')
+                          || '::' || COALESCE(ad_name, '')
+                      ) = ?
                       AND country_code = ?
                       AND report_start_date <= ?
                       AND report_end_date >= ?
@@ -468,7 +516,12 @@ def ingest_meta_csv_bytes(
                     DELETE FROM ad_insights_snapshots
                     WHERE snapshot_kind = 'DAILY_CANONICAL'
                       AND ad_account_id = ?
-                      AND COALESCE(NULLIF(ad_id, ''), NULLIF(ad_name, ''), campaign_name_raw) = ?
+                      AND COALESCE(
+                          NULLIF(ad_id, ''),
+                          COALESCE(NULLIF(campaign_id, ''), campaign_name_raw, '')
+                          || '::' || COALESCE(NULLIF(adset_id, ''), adset_name, '')
+                          || '::' || COALESCE(ad_name, '')
+                      ) = ?
                       AND country_code = ?
                       AND report_start_date = ?
                       AND report_end_date = ?

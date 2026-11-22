@@ -53,6 +53,19 @@ def parse_iso_to_utc(ts: str | datetime | None) -> datetime:
             dt = dt.replace(tzinfo=UTC_TZ)
         return dt.astimezone(UTC_TZ)
     except ValueError:
+        for fmt in (
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M",
+            "%m/%d/%Y %H:%M:%S",
+            "%m/%d/%Y %H:%M",
+            "%Y/%m/%d %H:%M:%S",
+            "%Y/%m/%d %H:%M",
+            "%m/%d/%Y",
+        ):
+            try:
+                return datetime.strptime(raw, fmt).replace(tzinfo=UTC_TZ)
+            except ValueError:
+                continue
         return datetime.now(UTC_TZ)
 
 

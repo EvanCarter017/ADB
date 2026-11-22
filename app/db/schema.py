@@ -622,7 +622,12 @@ JOIN (
     FROM ad_insights_snapshots
     WHERE snapshot_kind = 'DAILY_CANONICAL'
     GROUP BY ad_account_id,
-             COALESCE(NULLIF(ad_id, ''), NULLIF(ad_name, ''), campaign_name_raw),
+             COALESCE(
+                 NULLIF(ad_id, ''),
+                 COALESCE(NULLIF(campaign_id, ''), campaign_name_raw, '')
+                 || '::' || COALESCE(NULLIF(adset_id, ''), adset_name, '')
+                 || '::' || COALESCE(ad_name, '')
+             ),
              country_code,
              report_start_date,
              report_end_date

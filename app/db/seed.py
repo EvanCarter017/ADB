@@ -242,7 +242,7 @@ def seed_factory_defaults(con: sqlite3.Connection) -> None:
 
     # 9. System Hyperparameters & Dicts (V3.1 Plain-Language)
     hyperparams = [
-        ("canonical_settlement_timezone", "America/Los_Angeles", "全系统唯一官方自然日结算时区（美西太平洋时间，自动冬夏令时）"),
+        ("canonical_settlement_timezone", "UTC-8", "全系统唯一官方自然日结算时区（恒定美西标准时 UTC-8，全年固定北京 16:00 切日）"),
         ("recommended_ad_schedule_start_pt", "04:00", "新测广告计划默认推荐排期起跑时刻（美西 PT，对应美东清晨 07:00）"),
         ("active_cogs_basis_key", "cost_100box_cny", "当前全局核算与 AI 分析使用的默认商品拿货成本基键"),
         ("sku_import_snapshots_json", [], "货盘报价表导入历史快照队列（自动保留最近 5 版支持一键回滚）"),
@@ -292,7 +292,7 @@ def seed_factory_defaults(con: sqlite3.Connection) -> None:
     ]
     for key, val, desc in hyperparams:
         con.execute(
-            "INSERT OR REPLACE INTO system_hyperparams_and_dicts (config_key, config_value_json, description_cn, updated_at) VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO system_hyperparams_and_dicts (config_key, config_value_json, description_cn, updated_at) VALUES (?, ?, ?, ?)",
             (key, json.dumps(val, ensure_ascii=False), desc, now),
         )
 

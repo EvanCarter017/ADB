@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 import zipfile
 from datetime import datetime, timedelta
@@ -63,13 +64,15 @@ def parse_float(v: object, default: float = 0.0) -> float:
     if v is None:
         return default
     if isinstance(v, (int, float)):
-        return float(v)
+        val = float(v)
+        return val if math.isfinite(val) else default
     s = str(v).strip()
     if not s or s in {"-", "—", "–", "N/A", "n/a", "null", "None"}:
         return default
     s = re.sub(r"[$€£¥,%\s]", "", s)
     try:
-        return float(s)
+        val = float(s)
+        return val if math.isfinite(val) else default
     except ValueError:
         return default
 

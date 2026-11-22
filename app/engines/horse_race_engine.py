@@ -602,6 +602,7 @@ def compute_site_dynamic_priors(reg: DynamicRegistry, site_ids: list[str] | None
         WHERE v.is_unregistered_wild = 0
           AND COALESCE(v.cohort_mode, 'standard_abo') <> 'legacy_unverified'
           AND COALESCE(c.cohort_mode, 'standard_abo') <> 'legacy_unverified'
+          AND COALESCE(v.ad_objective_kind, 'WEBSITE_CONVERSION') <> 'MESSAGING'
           AND v.country_code IN ('US', 'PR')
           AND COALESCE(v.settlement_date_pt, v.report_end_date) >= ?
         GROUP BY v.site_id, v.global_cr_id
@@ -815,7 +816,12 @@ def build_horse_race_war_room(
                SUM(CASE WHEN v.country_code IN ('US','PR') THEN COALESCE(v.messaging_conversations, 0) ELSE 0 END) AS csv_msg,
                MAX(CASE WHEN COALESCE(v.ad_objective_kind, 'WEBSITE_CONVERSION') = 'MESSAGING' THEN 1 ELSE 0 END) AS is_msg_obj,
                MAX(v.frequency) AS max_freq,
-               COUNT(DISTINCT COALESCE(NULLIF(v.ad_id,''), NULLIF(v.ad_name,''), v.campaign_name_raw)) AS linked_ads_cnt,
+               COUNT(DISTINCT COALESCE(
+                   NULLIF(v.ad_id, ''),
+                   COALESCE(NULLIF(v.campaign_id, ''), v.campaign_name_raw, '')
+                   || '::' || COALESCE(NULLIF(v.adset_id, ''), v.adset_name, '')
+                   || '::' || COALESCE(v.ad_name, '')
+               )) AS linked_ads_cnt,
                COUNT(DISTINCT COALESCE(NULLIF(v.adset_id,''), v.base_series_name)) AS distinct_runs,
                MIN(v.report_start_date) AS first_spend_date,
                MAX(COALESCE(v.settlement_date_pt, v.report_end_date)) AS latest_date_pt,
@@ -857,7 +863,8 @@ def build_horse_race_war_room(
 
     ord_wa_map, _ = _aggregate_orders_and_wa_by_creative(reg, site_ids, start_date_pt=start_date_pt, end_date_pt=end_date_pt)
     vis_sa_map = compute_visitor_sa_by_creative(reg.con, site_ids, start_date_pt=start_date_pt, end_date_pt=end_date_pt)
-    be_cache: dict[str, dict[str, Any]] = {}
+    be_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    rule_cache: dict[str, dict[str, Any]] = {}
 
     all_evaluated: list[dict[str, Any]] = []
     tab1_personal: list[dict[str, Any]] = []
@@ -874,9 +881,13 @@ def build_horse_race_war_room(
         cohort = str(cv.get("cohort_mode") or "standard_abo")
         lc_state = str(cv.get("lifecycle_state") or "TESTING")
 
-        if cc not in be_cache:
-            be_cache[cc] = dynamic_breakeven_cpa(reg, cc if cc in ("US", "PR") else "US")
-        b_cpa = float(be_cache[cc]["breakeven_cpa_usd"])
+        eff_cc = cc if cc in ("US", "PR") else "US"
+        if (sid, eff_cc) not in be_cache:
+            be_cache[(sid, eff_cc)] = dynamic_breakeven_cpa(reg, eff_cc, sid)
+        b_cpa = float(be_cache[(sid, eff_cc)]["breakeven_cpa_usd"])
+        if eff_cc not in rule_cache:
+            rule_cache[eff_cc] = reg.get_country_rule(eff_cc)
+        s2_spend = float(rule_cache[eff_cc].get("stage2_spend_usd") or (35.0 if eff_cc == "PR" else 45.0))
 
         sp_info = spend_by_cr.get(cr_id, {})
         spend = float(sp_info.get("target_spend_usd") or 0.0)
@@ -913,21 +924,27 @@ def build_horse_race_war_room(
             persona_status = "PENDING_PROBE"
             probe_ic = 0
 
-        raw_visit_rate_pct = round(raw_visit_numer * 100.0 / clicks, 1) if clicks > 0 else 0.0
-        clean_visit_rate_pct = 100.0 if (is_msg_obj and raw_lpv == 0) else (min(100.0, round(clean_visits * 100.0 / clicks, 1)) if clicks > 0 else 0.0)
-
-        # Qualified High-Intent Actions `I_i = dedup_ic + qualified_wa` (includes CSV messaging conversations!)
+        # Qualified High-Intent Actions `I_i = dedup_ic + qualified_wa` (NEVER add raw CSV messaging_conversations onto Website CPQI!)
         ow = ord_wa_map.get(cr_id, {})
         store_paid = int(ow.get("paid_orders_cnt") or 0)
         paid_cnt = store_paid if int(ow.get("dedup_ic_cnt") or 0) > 0 else max(store_paid, csv_pur)
         first_party_ic = max(int(ow.get("dedup_ic_cnt") or 0), store_paid, probe_ic)
         dedup_ic = first_party_ic if first_party_ic > 0 else max(csv_ic, csv_pur)
-        qual_wa = max(int(ow.get("qualified_wa_cnt") or 0), int(cv.get("wa_high_intent_leads") or 0)) + csv_msg
+        qual_wa = max(int(ow.get("qualified_wa_cnt") or 0), int(cv.get("wa_high_intent_leads") or 0))
         intent_cnt = dedup_ic + qual_wa
+
+        is_pure_messaging = bool((is_msg_obj or csv_msg > 0) and store_paid == 0 and first_party_ic == 0 and csv_pur == 0)
+        ad_objective_kind = "MESSAGING" if is_pure_messaging else "WEBSITE_CONVERSION"
+        msg_conv_cnt = csv_msg + qual_wa
+        msg_cpr_usd = round(spend / msg_conv_cnt, 2) if (is_pure_messaging and msg_conv_cnt > 0 and spend > 0) else (0.0 if (is_pure_messaging and msg_conv_cnt > 0) else None)
+        msg_cpr_beaten = bool(is_pure_messaging and msg_cpr_usd is not None and msg_cpr_usd <= 15.0)
+
+        raw_visit_rate_pct = round(raw_visit_numer * 100.0 / clicks, 1) if clicks > 0 else 0.0
+        clean_visit_rate_pct = 100.0 if ((is_msg_obj or is_pure_messaging) and raw_lpv == 0) else (min(100.0, round(clean_visits * 100.0 / clicks, 1)) if clicks > 0 else 0.0)
 
         paid_rev = round(float(ow.get("paid_revenue_usd") or 0.0), 2)
         paid_profit = round(float(ow.get("paid_profit_usd") or 0.0), 2)
-        net_poas = round((paid_profit + spend) / spend, 2) if (spend > 0 and store_paid > 0) else (round((paid_cnt * b_cpa) / spend, 2) if (spend > 0 and paid_cnt > 0) else 0.0)
+        net_poas = round(paid_profit / spend, 2) if (spend > 0 and store_paid > 0) else (round((paid_cnt * b_cpa) / spend, 2) if (spend > 0 and paid_cnt > 0) else 0.0)
 
         vip_400 = int(ow.get("vip_400_orders_cnt") or 0)
         vip_600 = int(ow.get("vip_600_orders_cnt") or 0)
@@ -937,11 +954,18 @@ def build_horse_race_war_room(
         cpqi_usd = round(spend / intent_cnt, 2) if (intent_cnt > 0 and spend > 0) else (0.0 if intent_cnt > 0 else None)
         realized_cpa = round(spend / paid_cnt, 2) if paid_cnt > 0 else None
 
-        # Elapsed hours since launch (`created_at` or `first_spend_date`)
+        # Elapsed hours since launch (`created_at`, or `first_spend_date` at 00:00 UTC-8 ONLY for true historical backfill >24h earlier)
         created_dt = _parse_iso_utc(cv.get("created_at"))
-        if sp_info.get("first_spend_date"):
-            f_dt = _parse_iso_utc(sp_info["first_spend_date"])
-            if f_dt < created_dt:
+        raw_fsd = str(sp_info.get("first_spend_date") or "").strip()
+        if raw_fsd:
+            if len(raw_fsd) == 10 and raw_fsd[4] == "-" and raw_fsd[7] == "-":
+                try:
+                    f_dt = datetime.fromisoformat(raw_fsd + "T08:00:00+00:00")
+                except ValueError:
+                    f_dt = _parse_iso_utc(raw_fsd)
+            else:
+                f_dt = _parse_iso_utc(raw_fsd)
+            if f_dt + timedelta(hours=24) < created_dt:
                 created_dt = f_dt
         hours_elapsed = max(0.0, round((ref_now - created_dt).total_seconds() / 3600.0, 1))
         hours_left_48 = max(0, int(math.ceil(48.0 - hours_elapsed)))
@@ -997,12 +1021,19 @@ def build_horse_race_war_room(
         vip_global_pts = round(0.20 * wholesale_vip_weight, 1)
         score_global = round(lift_pts + persona_pts + vip_global_pts, 1)
 
-        # ---- Verdict State Machine (with strict Breakeven / CPQI Guardrails & Messaging LPV Exemption) ----
-        sentinel_link_anomaly = (not is_msg_obj) and (
+        # ---- Verdict State Machine (with strict Breakeven / CPQI Guardrails & Messaging Objective Track) ----
+        sentinel_link_anomaly = (not is_msg_obj and not is_pure_messaging) and (
             (spend >= 15.0 and clicks > 0 and clean_visit_rate_pct < sentinel_min_pct)
             or (spend >= 15.0 and impr >= 300 and clicks >= 5 and clean_visits == 0)
         )
-        early_low_ctr = spend >= 25.0 and impr >= 400 and ctr_pct < low_ctr_fuse_pct and intent_cnt == 0 and paid_cnt == 0
+        early_low_ctr = (
+            spend >= 25.0
+            and impr >= 400
+            and ctr_pct < low_ctr_fuse_pct
+            and intent_cnt == 0
+            and paid_cnt == 0
+            and (not is_pure_messaging or msg_conv_cnt == 0)
+        )
         profitable_paid = paid_cnt >= 1 and realized_cpa is not None and realized_cpa <= b_cpa
         cpqi_beaten = cpqi_usd is not None and cpqi_usd <= cpqi_target
 
@@ -1014,21 +1045,32 @@ def build_horse_race_war_room(
         falsified_tag = cv.get("falsified_reason") or ""
 
         if cohort == "legacy_winner" or lc_state == "TOP10_ACTIVE":
-            over_breakeven = spend >= 45.0 and (
-                (paid_cnt > 0 and realized_cpa is not None and realized_cpa > b_cpa)
-                or (paid_cnt == 0 and (cpqi_usd is None or cpqi_usd > cpqi_target * 1.25))
-            )
+            if is_pure_messaging:
+                over_breakeven = spend >= 25.0 and (msg_cpr_usd is None or msg_cpr_usd > 15.0 * 1.25)
+            else:
+                over_breakeven = spend >= s2_spend and (
+                    (paid_cnt > 0 and realized_cpa is not None and realized_cpa > b_cpa)
+                    or (paid_cnt == 0 and (cpqi_usd is None or cpqi_usd > cpqi_target * 1.25))
+                )
             if over_breakeven:
                 verdict_code = "COST_OVER_CAP_TRIM"
-                cost_txt = f"单均成交 ${realized_cpa:.2f} > 保本线 ${b_cpa:.2f}" if (paid_cnt > 0 and realized_cpa is not None) else (f"CPQI ${cpqi_usd:.2f} 超标" if cpqi_usd is not None else "高花费0转化")
+                cost_txt = (
+                    f"单次对话 ${msg_cpr_usd:.2f} > $15"
+                    if (is_pure_messaging and msg_cpr_usd is not None)
+                    else (
+                        f"单均成交 ${realized_cpa:.2f} > 保本线 ${b_cpa:.2f}"
+                        if (paid_cnt > 0 and realized_cpa is not None)
+                        else (f"CPQI ${cpqi_usd:.2f} 超标" if cpqi_usd is not None else "高花费0转化")
+                    )
+                )
                 verdict_badge_cn = f"⚠️ 成本超标 ({cost_txt})"
                 verdict_style = "warn"
-                action_guide_cn = f"虽有历史出单但当前{cost_txt}，严禁继续加预算，建议下调预算或上新图接替"
+                action_guide_cn = f"虽有历史表现但当前{cost_txt}，严禁继续加预算，建议下调预算或上新图接替"
             else:
                 verdict_code = "MAIN_SERVING"
-                verdict_badge_cn = "🚀 主力服役赢家" if lc_state == "TOP10_ACTIVE" else "🏅 历史验证赢家"
+                verdict_badge_cn = "💬 互动稳投素材" if is_pure_messaging else ("🚀 主力服役赢家" if lc_state == "TOP10_ACTIVE" else "🏅 历史验证赢家")
                 verdict_style = "ok"
-                action_guide_cn = "单均成本稳定跑赢保本线，在主力池稳产服役"
+                action_guide_cn = "独立互动轨道成本达标（严禁并入网站销量CBO）" if is_pure_messaging else "单均成本稳定跑赢保本线，在主力池稳产服役"
         elif cohort == "legacy_falsified" or lc_state == "BLACKLISTED":
             verdict_code = "FALSIFIED_STOP"
             falsified_tag = falsified_tag or ("24h低CTR熔断" if ctr_pct < low_ctr_fuse_pct else ("C端夜间泛流" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40) else "满窗0意向"))
@@ -1051,7 +1093,41 @@ def build_horse_race_war_room(
             verdict_style = "err"
             falsified_tag = "24h低CTR熔断"
             action_guide_cn = f"首屏钩子失效（花费 ${spend:.1f}，外链 CTR {ctr_pct:.2f}% < 0.8%），建议立即关停归入避坑库"
-        elif ((hours_elapsed >= 72.0 or (spend >= 45.0 and intent_cnt >= 2) or profitable_paid) and (cpqi_beaten or profitable_paid)):
+        elif is_pure_messaging:
+            if (hours_elapsed >= 72.0 or (spend >= 25.0 and msg_conv_cnt >= 2)) and msg_cpr_beaten:
+                verdict_code = "CHAMPION_PROMOTE"
+                verdict_badge_cn = f"🏆 互动达标 (${msg_cpr_usd:.1f}/对话 <= $15)"
+                verdict_style = "ok"
+                action_guide_cn = f"消息对话成本 ${msg_cpr_usd:.2f} <= $15，保持独立互动广告组稳投（严禁并入网站销量CBO）"
+            elif hours_elapsed < 48.0 and spend < 25.0:
+                verdict_code = "PROTECTED_48H"
+                verdict_badge_cn = f"🛡️ 保护期 {int(hours_elapsed)}h/48h"
+                verdict_style = "tag"
+                verdict_sub_tag = "⏳ 互动测款采样中"
+            elif hours_elapsed >= 72.0 and spend >= 20.0 and not msg_cpr_beaten:
+                if msg_conv_cnt >= 1:
+                    verdict_code = "COST_OVER_CAP_TRIM"
+                    verdict_badge_cn = f"⚠️ 互动成本超标 (${msg_cpr_usd:.2f} > $15)"
+                    verdict_style = "warn"
+                    action_guide_cn = f"消息对话单次成本 ${msg_cpr_usd:.2f} > $15，禁止扩量，建议降预算或替换钩子"
+                else:
+                    verdict_code = "FALSIFIED_STOP"
+                    falsified_tag = "互动满窗0对话"
+                    verdict_badge_cn = f"❌ 满窗证伪·关停止损 ({falsified_tag})"
+                    verdict_style = "err"
+                    action_guide_cn = f"互动计划已花费 ${spend:.1f} 仍 0 对话，建议立即关停止损"
+            elif spend >= 25.0 and msg_conv_cnt == 0:
+                verdict_code = "FALSIFIED_STOP"
+                falsified_tag = "互动满额0对话"
+                verdict_badge_cn = f"❌ 满窗证伪·关停止损 ({falsified_tag})"
+                verdict_style = "err"
+                action_guide_cn = f"互动计划花费 ${spend:.1f} 仍 0 对话，建议立即关停止损"
+            else:
+                verdict_code = "SETTLING_72H"
+                verdict_badge_cn = "⏳ 满48h·等24h归因落袋"
+                verdict_style = "tag"
+                action_guide_cn = "已过 48h 投放窗，正等待延迟对话与私域询盘落袋后终裁"
+        elif ((hours_elapsed >= 72.0 or (spend >= s2_spend and intent_cnt >= 2) or profitable_paid) and (cpqi_beaten or profitable_paid)):
             verdict_code = "CHAMPION_PROMOTE"
             verdict_badge_cn = "🏆 赛马胜出·准予晋升"
             verdict_style = "ok"
@@ -1068,6 +1144,27 @@ def build_horse_race_war_room(
                 action_guide_cn = "外链点击率虽高但多为夜间廉价机型秒退泛流量（CTR 加分为 0），满窗无结账立即止损"
             else:
                 verdict_sub_tag = "⏳ 保护期采样中"
+        elif hours_elapsed >= 72.0 and spend >= s2_spend and not cpqi_beaten and not profitable_paid:
+            if paid_cnt >= 1 or (has_vip_signal and hours_elapsed < 120.0):
+                verdict_code = "COST_OVER_CAP_TRIM"
+                cost_txt = (
+                    f"单均成交 ${realized_cpa:.2f} > 保本线 ${b_cpa:.2f}"
+                    if (paid_cnt > 0 and realized_cpa is not None)
+                    else (f"CPQI ${cpqi_usd:.2f} 超标·大客询盘待落袋" if cpqi_usd is not None else "大客询盘暂未实付")
+                )
+                verdict_badge_cn = f"⚠️ 成本超标 ({cost_txt})"
+                verdict_style = "warn"
+                action_guide_cn = f"已过 72h 结算窗但{cost_txt}，严禁加预算，建议下调预算或上新图接替"
+            else:
+                verdict_code = "FALSIFIED_STOP"
+                falsified_tag = (
+                    "大客询盘超120h未转化"
+                    if has_vip_signal
+                    else ("C端夜间泛流" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40.0) else "满窗0意向")
+                )
+                verdict_badge_cn = f"❌ 满窗证伪·关停止损 ({falsified_tag})"
+                verdict_style = "err"
+                action_guide_cn = f"已跑满观察窗（花费 ${spend:.1f}，CPQI {'无意向' if cpqi_usd is None else '$'+str(cpqi_usd)} > ${cpqi_target:g} 且 0 实付），请确认关停移入避坑库（禁改款）"
         elif (hours_elapsed >= 72.0 or spend >= 55.0 or (spend >= 50.0 and intent_cnt == 0)) and not cpqi_beaten and paid_cnt == 0 and not has_vip_signal:
             verdict_code = "FALSIFIED_STOP"
             falsified_tag = "C端夜间泛流" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40.0) else "满窗0意向"
@@ -1172,6 +1269,7 @@ def build_horse_race_war_room(
             "buyer_code": cv.get("buyer_code") or "—",
             "creator_name": cv.get("creator_name") or "—",
             "country_code": cc,
+            "ad_objective_kind": ad_objective_kind,
             "cohort_mode": cohort,
             "reporting_tz": rep_tz,
             "is_legacy_plus8_tz": is_plus8,
@@ -1221,6 +1319,8 @@ def build_horse_race_war_room(
             "lift_vs_site": lift_i,
             "cpqi_usd": cpqi_usd,
             "cpqi_target_usd": cpqi_target,
+            "messaging_conversations_cnt": csv_msg,
+            "msg_cpr_usd": msg_cpr_usd,
             # Spend, Intent & Order metrics
             "spend_usd": round(spend, 2),
             "all_geo_spend_usd": round(all_spend, 2),
@@ -1303,6 +1403,7 @@ def build_horse_race_war_room(
         if (
             cohort in ("standard_abo", "legacy_winner")
             and lc_state != "BLACKLISTED"
+            and ad_objective_kind != "MESSAGING"
             and spend >= 40.0
             and not sentinel_link_anomaly
             and (lift_i >= 1.10 or cpqi_beaten or profitable_paid)
@@ -1980,25 +2081,49 @@ def evaluate_running_ads_unified(
     where_site = f"WHERE v.site_id IN ({','.join('?' * len(site_ids))})" if site_ids else ""
     ad_rows = reg.con.execute(
         f"""
+        WITH scoped AS (
+            SELECT v.*,
+                   COALESCE(
+                       NULLIF(v.ad_id, ''),
+                       COALESCE(NULLIF(v.campaign_id, ''), v.campaign_name_raw, '')
+                       || '::' || COALESCE(NULLIF(v.adset_id, ''), v.adset_name, '')
+                       || '::' || COALESCE(v.ad_name, '')
+                   ) AS ent_key,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY v.site_id,
+                                    v.ad_account_id,
+                                    COALESCE(
+                                        NULLIF(v.ad_id, ''),
+                                        COALESCE(NULLIF(v.campaign_id, ''), v.campaign_name_raw, '')
+                                        || '::' || COALESCE(NULLIF(v.adset_id, ''), v.adset_name, '')
+                                        || '::' || COALESCE(v.ad_name, '')
+                                    ),
+                                    v.country_code
+                       ORDER BY COALESCE(v.settlement_date_pt, v.report_end_date) DESC, v.snapshot_id DESC
+                   ) AS rn
+            FROM v_ad_canonical_latest v
+            {where_site}
+        )
         SELECT v.site_id,
                s.site_display_name,
                COALESCE(u.display_name, '未指派') AS buyer_name,
                COALESCE(u.buyer_code, '—') AS buyer_code,
                v.ad_account_id,
-               COALESCE(v.reporting_tz, 'America/Los_Angeles') AS reporting_tz,
-               v.campaign_name_raw,
-               v.base_series_name,
-               COALESCE(v.adset_id, '') AS adset_id,
-               COALESCE(v.adset_name, v.base_series_name) AS adset_name,
-               COALESCE(v.ad_id, '') AS ad_id,
-               COALESCE(v.ad_name, v.campaign_name_raw) AS ad_name,
-               v.global_cr_id,
-               MAX(v.is_unregistered_wild) AS is_wild,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.reporting_tz, 'America/Los_Angeles') END) AS reporting_tz,
+               MAX(CASE WHEN v.rn = 1 THEN v.campaign_name_raw END) AS campaign_name_raw,
+               MAX(CASE WHEN v.rn = 1 THEN v.base_series_name END) AS base_series_name,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.adset_id, '') END) AS adset_id,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.adset_name, v.base_series_name) END) AS adset_name,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.ad_id, '') END) AS ad_id,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.ad_name, v.campaign_name_raw) END) AS ad_name,
+               COALESCE(MAX(CASE WHEN v.rn = 1 THEN v.global_cr_id END), MAX(v.global_cr_id)) AS global_cr_id,
+               MAX(CASE WHEN v.rn = 1 THEN v.is_unregistered_wild END) AS is_wild,
                v.country_code,
-               MAX(COALESCE(v.delivery_status, 'ACTIVE')) AS delivery_status,
-               MAX(COALESCE(v.budget_type, 'ABO')) AS budget_type,
-               MAX(COALESCE(v.daily_budget_usd, 25.0)) AS daily_budget_usd,
-               MAX(COALESCE(v.ad_objective_kind, 'WEBSITE_CONVERSION')) AS ad_objective_kind,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.delivery_status, 'ACTIVE') END) AS delivery_status,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.budget_type, 'ABO') END) AS budget_type,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.daily_budget_usd, 25.0) END) AS daily_budget_usd,
+               MAX(CASE WHEN v.rn = 1 THEN COALESCE(v.ad_objective_kind, 'WEBSITE_CONVERSION') END) AS ad_objective_kind,
+               MAX(COALESCE(v.settlement_date_pt, v.report_end_date)) AS latest_date_pt,
                ROUND(SUM(v.spend_usd), 2) AS ad_spend_usd,
                SUM(v.impressions) AS ad_impressions,
                SUM(v.link_clicks) AS ad_clicks,
@@ -2006,20 +2131,21 @@ def evaluate_running_ads_unified(
                SUM(v.checkouts_initiated) AS ad_ic,
                SUM(v.fb_purchases) AS ad_pur,
                SUM(COALESCE(v.messaging_conversations, 0)) AS ad_msg
-        FROM v_ad_canonical_latest v
+        FROM scoped v
         LEFT JOIN sites s ON s.site_id = v.site_id
         LEFT JOIN site_buyer_assignments sba
                ON sba.site_id = v.site_id AND sba.effective_to_gmt IS NULL AND sba.assignment_role = 'PRIMARY_BUYER'
         LEFT JOIN users_and_buyers u ON u.user_id = sba.user_id
-        {where_site}
         GROUP BY v.site_id,
-                 COALESCE(NULLIF(v.ad_id, ''), NULLIF(v.ad_name, ''), v.campaign_name_raw),
+                 v.ad_account_id,
+                 v.ent_key,
                  v.country_code
         ORDER BY ad_spend_usd DESC
         """,
         site_ids or [],
     ).fetchall()
 
+    eval_be_cache: dict[tuple[str, str], float] = {}
     evaluated_ads: list[dict[str, Any]] = []
     for r in ad_rows:
         sid = str(r["site_id"])
@@ -2039,7 +2165,10 @@ def evaluate_running_ads_unified(
         ad_clean_v = min(ad_clk, ad_lpv) if ad_clk > 0 else ad_lpv
         ad_visit_pct = 100.0 if (is_msg_ad and ad_lpv == 0) else (min(100.0, round(ad_clean_v * 100.0 / ad_clk, 1)) if ad_clk > 0 else 100.0)
         rep_tz = str(r["reporting_tz"] or "America/Los_Angeles")
-        b_cpa = float(dynamic_breakeven_cpa(reg, cc)["breakeven_cpa_usd"])
+        eff_cc = cc if cc in ("US", "PR") else "US"
+        if (sid, eff_cc) not in eval_be_cache:
+            eval_be_cache[(sid, eff_cc)] = float(dynamic_breakeven_cpa(reg, eff_cc, sid)["breakeven_cpa_usd"])
+        b_cpa = eval_be_cache[(sid, eff_cc)]
 
         if cr_id and cr_id in creatives_by_id and not is_wild:
             cr = creatives_by_id[cr_id]
@@ -2124,6 +2253,7 @@ def evaluate_running_ads_unified(
                 "reporting_tz": rep_tz,
                 "is_legacy_plus8_tz": is_legacy_plus8_timezone(rep_tz),
                 "campaign_name": r["campaign_name_raw"],
+                "campaign_name_raw": r["campaign_name_raw"],
                 "adset_id": r["adset_id"],
                 "adset_name": r["adset_name"],
                 "ad_id": r["ad_id"],
@@ -2165,11 +2295,12 @@ def evaluate_running_ads_unified(
 
 
 def _dedup_ads_by_display_name(ads_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Collapse duplicate copies sharing the exact same display name & verdict so the UI never prints 8 identical pills."""
-    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    """Collapse duplicate copies sharing the exact same ad account, display name & verdict so the UI never prints 8 identical pills."""
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
     for a in ads_list:
-        raw_name = str(a.get("ad_name") or a.get("campaign_name") or a.get("ad_id") or "未命名计划").strip()
-        key = (raw_name, str(a.get("verdict_code") or ""))
+        acc_id = str(a.get("ad_account_id") or "").strip()
+        raw_name = str(a.get("ad_name") or a.get("campaign_name_raw") or a.get("campaign_name") or a.get("ad_id") or "未命名计划").strip()
+        key = (acc_id, raw_name, str(a.get("verdict_code") or ""))
         if key not in grouped:
             grouped[key] = {**a, "ad_name": raw_name, "merged_count": 1}
         else:
@@ -2218,10 +2349,10 @@ def build_site_1600_battle_blueprints(
     plans: list[dict[str, Any]] = []
     for s in sites:
         sid = s["site_id"]
-        site_cap = float(s["daily_budget_cap_usd"] or 250.0)
-        sec_cap = float(s["secondary_geo_cap_usd"] or 40.0)
+        site_cap = max(0.0, float(s["daily_budget_cap_usd"] or 250.0))
+        sec_cap = max(0.0, float(s["secondary_geo_cap_usd"] or 40.0))
         max_abo_slots = 3
-        b_cpa = float(dynamic_breakeven_cpa(reg, "US")["breakeven_cpa_usd"])
+        b_cpa = float(dynamic_breakeven_cpa(reg, "US", sid)["breakeven_cpa_usd"])
 
         # ---- 1. Data-Driven Historical CPC & Cost-Per-Result Calculation (Website vs Messaging) ----
         hist_row = reg.con.execute(
@@ -2264,6 +2395,12 @@ def build_site_1600_battle_blueprints(
             abo_budget_basis_cn = f"本站暂无足够历史点击样本，按冷启动默认 ${per_abo_usd:g}/组/天兜底（上传 CSV 后自动按真实 CPC 校准）"
             is_cold_start_budget = True
 
+        if site_cap < 45.0:
+            max_abo_slots = min(max_abo_slots, max(1, int(site_cap // 5.0))) if site_cap >= 10.0 else 0
+            per_abo_usd = float(min(per_abo_usd, max(5.0, math.floor(site_cap / max(1, max_abo_slots)))))
+            if is_cold_start_budget:
+                abo_budget_basis_cn = f"按本站低日预算上限 ${site_cap:g} 自适应收敛为 ${per_abo_usd:g}/组/天"
+
         if (msg_clk >= 4 or msg_conv >= 1) and msg_sp > 0:
             real_msg_cpc = round(msg_sp / max(1, msg_clk), 2)
             real_msg_cpr = round(msg_sp / msg_conv, 2) if msg_conv > 0 else round(real_msg_cpc * 4.5, 2)
@@ -2274,6 +2411,8 @@ def build_site_1600_battle_blueprints(
             real_msg_cpr = None
             per_abo_msg_usd = 8.0
             msg_budget_basis_cn = "若上【消息互动/WA】目标：暂无互动历史样本时默认起步 $8/组/天"
+        if site_cap > 0 and per_abo_msg_usd > site_cap:
+            per_abo_msg_usd = round(max(5.0, math.floor(site_cap)) if site_cap >= 5.0 else site_cap, 2)
 
         # ---- 2. Active Plan Verdicts (Strictly Excluding `PAUSED/INACTIVE` & Deduplicating Copy Rows) ----
         site_ads = [
@@ -2296,75 +2435,183 @@ def build_site_1600_battle_blueprints(
             [a for a in active_site_ads if a["verdict_code"] == "UNBOUND_WILD" and a["country_code"] in ("US", "PR") and float(a.get("spend_usd") or 0) > 0]
         )
 
-        # Genuine proven winners ONLY (`CPA <= breakeven` or `CPQI <= cpqi_target` — NEVER `COST_OVER_CAP_TRIM`!)
-        scale_winners = [
+        # Genuine proven winners strictly separated into Website Conversion vs Messaging tracks!
+        all_eligible_winners = [
             c
             for c in (site_tab1 + site_tab3)
             if c["verdict_code"] in ("CHAMPION_PROMOTE", "MAIN_SERVING") and not c.get("is_fatigued")
+        ]
+        scale_winners = [
+            c for c in all_eligible_winners if c.get("ad_objective_kind", "WEBSITE_CONVERSION") != "MESSAGING"
+        ]
+        messaging_winners = [
+            c for c in all_eligible_winners if c.get("ad_objective_kind", "WEBSITE_CONVERSION") == "MESSAGING"
         ]
         cost_over_cap_creatives = [
             c for c in (site_tab1 + site_tab3) if c["verdict_code"] == "COST_OVER_CAP_TRIM"
         ]
 
-        # Surviving ABO test slots (`24h~48h` protected / `72h` settling)
-        surviving_abo_crs = [
-            c for c in site_tab1 if c["verdict_code"] in ("PROTECTED_48H", "SETTLING_72H", "LINK_ANOMALY_HOLD")
-        ][:max_abo_slots]
-        occupied_slots = len(surviving_abo_crs)
-        freed_slots = max(0, max_abo_slots - occupied_slots)
-        new_abo_adsets_cnt = freed_slots
-        new_ads_cnt = freed_slots  # Strict `1 组 = 1 条广告`!
+        # Surviving ABO test slots: count ONLY creatives that currently have an active running ABO ad in `active_site_ads`!
+        active_abo_budget_by_cr: dict[str, float] = {}
+        seen_abo_sets: set[tuple[str, str, str]] = set()
+        for a in active_site_ads:
+            cid = a.get("global_cr_id")
+            if not cid or str(a.get("budget_type") or "ABO").upper() != "ABO":
+                continue
+            set_key = (
+                str(cid),
+                str(a.get("ad_account_id") or ""),
+                str(a.get("adset_id") or a.get("adset_name") or a.get("campaign_name_raw") or a.get("ad_id") or ""),
+            )
+            if set_key not in seen_abo_sets:
+                seen_abo_sets.add(set_key)
+                active_abo_budget_by_cr[str(cid)] = round(
+                    active_abo_budget_by_cr.get(str(cid), 0.0) + float(a.get("daily_budget_usd") or per_abo_usd),
+                    2,
+                )
 
-        # ---- 3. Confirmed `A4` CBO vs ABO Structure Rule ----
-        has_proven_winner = len(scale_winners) > 0
-        abo_pool_cap_usd = round(per_abo_usd * max_abo_slots, 2)
-        feeder_pr_budget = (
-            min(sec_cap, max(0.0, math.floor((site_cap - abo_pool_cap_usd) * 0.15)))
-            if (has_proven_winner and any(a["country_code"] == "PR" and a["delivery_status"] not in INACTIVE_STATUSES for a in site_ads))
-            else 0.0
-        )
-        max_cbo_room = max(0.0, round(site_cap - abo_pool_cap_usd - feeder_pr_budget, 2))
+        surviving_abo_crs = [
+            c
+            for c in site_tab1
+            if c["verdict_code"] in ("PROTECTED_48H", "SETTLING_72H", "LINK_ANOMALY_HOLD")
+            and c["global_cr_id"] in active_abo_budget_by_cr
+        ][: (max_abo_slots if max_abo_slots > 0 else 3)]
+        occupied_slots = len(surviving_abo_crs)
+        raw_protected_abo_usd = round(sum(active_abo_budget_by_cr[c["global_cr_id"]] for c in surviving_abo_crs), 2)
+        protected_abo_running_usd = round(min(site_cap, raw_protected_abo_usd), 2)
+
+        freed_slots = max(0, max_abo_slots - occupied_slots)
+        new_abo_adsets_cnt = 0 if site_cap < 10.0 else freed_slots
+
+        n_win = len(scale_winners)
+        has_proven_winner = n_win > 0
+
+        # Ensure new ABO slots fit cleanly within remaining daily cap (and leave room for proven winner on low-cap sites)
+        rem_after_protected = round(max(0.0, site_cap - protected_abo_running_usd), 2)
+        avail_for_new_abo = rem_after_protected
+        if has_proven_winner and site_cap < 45.0 and rem_after_protected >= 10.0:
+            avail_for_new_abo = round(max(0.0, rem_after_protected - round(site_cap * 0.50, 2)), 2)
+        if per_abo_usd > 0:
+            new_abo_adsets_cnt = min(new_abo_adsets_cnt, int(math.floor((avail_for_new_abo + 1e-9) / per_abo_usd)))
+        else:
+            new_abo_adsets_cnt = 0
+        new_abo_total_usd = round(new_abo_adsets_cnt * per_abo_usd, 2)
+        active_abo_today_usd = round(protected_abo_running_usd + new_abo_total_usd, 2)
+
+        # ---- 3. System-Determined `1-1-1` / CBO Campaign Structure & Exact Cent Budget Invariant ----
+        rem_after_abo = round(max(0.0, site_cap - active_abo_today_usd), 2)
+        has_active_pr = any(a["country_code"] == "PR" and a["delivery_status"] not in INACTIVE_STATUSES for a in site_ads)
+        if has_proven_winner and has_active_pr and rem_after_abo >= 15.0:
+            feeder_pr_budget = round(min(sec_cap, rem_after_abo, float(math.floor(rem_after_abo * 0.15))), 2)
+            if feeder_pr_budget < 5.0:
+                feeder_pr_budget = 0.0
+        else:
+            feeder_pr_budget = 0.0
+
+        max_cbo_room = round(max(0.0, site_cap - active_abo_today_usd - feeder_pr_budget), 2)
 
         cbo_row = reg.con.execute(
             """
-            SELECT COALESCE(MAX(daily_budget_usd), 0) AS cur_b
-            FROM v_ad_canonical_latest
-            WHERE site_id = ? AND country_code = 'US' AND budget_type = 'CBO'
-              AND UPPER(COALESCE(delivery_status, 'ACTIVE')) NOT IN ('PAUSED', 'INACTIVE', 'ARCHIVED', 'DELETED', 'COMPLETED', '0')
+            WITH entity_latest AS (
+                SELECT v.*,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY v.ad_account_id,
+                                        COALESCE(
+                                            NULLIF(v.ad_id, ''),
+                                            COALESCE(NULLIF(v.campaign_id, ''), v.campaign_name_raw, '')
+                                            || '::' || COALESCE(NULLIF(v.adset_id, ''), v.adset_name, '')
+                                            || '::' || COALESCE(v.ad_name, '')
+                                        ),
+                                        v.country_code
+                           ORDER BY COALESCE(v.settlement_date_pt, v.report_end_date) DESC, v.snapshot_id DESC
+                       ) AS rn
+                FROM v_ad_canonical_latest v
+                WHERE v.site_id = ?
+            ),
+            site_max_d AS (
+                SELECT MAX(COALESCE(settlement_date_pt, report_end_date)) AS max_d
+                FROM v_ad_canonical_latest
+                WHERE site_id = ?
+            )
+            SELECT COALESCE(MAX(e.daily_budget_usd), 0) AS cur_b
+            FROM entity_latest e
+            JOIN site_max_d m ON COALESCE(e.settlement_date_pt, e.report_end_date) = m.max_d
+            WHERE e.rn = 1
+              AND e.country_code = 'US'
+              AND e.budget_type = 'CBO'
+              AND COALESCE(e.ad_objective_kind, 'WEBSITE_CONVERSION') != 'MESSAGING'
+              AND UPPER(COALESCE(e.delivery_status, 'ACTIVE')) NOT IN ('PAUSED', 'INACTIVE', 'ARCHIVED', 'DELETED', 'COMPLETED', 'OFF', 'NOT_DELIVERING', '0')
             """,
-            (sid,),
+            (sid, sid),
         ).fetchone()
         cur_cbo = float(cbo_row["cur_b"] or 0.0) if cbo_row else 0.0
 
-        if has_proven_winner:
-            base_cbo = cur_cbo if cur_cbo > 0 else min(round(site_cap * 0.70, 2), max_cbo_room)
-            scaled_cbo = math.floor(base_cbo * (1.0 + min(0.20, max_cbo_step)))
-            rec_primary_cbo = round(min(max_cbo_room, max(min(base_cbo, max_cbo_room), scaled_cbo)), 2)
-            cbo_action = "SCALE_UP_20PCT" if rec_primary_cbo > cur_cbo else "STEADY_70PCT_MAIN"
-            campaigns_total_cnt = 2
-            structure_mode_cn = "1 个主力 CBO 系列（70% 稳产池） + 1 个测试 ABO 系列（30% 测款池）"
-            cbo_vs_abo_answer_cn = f"主力赢家跑 CBO（建议 ${rec_primary_cbo:g}/天）；今日新上素材一律跑 ABO（1 组 = 1 条广告）"
-        else:
-            # Strict A4 rule: NO proven winner -> DO NOT open CBO, never inflate groups to burn daily cap!
-            rec_primary_cbo = 0.0
-            cbo_action = "NO_WINNER_DO_NOT_OPEN_CBO"
-            campaigns_total_cnt = 1
-            structure_mode_cn = "仅开 1 个测试 ABO 系列（当前无达标赢家，严禁硬开 CBO 空烧）"
-            cbo_vs_abo_answer_cn = "全部跑 ABO！当前本站尚无稳定跑赢保本线的赢家，先不开 CBO，严控最多 3 个等额 ABO 测试组"
+        test_111_reason_cn = "系统按 1-1-1（1系列=1组=1广告，关闭系列预算）排布新测素材：确保系列层级导表保留单组预算与 Cxxxx 归因，关停废图互不干扰。"
 
-        active_abo_today_usd = round((occupied_slots + new_abo_adsets_cnt) * per_abo_usd, 2)
-        total_recommended = round(min(site_cap, rec_primary_cbo + active_abo_today_usd + feeder_pr_budget), 2)
-        if rec_primary_cbo + abo_pool_cap_usd + feeder_pr_budget > site_cap:
-            rec_primary_cbo = max(0.0, round(site_cap - abo_pool_cap_usd - feeder_pr_budget, 2))
-            total_recommended = round(rec_primary_cbo + abo_pool_cap_usd + feeder_pr_budget, 2)
-        assert total_recommended <= site_cap + 1e-6, f"Budget cap exceeded on {sid}: {total_recommended} > {site_cap}"
+        if n_win == 0:
+            rec_primary_cbo = 0.0
+            winner_campaigns_cnt = 0
+            cbo_action = "NO_WINNER_DO_NOT_OPEN_CBO"
+            winner_reason_cn = "当前无跑赢保本线的网站赢家，系统锁死不开主力系列预算($0)，仅跑 1-1-1 独立测款系列"
+        elif n_win == 1:
+            base_cbo = cur_cbo if cur_cbo > 0 else min(round(site_cap * 0.70, 2), max_cbo_room)
+            scaled_cbo = float(math.floor(base_cbo * (1.0 + min(0.20, max_cbo_step))))
+            rec_primary_cbo = round(min(max_cbo_room, max(min(base_cbo, max_cbo_room), scaled_cbo)), 2)
+            winner_campaigns_cnt = 1
+            cbo_action = "SCALE_UP_20PCT" if rec_primary_cbo > cur_cbo else "STEADY_70PCT_MAIN"
+            winner_reason_cn = "当前仅 1 条达标赢家，保持独立 1-1-1 赢家系列稳产扩量 +20%（满 2 条赢家再合入系列预算池防偏心）"
+        else:
+            base_cbo = cur_cbo if cur_cbo > 0 else min(round(site_cap * 0.70, 2), max_cbo_room)
+            scaled_cbo = float(math.floor(base_cbo * (1.0 + min(0.20, max_cbo_step))))
+            rec_primary_cbo = round(min(max_cbo_room, max(min(base_cbo, max_cbo_room), scaled_cbo)), 2)
+            winner_campaigns_cnt = 1
+            cbo_action = "SCALE_UP_20PCT" if rec_primary_cbo > cur_cbo else "STEADY_70PCT_MAIN"
+            winner_reason_cn = "已有 >=2 条达标赢家，合入 1 个主力销量系列（开启赋能型广告系列预算=开 On · 最高数量竞价）自动择优放量"
+
+        feeder_pr_abo_usd = round(feeder_pr_budget, 2)
+        total_recommended = round(rec_primary_cbo + protected_abo_running_usd + new_abo_total_usd + feeder_pr_abo_usd, 2)
+        if total_recommended > site_cap:
+            overflow = round(total_recommended - site_cap, 2)
+            if rec_primary_cbo >= overflow:
+                rec_primary_cbo = round(rec_primary_cbo - overflow, 2)
+            elif feeder_pr_abo_usd >= overflow:
+                feeder_pr_abo_usd = round(feeder_pr_abo_usd - overflow, 2)
+                feeder_pr_budget = feeder_pr_abo_usd
+            elif new_abo_adsets_cnt > 0 and per_abo_usd > 0:
+                while new_abo_adsets_cnt > 0 and round(rec_primary_cbo + protected_abo_running_usd + round(new_abo_adsets_cnt * per_abo_usd, 2) + feeder_pr_abo_usd, 2) > site_cap:
+                    new_abo_adsets_cnt -= 1
+                new_abo_total_usd = round(new_abo_adsets_cnt * per_abo_usd, 2)
+            total_recommended = round(rec_primary_cbo + protected_abo_running_usd + new_abo_total_usd + feeder_pr_abo_usd, 2)
+
+        new_ads_cnt = new_abo_adsets_cnt
+        new_test_campaigns_cnt = new_abo_adsets_cnt
+        pr_campaigns_cnt = 1 if feeder_pr_abo_usd > 0 else 0
+        campaigns_total_cnt = winner_campaigns_cnt + occupied_slots + new_test_campaigns_cnt + pr_campaigns_cnt
+        active_abo_today_usd = round(protected_abo_running_usd + new_abo_total_usd, 2)
+        abo_pool_cap_usd = active_abo_today_usd
+
+        assert (
+            round(rec_primary_cbo + protected_abo_running_usd + new_abo_total_usd + feeder_pr_abo_usd, 2) == total_recommended
+            and total_recommended <= site_cap + 1e-6
+        ), f"Budget invariant violated on {sid}: {rec_primary_cbo}+{protected_abo_running_usd}+{new_abo_total_usd}+{feeder_pr_abo_usd}={total_recommended} (cap {site_cap})"
+
+        structure_decision_reason_cn = f"{winner_reason_cn}；{test_111_reason_cn}"
+        if n_win == 0:
+            structure_mode_cn = f"{occupied_slots + new_test_campaigns_cnt} 个 1-1-1 独立测款系列（当前无达标网站赢家，锁死不开主力系列预算 $0）"
+            cbo_vs_abo_answer_cn = winner_reason_cn
+        elif n_win == 1:
+            structure_mode_cn = f"1 个独立 1-1-1 赢家扩量系列（${rec_primary_cbo:g}/天） + {occupied_slots + new_test_campaigns_cnt} 个 1-1-1 独立测款系列"
+            cbo_vs_abo_answer_cn = f"{winner_reason_cn}；今日新上素材一律按 1-1-1（1系列=1组=1广告，关闭系列预算）排布"
+        else:
+            structure_mode_cn = f"1 个主力 CBO 销量系列（${rec_primary_cbo:g}/天） + {occupied_slots + new_test_campaigns_cnt} 个 1-1-1 独立测款系列"
+            cbo_vs_abo_answer_cn = f"{winner_reason_cn}；今日新上素材一律按 1-1-1（1系列=1组=1广告，关闭系列预算）排布"
 
         abo_distribution_rule_cn = (
-            f"新建的 {new_abo_adsets_cnt} 个 ABO 广告组按等额起步：网站转化填 ${per_abo_usd:g}/组/天（消息互动填 ${per_abo_msg_usd:g}/组/天）；"
+            f"新建的 {new_test_campaigns_cnt} 个 1-1-1 独立测款系列按等额起步：网站转化填 ${per_abo_usd:g}/组/天（消息互动填 ${per_abo_msg_usd:g}/组/天）；"
             + (
-                f"已在跑保护期的 {occupied_slots} 个组保持原预算不动，严禁中途改预算重置学习期。"
+                f"已在跑保护期的 {occupied_slots} 个组保持原预算（合计 ${protected_abo_running_usd:g}/天）不动，严禁中途改预算重置学习期。"
                 if occupied_slots > 0
-                else "单组严格只放 1 条广告，跑满 48 小时再看去留。"
+                else "1 系列 = 1 组 = 1 条广告（关闭系列预算），跑满 48 小时再看去留。"
             )
         )
 
@@ -2384,27 +2631,35 @@ def build_site_1600_battle_blueprints(
             h_names = "、".join(a["ad_name"][:28] for a in hold_tech_ads[:2])
             step_lines.append(f"⚡ 落地页警报：{len(hold_tech_ads)} 项网站计划（{h_names}）进站率 <75%，先查网站速度/斗篷，别误砍广告")
 
-        if has_proven_winner:
+        if n_win >= 2:
             w_names = "、".join(w["global_cr_id"] for w in scale_winners[:3])
-            step_lines.append(f"② 主力 CBO：{w_names} 成本健康跑赢保本线，主力 CBO 系列预算设为 ${rec_primary_cbo:g}/天")
+            step_lines.append(f"② 主力系列：{w_names} 均跑赢保本线，合入 1 个主力 CBO 系列（预算设为 ${rec_primary_cbo:g}/天）")
+        elif n_win == 1:
+            step_lines.append(f"② 赢家系列：{scale_winners[0]['global_cr_id']} 成本健康跑赢保本线，保持独立 1-1-1 赢家系列稳产扩量（预算 ${rec_primary_cbo:g}/天）")
         else:
-            step_lines.append("② 主力 CBO：本站当前无达标赢家，今日不开 CBO（$0）")
+            step_lines.append("② 主力 CBO：本站当前无达标网站赢家，今日不开 CBO（$0）")
 
         if new_abo_adsets_cnt > 0:
             step_lines.append(
-                f"③ 今日上新：在测试 ABO 系列下新建 {new_abo_adsets_cnt} 个广告组、共 {new_ads_cnt} 条新广告（严格 1 组 = 1 条广告），"
+                f"③ 今日上新：新建 {new_test_campaigns_cnt} 个独立 1-1-1 测款系列（共 {new_abo_adsets_cnt} 组、{new_ads_cnt} 条新广告，关闭系列预算），"
                 f"网站转化每组等额填 ${per_abo_usd:g}/天（消息互动 ${per_abo_msg_usd:g}/天），排期美西 {schedule_pt} PT 启动"
             )
+        elif site_cap < 10.0:
+            step_lines.append(f"③ 今日上新：本站日预算上限仅 ${site_cap:g}（<$10），今日暂不新建测试系列")
         else:
-            step_lines.append(f"③ 今日上新：本站 {max_abo_slots}/{max_abo_slots} 个 ABO 测试组均在 48h 保护期内，今日不新建测试组")
+            step_lines.append(f"③ 今日上新：本站 {occupied_slots}/{max(occupied_slots, max_abo_slots)} 个在跑 ABO 测试组均在保护期内，今日不新建测试系列")
 
         plans.append(
             {
                 "site_id": sid,
                 "site_display_name": s["site_display_name"],
+                "current_brand_name": s.get("current_brand_name") or "",
+                "active_clean_domain": s.get("active_clean_domain") or "",
                 "primary_buyer_name": s.get("primary_buyer_name") or "未指派",
                 "primary_buyer_code": s.get("primary_buyer_code") or "—",
                 "allowed_devices": s.get("allowed_devices") or ["mobile"],
+                "allowed_publishers": s.get("allowed_publishers") or ["facebook", "instagram"],
+                "default_age_range": s.get("default_age_range") or "30-65+",
                 "has_cloak_enabled": bool(s.get("has_cloak_enabled", 1)),
                 "daily_budget_cap_usd": site_cap,
                 "breakeven_cpa_usd": round(b_cpa, 2),
@@ -2412,8 +2667,12 @@ def build_site_1600_battle_blueprints(
                 "historical_msg_cpr_usd": real_msg_cpr,
                 "is_cold_start_budget": is_cold_start_budget,
                 "has_proven_winner": has_proven_winner,
+                "winner_campaigns_cnt": winner_campaigns_cnt,
+                "new_test_campaigns_to_create": new_test_campaigns_cnt,
+                "pr_campaigns_cnt": pr_campaigns_cnt,
                 "campaigns_total_cnt": campaigns_total_cnt,
                 "structure_mode_cn": structure_mode_cn,
+                "structure_decision_reason_cn": structure_decision_reason_cn,
                 "cbo_vs_abo_answer_cn": cbo_vs_abo_answer_cn,
                 "abo_budget_basis_cn": abo_budget_basis_cn,
                 "msg_budget_basis_cn": msg_budget_basis_cn,
@@ -2423,6 +2682,9 @@ def build_site_1600_battle_blueprints(
                 "unallocated_buffer_usd": round(max(0.0, site_cap - total_recommended), 2),
                 "cbo_action": cbo_action,
                 "main_cbo_70pct_usd": rec_primary_cbo,
+                "protected_abo_running_usd": protected_abo_running_usd,
+                "new_abo_total_usd": new_abo_total_usd,
+                "feeder_pr_abo_usd": feeder_pr_abo_usd,
                 "test_abo_30pct_usd": abo_pool_cap_usd,
                 "max_abo_slots": max_abo_slots,
                 "occupied_abo_slots": occupied_slots,
@@ -2434,6 +2696,9 @@ def build_site_1600_battle_blueprints(
                 "scheduled_start_time_pt": f"{schedule_pt} PT",
                 "pause_immediately_ads": [
                     {
+                        "ad_account_id": a.get("ad_account_id") or "",
+                        "campaign_name_raw": a.get("campaign_name_raw") or a.get("campaign_name") or "",
+                        "adset_name": a.get("adset_name") or "",
                         "ad_id": a["ad_id"],
                         "ad_name": a["ad_name"],
                         "global_cr_id": a["global_cr_id"],
@@ -2446,6 +2711,9 @@ def build_site_1600_battle_blueprints(
                 ],
                 "hold_check_tech_ads": [
                     {
+                        "ad_account_id": a.get("ad_account_id") or "",
+                        "campaign_name_raw": a.get("campaign_name_raw") or a.get("campaign_name") or "",
+                        "adset_name": a.get("adset_name") or "",
                         "ad_id": a["ad_id"],
                         "ad_name": a["ad_name"],
                         "global_cr_id": a["global_cr_id"],
@@ -2458,6 +2726,9 @@ def build_site_1600_battle_blueprints(
                 ],
                 "unbound_reclaim_ads": [
                     {
+                        "ad_account_id": a.get("ad_account_id") or "",
+                        "campaign_name_raw": a.get("campaign_name_raw") or a.get("campaign_name") or "",
+                        "adset_name": a.get("adset_name") or "",
                         "ad_id": a["ad_id"],
                         "ad_name": a["ad_name"],
                         "spend_usd": a["spend_usd"],
@@ -2483,6 +2754,7 @@ def build_site_1600_battle_blueprints(
                     {
                         "global_cr_id": c["global_cr_id"],
                         "spend_usd": c["spend_usd"],
+                        "daily_budget_usd": active_abo_budget_by_cr.get(c["global_cr_id"], per_abo_usd),
                         "hours_left_48h": c["hours_left_48h"],
                         "verdict_badge_cn": c["verdict_badge_cn"],
                     }
@@ -2492,6 +2764,7 @@ def build_site_1600_battle_blueprints(
                     {
                         "global_cr_id": w["global_cr_id"],
                         "store_cr_code": w["store_cr_code"],
+                        "ad_objective_kind": w.get("ad_objective_kind", "WEBSITE_CONVERSION"),
                         "spend_usd": w["spend_usd"],
                         "cpqi_usd": w["cpqi_usd"],
                         "realized_cpa_usd": w["realized_cpa_usd"],
@@ -2503,22 +2776,36 @@ def build_site_1600_battle_blueprints(
                     }
                     for w in scale_winners
                 ],
+                "messaging_winners": [
+                    {
+                        "global_cr_id": w["global_cr_id"],
+                        "store_cr_code": w["store_cr_code"],
+                        "ad_objective_kind": "MESSAGING",
+                        "spend_usd": w["spend_usd"],
+                        "msg_cpr_usd": w.get("msg_cpr_usd"),
+                        "messaging_conversations_cnt": w.get("messaging_conversations_cnt", 0),
+                        "verdict_code": w["verdict_code"],
+                        "verdict_badge_cn": w["verdict_badge_cn"],
+                        "action_label_cn": w["unified_action_label_cn"],
+                    }
+                    for w in messaging_winners
+                ],
                 "step_by_step_orders_cn": step_lines,
                 "one_line_battle_order_cn": " ； ".join(step_lines),
                 "buckets": [
                     {
                         "bucket": "PRIMARY_US_CBO",
-                        "label": "1. 主力 CBO 系列（仅放跑赢保本线的验证赢家）",
+                        "label": "1. 主力赢家系列（仅放跑赢保本线的网站验证赢家）",
                         "current_usd": round(cur_cbo, 2),
                         "recommended_usd": rec_primary_cbo,
-                        "rule_note": "有达标赢家时占主力池稳产扩量(+20%)；无赢家时严格为 $0 不硬开 CBO",
+                        "rule_note": "有达标网站赢家时稳产扩量(+20%)；无赢家时严格为 $0 不硬开 CBO",
                     },
                     {
                         "bucket": "TEST_US_ABO",
-                        "label": f"2. 测试 ABO 系列（最多 {max_abo_slots} 组 · 1组=1条广告 · ${per_abo_usd:g}/组）",
-                        "current_usd": active_abo_today_usd,
-                        "recommended_usd": abo_pool_cap_usd,
-                        "rule_note": f"{abo_budget_basis_cn}；今日新建 {new_abo_adsets_cnt} 组，美西 {schedule_pt} PT 启动",
+                        "label": f"2. 1-1-1 独立测款系列池（最多 {max_abo_slots} 组 · 1系列=1组=1广告 · ${per_abo_usd:g}/组）",
+                        "current_usd": protected_abo_running_usd,
+                        "recommended_usd": active_abo_today_usd,
+                        "rule_note": f"{abo_budget_basis_cn}；今日新建 {new_test_campaigns_cnt} 个 1-1-1 系列，美西 {schedule_pt} PT 启动",
                     },
                 ]
                 + (
@@ -2526,12 +2813,12 @@ def build_site_1600_battle_blueprints(
                         {
                             "bucket": "FEEDER_PR_ABO",
                             "label": "3. 次级区域补充引流池（波多黎各 ABO）",
-                            "current_usd": round(feeder_pr_budget, 2),
-                            "recommended_usd": round(feeder_pr_budget, 2),
+                            "current_usd": feeder_pr_abo_usd,
+                            "recommended_usd": feeder_pr_abo_usd,
                             "rule_note": "仅复用美区已验证胜图，严守次级预算上限",
                         }
                     ]
-                    if feeder_pr_budget > 0
+                    if feeder_pr_abo_usd > 0
                     else []
                 ),
             }

@@ -53,7 +53,12 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
     def _load_batch(bid: str) -> dict[tuple[str, str], dict[str, Any]]:
         rows = reg.con.execute(
             """
-            SELECT COALESCE(NULLIF(ad_id,''), NULLIF(ad_name,''), campaign_name_raw) AS ent_key,
+            SELECT COALESCE(
+                       NULLIF(ad_id, ''),
+                       COALESCE(NULLIF(campaign_id, ''), campaign_name_raw, '')
+                       || '::' || COALESCE(NULLIF(adset_id, ''), adset_name, '')
+                       || '::' || COALESCE(ad_name, '')
+                   ) AS ent_key,
                    campaign_name_raw, ad_name, global_cr_id, country_code, budget_type,
                    SUM(spend_usd) AS spend, SUM(link_clicks) AS clicks,
                    SUM(landing_page_views) AS lpv, SUM(fb_purchases) AS fb_p
