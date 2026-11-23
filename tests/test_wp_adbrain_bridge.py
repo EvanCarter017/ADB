@@ -1,0 +1,1307 @@
+"""Automated Verification Suite for WordPress `peptide-core` `AdBrain_Bridge` Dual-Bridge Protocol,
+Offline Checkpoint Package Compatibility, Horse-Race Truth Injection & TECH Zero-Financial RBAC
+(`tests/test_wp_adbrain_bridge.py`).
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import io
+import json
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.db.schema import connect_db
+from app.integrations.store_link_api import (
+    ROUTE_ISSUE,
+    ROUTE_OPTIONS,
+    ROUTE_PULL,
+    build_adbrain_bridge_headers,
+    build_rest_route_url,
+    validate_lp_ver,
+)
+from app.main import create_app
+
+
+def _make_png(seed: int) -> bytes:
+    im = Image.new("RGB", (320, 320), ((seed * 37) % 180 + 30, (seed * 53) % 170 + 35, (seed * 71) % 180 + 30))
+    draw = ImageDraw.Draw(im)
+    draw.rectangle([28, 28, 280, 280], outline=(245, 245, 250), width=6)
+    draw.ellipse([80, 90, 240, 250], fill=(20, 120, 195))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def bridge_env(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        monkeypatch.setenv("ADBRAIN_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("ADBRAIN_DB_PATH", str(tmp_path / "data" / "test_wp_bridge.sqlite"))
+        monkeypatch.setenv("ADBRAIN_UPLOADS_DIR", str(tmp_path / "data" / "uploads"))
+        monkeypatch.setenv("ADBRAIN_INTEL_MEDIA_DIR", str(tmp_path / "data" / "intel_media"))
+        monkeypatch.setenv("ADBRAIN_SCRAPERS_CONFIG", str(tmp_path / "config" / "scrapers.local.json"))
+        monkeypatch.setenv("ADBRAIN_LLM_CONFIG", str(tmp_path / "config" / "ai.local.json"))
+        monkeypatch.setenv("STORE_LINK_API_MODE", "auto")
+        monkeypatch.setenv("SEED_DEMO_RECORDS", "0")
+        app = create_app(tmp_path)
+        with TestClient(app) as _:
+            yield app, tmp_path
+
+
+def _login(app, username: str, password: str) -> TestClient:
+    c = TestClient(app)
+    r = c.post("/api/auth/login", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    return c
+
+
+def test_1_hmac_signature_php_byte_parity_and_no_silent_mock_fallback(bridge_env, monkeypatch):
+    """DoD #1:
+    - Exact byte-for-byte HMAC-SHA256 parity with WP PHP `AdBrain_Bridge` on GET (empty body) & POST (UTF-8 Chinese JSON).
+    - `?rest_route=/peptide/v1/adbrain/...` routing; query string excluded from canonical `route_path`.
+    - Online site NEVER falls back to `MOCK_STORE_ISSUER` local fake `C0001` when network fails!
+    - Live issue succeeds when WP responds, carrying compressed `image_base64`, `attrs`, `landing_url`, and validated `lp_ver`.
+    """
+    app, _ = bridge_env
+    secret = "wp_bridge_secret_2026_test"
+
+    # 1) GET signature parity (empty body SHA256)
+    h_get = build_adbrain_bridge_headers("s0008", secret, "GET", ROUTE_PULL, b"", timestamp=1795350000, nonce="abc123nonce")
+    expected_empty_sha = hashlib.sha256(b"").hexdigest()
+    expected_canonical_get = f"GET\n/peptide/v1/adbrain/pull\n1795350000\nabc123nonce\n{expected_empty_sha}"
+    expected_sign_get = hmac.new(secret.encode("utf-8"), expected_canonical_get.encode("utf-8"), hashlib.sha256).hexdigest()
+    assert h_get["X-AdBrain-Site"] == "s0008"
+    assert h_get["X-AdBrain-Time"] == "1795350000"
+    assert h_get["X-AdBrain-Nonce"] == "abc123nonce"
+    assert h_get["X-AdBrain-Sign"] == expected_sign_get
+
+    # 2) POST signature parity with UTF-8 Chinese JSON body
+    cn_body = json.dumps({"attrs": {"hook": "冷链纯度", "angle": "真实COA检测"}, "lp_ver": "v2_coa"}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    h_post = build_adbrain_bridge_headers("s0008", secret, "POST", ROUTE_ISSUE, cn_body, timestamp=1795350123, nonce="post999")
+    expected_canonical_post = f"POST\n/peptide/v1/adbrain/creatives/issue\n1795350123\npost999\n{hashlib.sha256(cn_body).hexdigest()}"
+    expected_sign_post = hmac.new(secret.encode("utf-8"), expected_canonical_post.encode("utf-8"), hashlib.sha256).hexdigest()
+    assert h_post["X-AdBrain-Sign"] == expected_sign_post
+
+    # 3) `?rest_route=` URL builder & `lp_ver` validation
+    url = build_rest_route_url("https://vialcove.example.com/", ROUTE_PULL, {"from": "2026-11-15", "to": "2026-11-22", "mode": "last"})
+    assert url.startswith("https://vialcove.example.com/?rest_route=/peptide/v1/adbrain/pull&")
+    assert "from=2026-11-15" in url and "mode=last" in url
+    assert validate_lp_ver("v2_coa-1.0") == "v2_coa-1.0"
+    with pytest.raises(ValueError):
+        validate_lp_ver("bad ver with spaces!")
+
+    # 4) Configure `s0008` as a real online site via TECH endpoint
+    tech = _login(app, "tech", "tech888")
+    gh = _login(app, "GH", "buyer123")
+    cfg_r = tech.post(
+        "/api/tech/sites/s0008/bridge-config",
+        json={"store_api_base_url": "https://vialcove.example.com", "store_api_hmac_secret": secret},
+    )
+    assert cfg_r.status_code == 200, cfg_r.text
+    assert secret not in cfg_r.text  # Never echo secret!
+
+    # Simulate timeout on live site -> MUST fail loudly (504) and NEVER fabricate fake `C0001`!
+    def _boom_timeout(method, url, **kwargs):
+        raise httpx.ConnectTimeout("simulated timeout")
+
+    monkeypatch.setattr(httpx, "request", _boom_timeout)
+
+    pre = gh.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0008",
+            "target_country": "US",
+            "post_format": "LINK_CARD",
+            "page_name_used": "VialCove Research Supply",
+            "l1_product_line": "冻干瓶组合套盒",
+            "l1_offer_structure": "阶梯批发报价",
+            "l1_target_tier": "诊所/实验室 B2B",
+            "primary_text": "US cold-chain warehouse RT40 10-vial kits with >=99% HPLC COA verified. Transparent pricing online.",
+            "headline_text": "RT40 10-Vial Kits · >=99% HPLC COA",
+            "description_text": "5-8 Day Tracked Delivery · US Stock",
+        },
+        files={"file": ("online_fail.png", _make_png(11), "image/png")},
+    )
+    assert pre.status_code == 200, pre.text
+    pre_j = pre.json()
+    assert pre_j["link_options"]["mode"] == "LIVE_BRIDGE_UNAVAILABLE"
+
+    # Attempt confirm-link -> MUST return 504 and zero local Cxxxx rows in DB!
+    fail_issue = gh.post(
+        "/api/creatives/confirm-link",
+        json={
+            "draft_cr_id": pre_j["draft_cr_id"],
+            "overrides": {
+                "hook_tag": "冷链纯度",
+                "selling_point_tag": "纯度",
+                "landing_type": "CATEGORY",
+                "landing_value": "bestselling",
+                "lp_ver": "v2_coa",
+            },
+        },
+    )
+    assert fail_issue.status_code == 504, fail_issue.text
+    assert "UNREG" in fail_issue.json()["detail"]
+
+    con = connect_db(app.state.settings.db_path)
+    try:
+        cnt_fake = con.execute("SELECT COUNT(*) FROM creatives_vault WHERE site_id = 's0008' AND store_cr_code IS NOT NULL").fetchone()[0]
+        assert cnt_fake == 0, "Online site MUST NEVER silently fabricate local Cxxxx codes!"
+    finally:
+        con.close()
+
+    # 5) Now simulate live WP returning valid `C0888` -> verify signed headers & payload contract!
+    captured: dict[str, Any] = {}
+
+    def _ok_wp(method, url, content=None, headers=None, timeout=None, **kwargs):
+        captured["method"] = method
+        captured["url"] = url
+        captured["content"] = content or b""
+        captured["headers"] = dict(headers or {})
+        req = httpx.Request(method, url)
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "ok": True,
+                "data": {
+                    "cr_code": "C0888",
+                    "tracking_url": "https://www.vialcove.com/?vc_catalog_category=bestselling&cr=C0888&lp_ver=v2_coa",
+                    "landing_url": "https://www.vialcove.com/?vc_catalog_category=bestselling",
+                    "lp_ver": "v2_coa",
+                    "thumb_url": "https://www.vialcove.com/wp-content/uploads/c0888.jpg",
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx, "request", _ok_wp)
+
+    ok_issue = gh.post(
+        "/api/creatives/confirm-link",
+        json={
+            "draft_cr_id": pre_j["draft_cr_id"],
+            "overrides": {
+                "hook_tag": "冷链纯度",
+                "selling_point_tag": "纯度",
+                "landing_type": "CATEGORY",
+                "landing_value": "bestselling",
+                "lp_ver": "v2_coa",
+            },
+        },
+    )
+    assert ok_issue.status_code == 200, ok_issue.text
+    ok_j = ok_issue.json()
+    assert ok_j["issuer_mode"] == "LIVE_STORE_API"
+    assert ok_j["store_cr_code"] == "C0888"
+    assert ok_j["lp_ver"] == "v2_coa"
+    assert captured["url"] == "https://vialcove.example.com/?rest_route=/peptide/v1/adbrain/creatives/issue"
+
+    # Recompute signature independently on captured request bytes to prove 100% parity!
+    ch = captured["headers"]
+    recomputed = build_adbrain_bridge_headers(
+        ch["X-AdBrain-Site"],
+        secret,
+        captured["method"],
+        ROUTE_ISSUE,
+        captured["content"],
+        timestamp=ch["X-AdBrain-Time"],
+        nonce=ch["X-AdBrain-Nonce"],
+    )
+    assert ch["X-AdBrain-Sign"] == recomputed["X-AdBrain-Sign"]
+    sent_json = json.loads(captured["content"].decode("utf-8"))
+    assert sent_json["attrs"]["hook"] == "冷链纯度"
+    assert sent_json["lp_ver"] == "v2_coa"
+    assert "?vc_catalog_category=bestselling" in sent_json["landing_url"]
+    assert len(sent_json["image_base64"]) > 50
+
+
+def test_2_report_sample_and_pull_cents_unreg_persona_and_cashier_diagnosis(bridge_env):
+    """DoD #2:
+    Feed WP `pull` / `report-sample.json` payload with integer cents (`spend_cents: 2350`, `sales_cents: 15900`),
+    `UNREG`, `valid_visitors: 35`, `intent: {high:3, mid:9, low:23, invalid:5}`, `cashier: 2`, 15-dim `profiles`,
+    and two-stage cashier drop scenarios (`CHECKOUT_TO_CASHIER_DROP` & `CASHIER_TO_PAID_DROP`).
+    """
+    app, _ = bridge_env
+    gh = _login(app, "GH", "buyer123")
+
+    sample_pull_payload = {
+        "from": "2026-11-16",
+        "to": "2026-11-22",
+        "mode": "last",
+        "creatives_catalog": [
+            {
+                "cr_code": "C0301",
+                "attrs": {"hook": "冷链纯度", "fmt": "单图", "angle": "纯度", "lang": "英文"},
+                "landing_url": "https://www.vialcove.com/?vc_catalog_category=bestselling",
+                "lp_ver": "v1_coa",
+                "thumb_url": "https://www.vialcove.com/uploads/c0301.jpg",
+                "note": "瓶阵 COA 首图",
+            },
+            {
+                "cr_code": "C0302",
+                "attrs": {"hook": "现货库存", "fmt": "单图", "angle": "信任", "lang": "英文"},
+                "landing_url": "https://www.vialcove.com/product/rt40/",
+                "note": "结账跳转断层测试图",
+            },
+            {
+                "cr_code": "C0303",
+                "attrs": {"hook": "工厂源头", "fmt": "单图", "angle": "性价比", "lang": "英文"},
+                "landing_url": "https://www.vialcove.com/product/tr30/",
+                "note": "收银台通道拒付保护测试图",
+            },
+        ],
+        "range_board": [
+            {
+                "cr_code": "C0301",
+                "spend_cents": 2350,
+                "sales_cents": 15900,
+                "clicks": 42,
+                "visitors": 40,
+                "valid_visitors": 35,
+                "intent": {"high": 3, "mid": 9, "low": 23, "invalid": 5},
+                "add_to_cart": 6,
+                "checkout": 4,
+                "cashier": 2,
+                "orders": 1,
+            },
+            {
+                "cr_code": "C0302",
+                "spend_cents": 4500,
+                "sales_cents": 0,
+                "clicks": 58,
+                "visitors": 55,
+                "valid_visitors": 50,
+                "intent": {"high": 2, "mid": 8, "low": 40, "invalid": 5},
+                "add_to_cart": 10,
+                "checkout": 8,
+                "cashier": 2,
+                "orders": 0,
+            },
+            {
+                "cr_code": "C0303",
+                "spend_cents": 6500,
+                "sales_cents": 0,
+                "clicks": 62,
+                "visitors": 60,
+                "valid_visitors": 58,
+                "intent": {"high": 4, "mid": 10, "low": 44, "invalid": 2},
+                "add_to_cart": 9,
+                "checkout": 7,
+                "cashier": 6,
+                "orders": 0,
+            },
+            {
+                "cr_code": "UNREG",
+                "spend_cents": 1200,
+                "sales_cents": 0,
+                "clicks": 20,
+                "visitors": 18,
+                "valid_visitors": 15,
+                "intent": {"high": 0, "mid": 1, "low": 14, "invalid": 3},
+                "add_to_cart": 0,
+                "checkout": 0,
+                "cashier": 0,
+                "orders": 0,
+            },
+        ],
+        "profiles": {
+            "C0301": {
+                "os": {"iOS": 22, "Windows": 9, "Android": 4},
+                "model": {"iPhone 16 Pro": 14, "Desktop": 9},
+                "browser": {"Safari": 22, "Chrome": 13},
+                "region": {"TX": 10, "CA": 9, "NY": 8, "FL": 8},
+                "city": {"Houston": 6, "Austin": 4},
+                "timezone": {"America/New_York": 14, "America/Chicago": 12, "America/Los_Angeles": 6, "UTC": 3},
+                "tier": {"高端": 21, "主流": 11, "低端": 3},
+                "os_version": {"18.1": 18},
+                "device": {"mobile": 26, "desktop": 9},
+                "screen": {"430x932": 15, "1920x1080": 9},
+                "country": {"US": 34, "PR": 1},
+                "isp": {"Comcast": 15, "AT&T": 12},
+                "ip_type": {"ISP": 31, "BUSINESS": 4},
+                "language": {"en-US": 35},
+                "placement": {"Facebook_Feed": 25, "Instagram_Feed": 10},
+                "avg_dwell_s": 78.5,
+                "scroll_75_share": 0.62,
+            }
+        },
+        "unregistered_ads": [{"ad_id": "ad_unreg_01", "ad_name": "Wild_NoCode_Ad", "clicks": 20, "visitors": 18}],
+        "missing_param_ads": [{"ad_id": "ad_miss_02", "ad_name": "Broken_UTM_Ad", "clicks": 16, "visitors": 0}],
+        "untagged_visitors": {"count": 15, "total_fb_visitors": 100},
+        "orders_ledger": [
+            {
+                "order_id": "WP_ORD_301",
+                "created_at_gmt": "2026-11-21T19:00:00Z",
+                "status": "processing",
+                "country": "US",
+                "state": "TX",
+                "zip_prefix": "770",
+                "subtotal_cents": 14900,
+                "shipping_cents": 1000,
+                "total_cents": 15900,
+                "attributed_cr_code": "C0301",
+                "is_test_hint": False,
+                "items": [{"sku": "RT40", "qty": 1, "price_cents": 14900}],
+            },
+            {
+                "order_id": "WP_ORD_TEST_999",
+                "created_at_gmt": "2026-11-21T19:10:00Z",
+                "status": "completed",
+                "country": "US",
+                "total_cents": 100,
+                "attributed_cr_code": "UNREG",
+                "is_test_hint": True,
+                "items": [{"sku": "RT40", "qty": 1, "price_cents": 100}],
+            },
+        ],
+    }
+
+    r_pull = gh.post("/api/store/s0008/pull-bridge", json={"bridge_payload": sample_pull_payload})
+    assert r_pull.status_code == 200, r_pull.text
+    pj = r_pull.json()
+    assert pj["catalog_creatives_synced"] == 3
+    assert pj["truth_creatives_synced"] == 3
+    assert pj["orders_ingested"] == 2
+    assert pj["bridge_alerts"]["untagged_alert"] is True
+    assert pj["bridge_alerts"]["untagged_share_pct"] == 15.0
+
+    # Verify DB invariants: no fake `s0008_UNREG` row, test order scrubbed, cents converted accurately
+    con = connect_db(app.state.settings.db_path)
+    try:
+        assert con.execute("SELECT 1 FROM creatives_vault WHERE global_cr_id LIKE '%UNREG%'").fetchone() is None
+        o_real = con.execute("SELECT gross_paid_usd, attributed_cr_id, is_internal_test FROM unified_orders WHERE order_id = 'WP_ORD_301'").fetchone()
+        o_test = con.execute("SELECT attributed_cr_id, is_internal_test FROM unified_orders WHERE order_id = 'WP_ORD_TEST_999'").fetchone()
+        assert float(o_real["gross_paid_usd"]) == 159.0
+        assert o_real["attributed_cr_id"] == "s0008_C0301"
+        assert int(o_real["is_internal_test"]) == 0
+        assert o_test["attributed_cr_id"] is None
+        assert int(o_test["is_internal_test"]) == 1
+    finally:
+        con.close()
+
+    # Check Horse-Race War Room rendering & exact formulas
+    war = gh.get("/api/horse-race/war-room").json()
+    by_id = {x["global_cr_id"]: x for x in war["all_scored_creatives"]}
+
+    c301 = by_id["s0008_C0301"]
+    assert c301["spend_usd"] == 23.5
+    assert c301["paid_revenue_usd"] == 159.0
+    assert c301["store_valid_visitors"] == 35
+    assert c301["store_intent"] == {"high": 3, "mid": 9, "low": 23, "invalid": 5}
+    assert c301["store_checkout"] == 4
+    assert c301["store_cashier"] == 2
+    assert c301["store_orders"] == 1
+    assert c301["clean_visit_rate_pct"] == 83.3  # 35 / 42 * 100
+    assert c301["b2b_persona_score"] >= 65.0
+    assert c301["cpqi_usd"] == round(23.5 / 4, 2)  # $23.50 / 4 checkout = $5.88
+    assert c301["lift_vs_site"] > 1.0
+    assert c301["store_profiles_15d"]["avg_dwell_s"] == 78.5
+
+    # Two-stage cashier diagnosis: C0302 (`checkout=8, cashier=2 -> 25% < 50%`)
+    c302 = by_id["s0008_C0302"]
+    assert c302["cashier_diagnosis"] is not None
+    assert c302["cashier_diagnosis"]["code"] == "CHECKOUT_TO_CASHIER_DROP"
+    assert "站内结账页跳收银台桥接流失" in c302["cashier_diagnosis"]["label_cn"]
+
+    # Two-stage cashier diagnosis + shield: C0303 (`cashier=6, orders=0 -> MUST NOT blacklist!`)
+    c303 = by_id["s0008_C0303"]
+    assert c303["cashier_diagnosis"] is not None
+    assert c303["cashier_diagnosis"]["code"] == "CASHIER_TO_PAID_DROP"
+    assert "严禁误杀好素材" in c303["cashier_diagnosis"]["label_cn"]
+    assert c303["can_blacklist"] is False
+
+    # Missing-param / UNREG alerts & periodic report bottleneck injection
+    assert war["bridge_alerts"]["has_any_alert"] is True
+    assert war["bridge_alerts"]["total_unreg_ads"] >= 1
+    assert war["bridge_alerts"]["total_missing_param_ads"] == 1
+    assert len(war["cashier_bottleneck_alerts"]) == 2
+
+    rpt = gh.post("/api/reports/generate", json={"report_type": "DAILY"}).json()["report"]
+    assert len(rpt["sql_truth"]["cashier_bottleneck_alerts"]) == 2
+    assert "站内结账页跳收银台桥接流失" in rpt["markdown_body"] or "客户已进收银台但未付成" in rpt["markdown_body"]
+
+
+def test_3_offline_checkpoint_export_v1_and_peptide_hq_csv(bridge_env):
+    """Offline fallback: `Creatives\\Export` (`format: 1`, `range`/`all`/`current_version`) JSON & `peptide-hq` cross-store CSV."""
+    app, _ = bridge_env
+    gh = _login(app, "GH", "buyer123")
+
+    # 1) `Creatives\Export` v1 JSON
+    export_v1 = {
+        "format": 1,
+        "site": "s0008",
+        "range": {
+            "from": "2026-11-18",
+            "to": "2026-11-22",
+            "rows": [
+                {
+                    "cr_code": "C0401",
+                    "spend_cents": 3100,
+                    "sales_cents": 21900,
+                    "clicks": 30,
+                    "visitors": 28,
+                    "valid_visitors": 26,
+                    "intent": {"high": 4, "mid": 6, "low": 16, "invalid": 2},
+                    "add_to_cart": 5,
+                    "checkout": 3,
+                    "cashier": 2,
+                    "orders": 1,
+                }
+            ],
+            "profiles": {
+                "C0401": {
+                    "device": {"desktop": 12, "mobile": 14},
+                    "tier": {"高端": 16, "主流": 10},
+                    "timezone": {"America/New_York": 20, "America/Chicago": 6},
+                    "avg_dwell_s": 92.0,
+                    "scroll_75_share": 0.70,
+                }
+            },
+        },
+        "all": {"rows": []},
+        "current_version": {"rows": []},
+    }
+    up_json = gh.post(
+        "/api/store/import-export",
+        data={"site_id": "s0008"},
+        files={"file": ("checkpoint_export_v1.json", json.dumps(export_v1).encode("utf-8"), "application/json")},
+    )
+    assert up_json.status_code == 200, up_json.text
+    assert up_json.json()["truth_creatives_synced"] == 1
+
+    # 2) `peptide-hq` cross-store CSV (contains s0008 + s0009; only s0008 imported when site_id=s0008)
+    hq_csv = (
+        "site_id,cr_code,visitors,valid_visitors,intent_high,intent_mid,add_to_cart,checkout,cashier,orders,spend_cents,sales_cents\n"
+        "s0008,C0402,44,39,5,8,7,5,4,2,5200,39800\n"
+        "s0009,C0999,20,18,1,2,1,1,0,0,1500,0\n"
+    ).encode("utf-8")
+    up_csv = gh.post(
+        "/api/store/import-export",
+        data={"site_id": "s0008"},
+        files={"file": ("peptide_hq_board.csv", hq_csv, "text/csv")},
+    )
+    assert up_csv.status_code == 200, up_csv.text
+
+    con = connect_db(app.state.settings.db_path)
+    try:
+        c401 = con.execute("SELECT store_spend_usd, store_sales_usd, store_valid_visitors_cnt FROM creatives_vault WHERE global_cr_id = 's0008_C0401'").fetchone()
+        c402 = con.execute("SELECT store_spend_usd, store_sales_usd, store_cashier_cnt, store_orders_cnt FROM creatives_vault WHERE global_cr_id = 's0008_C0402'").fetchone()
+        c999 = con.execute("SELECT 1 FROM creatives_vault WHERE global_cr_id = 's0008_C0999'").fetchone()
+        assert float(c401["store_spend_usd"]) == 31.0 and float(c401["store_sales_usd"]) == 219.0 and int(c401["store_valid_visitors_cnt"]) == 26
+        assert float(c402["store_spend_usd"]) == 52.0 and float(c402["store_sales_usd"]) == 398.0 and int(c402["store_cashier_cnt"]) == 4 and int(c402["store_orders_cnt"]) == 2
+        assert c999 is None
+    finally:
+        con.close()
+
+
+def test_4_tech_bridge_config_health_and_strict_zero_financial_rbac(bridge_env, monkeypatch):
+    """DoD #2 (TECH RBAC):
+    - TECH configures site URL & rotates secret, tests live HMAC connectivity, triggers sync, and views health + leak counts.
+    - ZERO financial tokens (`$`, `spend`, `sales`, `revenue`, `profit`, `cogs`, `gross_paid`, `roas`) anywhere in TECH responses!
+    - TECH gets 403 on all business/financial endpoints; BUYER gets 403 on TECH bridge config endpoints!
+    """
+    app, _ = bridge_env
+    tech = _login(app, "tech", "tech888")
+    gh = _login(app, "GH", "buyer123")
+
+    # BUYER must be 403 on TECH bridge config/test/sync
+    assert gh.post("/api/tech/sites/s0008/bridge-config", json={"store_api_base_url": "https://x.test"}).status_code == 403
+    assert gh.post("/api/tech/sites/s0008/bridge-test").status_code == 403
+    assert gh.post("/api/tech/sites/s0008/bridge-sync").status_code == 403
+
+    # TECH must be 403 on all financial / business routes
+    assert tech.get("/api/workbench").status_code == 403
+    assert tech.get("/api/horse-race/war-room").status_code == 403
+    assert tech.post("/api/store/s0008/pull-bridge", json={}).status_code == 403
+    assert tech.get("/api/admin/overview-charts").status_code == 403
+
+    # TECH updates site bridge URL + secret
+    secret = "rotated_secret_xyz"
+    r_cfg = tech.post(
+        "/api/tech/sites/s0008/bridge-config",
+        json={"store_api_base_url": "https://vialcove.example.com", "store_api_hmac_secret": secret},
+    )
+    assert r_cfg.status_code == 200
+    assert r_cfg.json()["secret_updated"] is True
+    assert secret not in r_cfg.text
+
+    def _mock_live(method, url, **kwargs):
+        req = httpx.Request(method, url)
+        if ROUTE_OPTIONS in url:
+            return httpx.Response(
+                200,
+                request=req,
+                json={"vocab": {"hook": ["冷链纯度"], "fmt": ["单图"], "angle": ["纯度"], "lang": ["英文"]}, "landing_pages": [{"type": "HOME", "url": "https://www.vialcove.com/", "label": "首页"}]},
+            )
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "range_board": [{"cr_code": "C0501", "spend_cents": 9900, "sales_cents": 49900, "visitors": 30, "valid_visitors": 28}],
+                "unregistered_ads": [{"ad_id": "ad_x", "ad_name": "Wild", "clicks": 10, "visitors": 8}],
+                "missing_param_ads": [{"ad_id": "ad_y", "ad_name": "Miss", "clicks": 12, "visitors": 0}],
+                "untagged_visitors": {"count": 12, "total_fb_visitors": 80},
+            },
+        )
+
+    monkeypatch.setattr(httpx, "request", _mock_live)
+
+    r_test = tech.post("/api/tech/sites/s0008/bridge-test")
+    assert r_test.status_code == 200 and r_test.json()["ok"] is True
+
+    r_sync = tech.post("/api/tech/sites/s0008/bridge-sync", json={"days": 7})
+    assert r_sync.status_code == 200 and r_sync.json()["ok"] is True
+    assert r_sync.json()["missing_param_ads_count"] == 1
+    assert r_sync.json()["untagged_alert"] is True
+
+    r_ov = tech.get("/api/tech/overview")
+    assert r_ov.status_code == 200
+    ov = r_ov.json()
+    s8_health = next(s for s in ov["sites_tech_health"] if s["site_id"] == "s0008")
+    assert s8_health["bridge_mode"] == "LIVE_BRIDGE"
+    assert s8_health["bridge_last_status"] == "OK"
+    assert s8_health["bridge_last_latency_ms"] is not None
+    assert s8_health["missing_param_ads_count"] == 1
+    assert s8_health["untagged_alert"] is True
+
+    # Strict zero-financial guarantee across EVERY TECH endpoint response!
+    for resp_obj in (r_cfg.json(), r_test.json(), r_sync.json(), ov):
+        raw_low = json.dumps(resp_obj, ensure_ascii=False).lower()
+        assert secret not in raw_low
+        for restricted in ("$", "spend", "sales", "revenue", "profit", "cogs", "gross_paid", "roas"):
+            assert restricted not in raw_low, f"TECH leak '{restricted}' in response!"
+
+
+def test_5_peptide_core_0_34_13_verbatim_spec_parity(bridge_env, monkeypatch):
+    """End-to-end verbatim contract test against official `peptide-core 0.34.13` (`AdBrain接口文档.html` §1–§9):
+    1) One-click `{"stores": [...]}` JSON import + `X-AdBrain-Site: korgavex.com` + `/wp-json/peptide/v1/adbrain/` URL + `?rest_route=` fallback;
+    2) `GET options` list `vocab` + `store_timezone` + `landing_pages` whitelist;
+    3) `POST creatives/issue` with `409 in_progress` retry, `code`, `suggested_ad_name`, `warnings`;
+    4) `POST creatives/update-landing` (`{"code": ...}`) + `lp_ver: ""` clearing;
+    5) `POST creatives/relink-ad` (`{"ad_id": "120211234567890123", "code": "C0123"}`) + non-numeric `ad_id` guard;
+    6) `GET pull` (`120s` timeout, >62d chunking, `ads_map[].code`, nested `range_board.{rows,total,profiles,untagged_visitors,paid_visitors,missing_param_ads}`, `behavior`, `orders_ledger[].{customer_hash,postcode_prefix,line_total_cents,is_test_hint}`).
+    """
+    app, _ = bridge_env
+    tech = _login(app, "tech", "tech888")
+    admin = _login(app, "admin", "peptides888")
+    lm = _login(app, "LM", "buyer123")
+
+    secret_hex = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    hq_config_json = json.dumps(
+        {
+            "stores": [
+                {
+                    "store": "老毛",
+                    "site": "korgavex.com",
+                    "base_url": "https://www.korgavex.com/wp-json/peptide/v1/adbrain/",
+                    "secret": secret_hex,
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+    seen_calls: list[dict[str, Any]] = []
+    issue_attempts = {"n": 0}
+    simulate_wpjson_html_block = {"on": True}
+
+    def _verbatim_wp_03413(method, url, content=None, headers=None, timeout=None, **kwargs):
+        hdrs = dict(headers or {})
+        raw_bytes = content or b""
+        seen_calls.append(
+            {
+                "method": method,
+                "url": url,
+                "content": raw_bytes,
+                "headers": hdrs,
+                "timeout": timeout,
+            }
+        )
+        req = httpx.Request(method, url)
+
+        # Simulate §10 Nginx blocking `/wp-json/` with HTML 404 on the very first call -> client must fallback to `/?rest_route=`!
+        if simulate_wpjson_html_block["on"] and "/wp-json/" in url:
+            simulate_wpjson_html_block["on"] = False
+            return httpx.Response(404, request=req, text="<html><body>404 Not Found</body></html>", headers={"Content-Type": "text/html"})
+
+        # Verify exact §2 & §9 HMAC signature on the server side!
+        assert hdrs["X-AdBrain-Site"] == "korgavex.com"
+        assert 16 <= len(hdrs["X-AdBrain-Nonce"]) <= 64
+        # Determine canonical route `/peptide/v1/adbrain/{path}` (without domain, `/wp-json`, or query!)
+        if "rest_route=" in url:
+            route_part = url.split("rest_route=", 1)[1].split("&", 1)[0]
+        else:
+            sub = url.split("/wp-json/peptide/v1/adbrain/", 1)[1].split("?", 1)[0]
+            route_part = "/peptide/v1/adbrain/" + sub
+        canonical = "\n".join(
+            [
+                method.upper(),
+                route_part,
+                hdrs["X-AdBrain-Time"],
+                hdrs["X-AdBrain-Nonce"],
+                hashlib.sha256(raw_bytes).hexdigest(),
+            ]
+        )
+        expected_sig = hmac.new(secret_hex.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+        assert hdrs["X-AdBrain-Sign"] == expected_sig, f"Bad HMAC on {url}: route={route_part}"
+
+        if route_part.endswith("/options"):
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "ok": True,
+                    "store_timezone": "America/New_York",
+                    "home_url": "https://www.korgavex.com/",
+                    "url_template": "utm_source={{site_source_name}}&utm_medium=paid&utm_campaign={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}&placement={{placement}}&ad_name={{ad.name}}",
+                    "vocab": [
+                        {"attr": "hook", "value": "lab", "label": "检测报告", "required": True},
+                        {"attr": "fmt", "value": "image", "label": "单图", "required": True},
+                        {"attr": "angle", "value": "trust", "label": "信任", "required": True},
+                        {"attr": "lang", "value": "en", "label": "英文", "required": False},
+                    ],
+                    "landing_pages": [
+                        {"url": "https://www.korgavex.com/", "label": "首页", "group": "home"},
+                        {"url": "https://www.korgavex.com/shop/", "label": "商店列表", "group": "shop"},
+                    ],
+                },
+            )
+
+        if route_part.endswith("/creatives/issue"):
+            issue_attempts["n"] += 1
+            body_j = json.loads(raw_bytes.decode("utf-8"))
+            assert 1 <= len(body_j["idempotency_key"]) <= 128
+            if issue_attempts["n"] == 1:
+                return httpx.Response(409, request=req, json={"ok": False, "code": "in_progress", "message": "Idempotency key in progress"})
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "idempotent_replay": False,
+                    "ok": True,
+                    "code": "C0123",
+                    "tracking_url": "https://www.korgavex.com/shop/?cr=C0123&utm_source={{site_source_name}}&lp_ver=v2",
+                    "suggested_ad_name": "C0123_hook-lab_fmt-image_angle-trust_lang-en",
+                    "landing_url": "https://www.korgavex.com/shop/",
+                    "landing_label": "商店列表",
+                    "lp_ver": "v2",
+                    "attrs": {"hook": "lab", "fmt": "image", "angle": "trust", "lang": "en"},
+                    "attr_notes": [{"attr": "hook", "given": "检测报告", "used": "lab", "how": "label"}],
+                    "thumb_url": "https://www.korgavex.com/wp-content/uploads/c0123-150x150.jpg",
+                    "warnings": ["want_code_taken"],
+                },
+            )
+
+        if route_part.endswith("/creatives/update-landing"):
+            body_j = json.loads(raw_bytes.decode("utf-8"))
+            assert body_j.get("code") == "C0123", f"Expected 'code' in update-landing, got {body_j}"
+            assert "cr_code" not in body_j
+            lp_v = body_j.get("lp_ver", "v2")
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "ok": True,
+                    "code": "C0123",
+                    "landing_url": body_j.get("landing_url") or "https://www.korgavex.com/",
+                    "landing_label": "首页" if not body_j.get("landing_url") else "商店列表",
+                    "lp_ver": lp_v,
+                    "tracking_url": f"https://www.korgavex.com/shop/?cr=C0123{('&lp_ver=' + lp_v) if lp_v else ''}",
+                },
+            )
+
+        if route_part.endswith("/creatives/relink-ad"):
+            body_j = json.loads(raw_bytes.decode("utf-8"))
+            assert body_j == {"ad_id": "120211234567890123", "code": "C0123"}
+            return httpx.Response(200, request=req, json={"ok": True, "ad_id": "120211234567890123", "code": "C0123"})
+
+        if route_part.endswith("/pull"):
+            assert timeout is not None and float(timeout) >= 120.0
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "ok": True,
+                    "store_timezone": "America/New_York",
+                    "from": "2026-11-01",
+                    "to": "2026-11-21",
+                    "mode": "last",
+                    "partial": False,
+                    "creatives_catalog": [
+                        {
+                            "code": "C0123",
+                            "status": "active",
+                            "attrs": {"hook": "lab", "fmt": "image", "angle": "trust", "lang": "en"},
+                            "note": "Korgavex 主推图",
+                            "thumb_url": "https://www.korgavex.com/wp-content/uploads/c0123-150x150.jpg",
+                            "landing_url": "https://www.korgavex.com/shop/",
+                            "lp_ver": "v2",
+                            "created_at": "2026-11-01T12:00:00Z",
+                        }
+                    ],
+                    "ads_map": [
+                        {
+                            "ad_id": "120211234567890123",
+                            "code": "C0123",
+                            "ad_name": "C0123_hook-lab",
+                            "adset_id": "1202100001",
+                            "campaign_id": "1202100002",
+                            "first_seen_ms": 1795000000000,
+                            "last_seen_ms": 1795300000000,
+                        }
+                    ],
+                    "unregistered_ads": [
+                        {"ad_id": "120299999999999999", "code": "UNREG", "ad_name": "Wild_Ad", "spend_cents": 1800, "link_clicks": 15}
+                    ],
+                    "range_board": {
+                        "rows": [
+                            {
+                                "code": "C0123",
+                                "visitors": 80,
+                                "valid_visitors": 72,
+                                "intent": {"high": 10, "mid": 22, "low": 40, "invalid": 8},
+                                "add_to_cart": 14,
+                                "checkout": 9,
+                                "cashier": 7,
+                                "orders": 3,
+                                "sales_cents": 29397,
+                                "spend_cents": 8500,
+                                "impressions": 4200,
+                                "link_clicks": 88,
+                                "behavior": {"avg_dwell_s": 84.2, "avg_pv": 3.1, "scroll_75_share": 0.68},
+                            },
+                            {
+                                "code": "UNREG",
+                                "visitors": 12,
+                                "valid_visitors": 10,
+                                "intent": {"high": 0, "mid": 2, "low": 8, "invalid": 2},
+                                "add_to_cart": 1,
+                                "checkout": 0,
+                                "cashier": 0,
+                                "orders": 0,
+                                "sales_cents": 0,
+                                "spend_cents": 1800,
+                                "impressions": 900,
+                                "link_clicks": 15,
+                                "behavior": {"avg_dwell_s": 19.0, "avg_pv": 1.2, "scroll_75_share": 0.15},
+                            },
+                        ],
+                        "total": {
+                            "code": "*",
+                            "visitors": 92,
+                            "valid_visitors": 82,
+                            "intent": {"high": 10, "mid": 24, "low": 48, "invalid": 10},
+                            "add_to_cart": 15,
+                            "checkout": 9,
+                            "cashier": 7,
+                            "orders": 3,
+                            "sales_cents": 29397,
+                            "spend_cents": 10300,
+                        },
+                        "profiles": {
+                            "C0123": {
+                                "region": {"TX": 24, "FL": 18, "CA": 16},
+                                "device": {"mobile": 52, "desktop": 20},
+                                "source": {"fb": 50, "ig": 22},
+                            },
+                            "total": {"region": {"TX": 28, "FL": 20}},
+                        },
+                        "untagged_visitors": 18,
+                        "paid_visitors": 120,
+                        "missing_param_ads": [{"ad_id": "120288888888888888", "ad_name": "Missing_Param_Ad", "link_clicks": 25, "visitors": 0}],
+                    },
+                    "daily_rows": [
+                        {
+                            "day": "2026-11-21",
+                            "code": "C0123",
+                            "visitors": 40,
+                            "valid_visitors": 36,
+                            "intent": {"high": 5, "mid": 11, "low": 20, "invalid": 4},
+                            "add_to_cart": 7,
+                            "checkout": 5,
+                            "cashier": 4,
+                            "orders": 2,
+                            "sales_cents": 19598,
+                            "spend_cents": 4200,
+                            "impressions": 2100,
+                            "link_clicks": 44,
+                        }
+                    ],
+                    "orders_ledger": [
+                        {
+                            "order_id": 11902,
+                            "created_at_gmt": "2026-11-22T16:29:00Z",
+                            "day_store_tz": "2026-11-22",
+                            "status": "processing",
+                            "currency": "USD",
+                            "subtotal_cents": 9799,
+                            "discount_cents": 0,
+                            "shipping_cents": 0,
+                            "total_cents": 9799,
+                            "refunded_cents": 0,
+                            "payment_method": "repay_card",
+                            "country_code": "US",
+                            "state_code": "TX",
+                            "postcode_prefix": "750",
+                            "customer_hash": "3f1c0a9b7e2d4c6a8b0e1f23",
+                            "is_test_hint": False,
+                            "attributed_cr_code": "C0123",
+                            "attributed_ad_id": "120211234567890123",
+                            "items": [{"sku": "RT40", "product_id": 123, "name": "RT40 Kit", "qty": 1, "line_total_cents": 9799}],
+                        },
+                        {
+                            "order_id": 11903,
+                            "created_at_gmt": "2026-11-22T18:00:00Z",
+                            "day_store_tz": "2026-11-22",
+                            "status": "completed",
+                            "currency": "USD",
+                            "subtotal_cents": 9799,
+                            "discount_cents": 0,
+                            "shipping_cents": 0,
+                            "total_cents": 9799,
+                            "refunded_cents": 0,
+                            "payment_method": "repay_card",
+                            "country_code": "US",
+                            "state_code": "FL",
+                            "postcode_prefix": "009",
+                            "customer_hash": "3f1c0a9b7e2d4c6a8b0e1f23",
+                            "is_test_hint": False,
+                            "attributed_cr_code": "",
+                            "attributed_ad_id": "120211234567890123",
+                            "items": [{"sku": "", "product_id": 555, "name": "Unlabeled Vial", "qty": 1, "line_total_cents": 9799}],
+                        },
+                    ],
+                    "orders_truncated": False,
+                },
+            )
+
+        raise AssertionError(f"Unexpected route {route_part}")
+
+    monkeypatch.setattr(httpx, "request", _verbatim_wp_03413)
+
+    # 1) Import `stores` JSON via TECH endpoint (with auto_test=True -> triggers `/wp-json/` HTML 404 fallback to `/?rest_route=`!)
+    imp = tech.post("/api/tech/bridge/import-stores-json", json={"raw_json": hq_config_json, "auto_create_missing": True, "auto_test": True})
+    assert imp.status_code == 200, imp.text
+    imp_j = imp.json()
+    assert secret_hex not in imp.text
+    assert imp_j["imported_count"] == 1
+    new_sid = imp_j["items"][0]["site_id"]
+    assert imp_j["items"][0]["site"] == "korgavex.com"
+    assert imp_j["items"][0]["test_ok"] is True
+
+    # Subsequent calls go straight to `/wp-json/peptide/v1/adbrain/...` cleanly (and buyer `LM` ("老毛") was auto-bound!)
+    opts = lm.get(f"/api/store/{new_sid}/link-options")
+    assert opts.status_code == 200, opts.text
+    opts_j = opts.json()
+    assert opts_j["hooks"] == ["检测报告"]
+    assert opts_j["store_timezone"] == "America/New_York"
+    assert any(lp["url"] == "https://www.korgavex.com/shop/" for lp in opts_j["landing_pages"])
+    assert seen_calls[-1]["url"] == "https://www.korgavex.com/wp-json/peptide/v1/adbrain/options"
+
+    # 2) Pre-audit + Confirm-link (`409 in_progress` retried automatically -> `C0123`)
+    pre = admin.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": new_sid,
+            "target_country": "US",
+            "post_format": "LINK_CARD",
+            "page_name_used": "Korgavex Supply",
+            "l1_product_line": "冻干瓶组合套盒",
+            "l1_offer_structure": "阶梯批发报价",
+            "l1_target_tier": "诊所/实验室 B2B",
+            "primary_text": "US warehouse lyophilized kits with >=99% HPLC COA verified. Transparent pricing online.",
+            "headline_text": "Lyophilized Kits · >=99% HPLC COA",
+            "description_text": "Tracked Delivery",
+        },
+        files={"file": ("korgavex_ad.png", _make_png(22), "image/png")},
+    )
+    assert pre.status_code == 200, pre.text
+    draft_id = pre.json()["draft_cr_id"]
+
+    iss = admin.post(
+        "/api/creatives/confirm-link",
+        json={
+            "draft_cr_id": draft_id,
+            "overrides": {
+                "hook_tag": "检测报告",
+                "selling_point_tag": "信任",
+                "landing_url": "https://www.korgavex.com/shop/",
+                "lp_ver": "v2",
+                "want_code": "C0500",
+            },
+        },
+    )
+    assert iss.status_code == 200, iss.text
+    iss_j = iss.json()
+    assert issue_attempts["n"] == 2  # Retried 409 in_progress with fresh nonce!
+    assert iss_j["store_cr_code"] == "C0123"
+    assert iss_j["wp_suggested_ad_name"] == "C0123_hook-lab_fmt-image_angle-trust_lang-en"
+    assert iss_j["warnings"] == ["want_code_taken"]
+
+    # 3) Update landing (`{"code": "C0123", ...}` and `lp_ver: ""` clearing)
+    upd = admin.patch(
+        f"/api/creatives/{new_sid}/C0123/landing",
+        json={"landing_url": "https://www.korgavex.com/shop/", "lp_ver": ""},
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["lp_ver"] == ""
+
+    # 4) Relink ad (`{"ad_id": "120211234567890123", "code": "C0123"}` + non-numeric local CSV row skipped remotely)
+    rel = admin.post(
+        f"/api/store/{new_sid}/reclaim-ads",
+        json={
+            "mappings": [
+                {"ad_id": "120211234567890123", "cr_code": "C0123"},
+                {"ad_id": "", "ad_name": "Local_CSV_Campaign_Only", "cr_code": "C0123"},
+            ]
+        },
+    )
+    assert rel.status_code == 200, rel.text
+    assert rel.json()["remote_relinked"] == 1
+    assert rel.json()["skipped_remote_non_numeric"] == ["Local_CSV_Campaign_Only"]
+
+    # 5) Pull >62 days (e.g. days=70 -> auto-chunked into 2 windows <=62d, timeout >=120s)
+    pull_r = tech.post(f"/api/tech/sites/{new_sid}/bridge-sync", json={"days": 70, "mode": "last"})
+    assert pull_r.status_code == 200, pull_r.text
+    pj = pull_r.json()
+    assert pj["catalog_creatives_synced"] == 1
+    assert pj["reclaimed_ads_synced"] == 1
+    assert pj["missing_param_ads_count"] == 1
+    assert pj["untagged_share_pct"] == 15.0  # 18 / 120 * 100
+    assert pj["untagged_alert"] is True
+
+    con = connect_db(app.state.settings.db_path)
+    try:
+        # Ensure `total` (`*`) NEVER created a fake creative row!
+        bad_star = con.execute(
+            "SELECT global_cr_id FROM creatives_vault WHERE site_id = ? AND (store_cr_code IN ('*', 'TOTAL', 'UNREG') OR global_cr_id LIKE '%*%')",
+            (new_sid,),
+        ).fetchall()
+        assert bad_star == []
+
+        cv_row = con.execute(
+            "SELECT store_visitors_cnt, store_valid_visitors_cnt, store_cashier_cnt, store_orders_cnt, store_sales_usd, store_spend_usd, store_profiles_json FROM creatives_vault WHERE global_cr_id = ?",
+            (f"{new_sid}_C0123",),
+        ).fetchone()
+        assert int(cv_row["store_visitors_cnt"]) == 80
+        assert int(cv_row["store_valid_visitors_cnt"]) == 72
+        assert int(cv_row["store_cashier_cnt"]) == 7
+        assert int(cv_row["store_orders_cnt"]) == 3
+        assert float(cv_row["store_sales_usd"]) == 293.97
+        assert float(cv_row["store_spend_usd"]) == 85.0
+        prof_j = json.loads(cv_row["store_profiles_json"])
+        assert prof_j["avg_dwell_s"] == 84.2
+        assert prof_j["avg_pv"] == 3.1
+        assert prof_j["scroll_75_share"] == 0.68
+        assert prof_j["region"]["TX"] == 24.0
+
+        # Verify `orders_ledger` repeat-customer `customer_hash`, `postcode_prefix`, PR AVS detection, and `ad_id` attribution!
+        o1 = con.execute("SELECT customer_hash, zip_code, gross_paid_usd, attributed_cr_id FROM unified_orders WHERE order_id = '11902'").fetchone()
+        o2 = con.execute("SELECT customer_hash, country_code, avs_conflict_flag, attributed_cr_id, items_json FROM unified_orders WHERE order_id = '11903'").fetchone()
+        assert o1["customer_hash"] == "3f1c0a9b7e2d4c6a8b0e1f23"
+        assert o1["zip_code"] == "750"
+        assert float(o1["gross_paid_usd"]) == 97.99
+        assert o1["attributed_cr_id"] == f"{new_sid}_C0123"
+
+        # Same customer repeat order stitched via `ads_map` (`120211234567890123 -> C0123`) + PR 3-digit prefix `009`!
+        assert o2["customer_hash"] == "3f1c0a9b7e2d4c6a8b0e1f23"
+        assert o2["country_code"] == "PR"
+        assert int(o2["avs_conflict_flag"]) == 1
+        assert o2["attributed_cr_id"] == f"{new_sid}_C0123"
+        assert json.loads(o2["items_json"])[0]["sku"] == "PID_555"
+    finally:
+        con.close()
+
+
+def test_6_pc_buyer_ads_1to1_direct_issue_and_links_vault(bridge_env, monkeypatch):
+    """Verify 1:1 `pc-buyer-ads` workflow:
+    - Image/video-cover upload with empty `primary_text` + `auto_issue=1` issues WP `Cxxxx` in 1 step;
+    - Decodes `&amp;` in `landing_pages`, defaults to `/product-category/bestselling/`, sends `hook/fmt/angle/lang/note/from_ad_id`;
+    - Hard-gate banned word still blocks auto-issuance (`issued_result` absent);
+    - `/api/workbench` returns `creatives_vault` with synthesized `tracking_url` on catalog-synced creatives & `bridge_alerts.unregistered_ads` (pruned upon relink).
+    """
+    app, _ = bridge_env
+    tech = _login(app, "tech", "tech888")
+    mg = _login(app, "MG", "buyer123")
+
+    secret = "f76d00d1878d2fe799fc23a68e0ba028a0c6e6b669a1459d3949c456861e7758"
+    tech.post(
+        "/api/tech/sites/s0010/bridge-config",
+        json={
+            "active_clean_domain": "dalhoben.com",
+            "bridge_site_key": "dalhoben.com",
+            "store_api_base_url": "https://www.dalhoben.com/wp-json/peptide/v1/adbrain/",
+            "store_api_hmac_secret": secret,
+        },
+    )
+
+    last_issue_body: dict[str, Any] = {}
+
+    def _mock_dalhoben(method, url, content=None, **kwargs):
+        req = httpx.Request(method, url)
+        if url.endswith("/options"):
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "ok": True,
+                    "store_timezone": "Asia/Shanghai",
+                    "home_url": "https://www.dalhoben.com/",
+                    "vocab": [
+                        {"attr": "hook", "value": "price", "label": "价格", "required": True},
+                        {"attr": "fmt", "value": "vid", "label": "视频", "required": True},
+                        {"attr": "fmt", "value": "img", "label": "单图", "required": True},
+                        {"attr": "angle", "value": "trust", "label": "信任", "required": True},
+                        {"attr": "lang", "value": "en", "label": "英文", "required": False},
+                    ],
+                    "landing_pages": [
+                        {"url": "https://www.dalhoben.com/", "label": "首页", "group": ""},
+                        {"url": "https://www.dalhoben.com/product-category/anti-aging-longevity/", "label": "Anti-Aging &amp; Longevity", "group": "专辑页"},
+                        {"url": "https://www.dalhoben.com/product-category/bestselling/", "label": "Bestselling", "group": "专辑页"},
+                    ],
+                },
+            )
+        if url.endswith("/creatives/issue"):
+            last_issue_body.update(json.loads((content or b"{}").decode("utf-8")))
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "ok": True,
+                    "code": "C0009",
+                    "tracking_url": "https://www.dalhoben.com/product-category/bestselling/?cr=C0009&utm_source={{site_source_name}}",
+                    "suggested_ad_name": "C0009_hook-price_fmt-vid_angle-trust_lang-en",
+                    "landing_url": "https://www.dalhoben.com/product-category/bestselling/",
+                    "landing_label": "专辑页：Bestselling",
+                    "lp_ver": "",
+                    "relinked": True,
+                    "from_ad_id": last_issue_body.get("from_ad_id") or "",
+                    "warnings": [],
+                },
+            )
+        if "/pull" in url:
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "ok": True,
+                    "store_timezone": "Asia/Shanghai",
+                    "creatives_catalog": [
+                        {
+                            "code": "C0002",
+                            "attrs": {"hook": "price", "fmt": "img", "angle": "trust", "lang": "en"},
+                            "landing_url": "https://www.dalhoben.com/product-category/bestselling/",
+                            "lp_ver": "",
+                            "thumb_url": "https://www.dalhoben.com/wp-content/uploads/c0002.png",
+                            "note": "黑五主图",
+                            "created_at": 1794581063,
+                        }
+                    ],
+                    "unregistered_ads": [
+                        {"ad_id": "120252510998640294", "code": "", "ad_name": "", "first_seen_ms": 1794689515258, "spend_cents": 0}
+                    ],
+                    "range_board": {"rows": [], "profiles": {}, "untagged_visitors": 0, "paid_visitors": 10, "missing_param_ads": []},
+                },
+            )
+        raise AssertionError(f"Unexpected {url}")
+
+    monkeypatch.setattr(httpx, "request", _mock_dalhoben)
+
+    # Pull catalog + 1 unregistered ad
+    mg.post("/api/store/s0010/pull-bridge", json={"days": 7})
+    wb1 = mg.get("/api/workbench?site_id=s0010").json()
+    assert wb1["store_link_options"]["default_landing_url"] == "https://www.dalhoben.com/product-category/bestselling/"
+    assert any(lp["label"] == "Anti-Aging & Longevity" for lp in wb1["store_link_options"]["landing_pages"])
+    c0002 = next(c for c in wb1["creatives_vault"] if c["store_cr_code"] == "C0002")
+    assert c0002["hook_tag"] == "价格" and c0002["format_tag"] == "单图" and c0002["selling_point_tag"] == "信任"
+    assert c0002["tracking_url"].startswith("https://www.dalhoben.com/product-category/bestselling/?cr=C0002&")
+    s10_obj = next(s for s in wb1["sites"] if s["site_id"] == "s0010")
+    assert len(s10_obj["bridge_alerts"]["unregistered_ads"]) == 1
+
+    # 1-click direct issue with video cover + empty primary_text + `from_ad_id` backfill!
+    r_one = mg.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0010",
+            "media_type": "VIDEO",
+            "primary_text": "",
+            "hook_tag": "price",
+            "format_tag": "vid",
+            "selling_point_tag": "trust",
+            "lang_tag": "en",
+            "landing_url": "https://www.dalhoben.com/product-category/bestselling/",
+            "store_remark": "视频封面直出",
+            "from_ad_id": "120252510998640294",
+            "auto_issue": "1",
+        },
+        files={"file": ("cover.png", _make_png(55), "image/png")},
+    )
+    assert r_one.status_code == 200, r_one.text
+    rj = r_one.json()
+    assert rj["issued_result"]["store_cr_code"] == "C0009"
+    assert last_issue_body["attrs"] == {"hook": "price", "fmt": "vid", "angle": "trust", "lang": "en"}
+    assert last_issue_body["landing_url"] == "https://www.dalhoben.com/product-category/bestselling/"
+    assert last_issue_body["note"] == "视频封面直出"
+    assert last_issue_body["from_ad_id"] == "120252510998640294"
+
+    # Unregistered ad `120252510998640294` was pruned automatically after `relinked: True`!
+    wb2 = mg.get("/api/workbench?site_id=s0010").json()
+    s10_after = next(s for s in wb2["sites"] if s["site_id"] == "s0010")
+    assert s10_after["bridge_alerts"]["unregistered_ads"] == []
+
+
+def test_two_stage_configurable_brand_and_blue_v_exclusivity(bridge_env, monkeypatch):
+    """Verify both Stage 1 (multi-store shared `VialCove` brand across distinct Meta domains)
+    and Stage 2 (per-buyer configurable Blue-V brand with `enforce_exclusive_brand=1`).
+    """
+    from app.ai.llm_router import LLMRouter
+
+    app, _ = bridge_env
+    adm = _login(app, "admin", "peptides888")
+    mg = _login(app, "MG", "buyer123")
+    gh = _login(app, "GH", "buyer123")
+
+    # Stage 1: Admin configures all sites to shared customer brand `VialCove` (`enforce_exclusive_brand=0`),
+    # while Meta cloak domains differ (`dalhoben.com` vs `lumornea.com`).
+    for sid, dom in [
+        ("s0001", "vialcove-main.com"),
+        ("s0006", "sarnovea.com"),
+        ("s0007", "rovkazar.com"),
+        ("s0008", "lumornea.com"),
+        ("s0009", "korgavex.com"),
+        ("s0010", "dalhoben.com"),
+    ]:
+        r_cfg = adm.post(
+            "/api/admin/sites",
+            json={
+                "site_id": sid,
+                "current_brand_name": "VialCove",
+                "active_clean_domain": f"https://www.{dom}/",
+                "enforce_exclusive_brand": 0,
+            },
+        )
+        assert r_cfg.status_code == 200, r_cfg.text
+
+    wb_shared = mg.get("/api/workbench?site_id=s0010").json()
+    s10_shared = next(s for s in wb_shared["sites"] if s["site_id"] == "s0010")
+    assert s10_shared["current_brand_name"] == "VialCove"
+    assert s10_shared["active_clean_domain"] == "dalhoben.com"
+    assert s10_shared["enforce_exclusive_brand"] == 0
+
+    # Even if Vision LLM tries to compare creative Logo against domain `Dalhoben`, pre-audit suppresses it!
+    monkeypatch.setattr(LLMRouter, "public_status", lambda self, is_admin=False: {"active": True, "provider": "mock"})
+    monkeypatch.setattr(
+        LLMRouter,
+        "generate_json",
+        lambda self, prompt, image_bytes=None, reasoning_effort="low": {
+            "hard_gate_violations": [
+                {
+                    "code": "BRAND_MISMATCH",
+                    "match": "VialCove PEPTIDES",
+                    "reason": "图片大桶上的品牌Logo写的是 VialCove PEPTIDES，但当前站点域名是 Dalhoben (dalhoben.com)",
+                }
+            ],
+            "detected_features": ["FORMAT_LINK_CARD"],
+            "visual_motif": "KIT_10VIAL",
+        },
+    )
+
+    r_pass_shared = mg.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0010",
+            "primary_text": "VialCove 10-Vial Lyophilized Kit · >=99% HPLC COA · Shop Direct",
+            "headline_text": "VialCove Lab Supply",
+        },
+        files={"file": ("vialcove_kit.png", _make_png(71), "image/png")},
+    )
+    assert r_pass_shared.status_code == 200, r_pass_shared.text
+    assert r_pass_shared.json()["verdict"] != "HARD_GATE_BLOCK"
+    assert r_pass_shared.json()["hard_gate_violations"] == []
+
+    # Stage 2: Admin switches `s0010` (MG) to dedicated Blue-V brand `AuraPept` (`enforce_exclusive_brand=1`),
+    # while `s0008` (GH) stays on `VialCove`.
+    r_bluev = adm.post(
+        "/api/admin/sites",
+        json={
+            "site_id": "s0010",
+            "current_brand_name": "AuraPept",
+            "active_clean_domain": "dalhoben.com",
+            "enforce_exclusive_brand": 1,
+        },
+    )
+    assert r_bluev.status_code == 200
+
+    # Also test when `DEPRECATED_BRAND_WORD` lexicon rule is toggled OFF (just like live co-brand transition DB):
+    con = connect_db(app.state.settings.db_path)
+    try:
+        con.execute("UPDATE compliance_and_brand_lexicon SET is_active = 0 WHERE entry_type = 'DEPRECATED_BRAND_WORD'")
+        con.commit()
+    finally:
+        con.close()
+
+    # Reset mock LLM to return no vision errors so we test deterministic lexicon/brand governance cleanly
+    monkeypatch.setattr(
+        LLMRouter,
+        "generate_json",
+        lambda self, prompt, image_bytes=None, reasoning_effort="low": {"hard_gate_violations": []},
+    )
+
+    # 2a) `s0010` uploading `AuraPept` creative on `dalhoben.com` -> PASSES!
+    r_aura_ok = mg.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0010",
+            "primary_text": "AuraPept 10-Vial Lyophilized Kit · >=99% HPLC COA · Shop Direct",
+            "headline_text": "AuraPept Official",
+        },
+        files={"file": ("aurapept_ok.png", _make_png(72), "image/png")},
+    )
+    assert r_aura_ok.status_code == 200
+    assert r_aura_ok.json()["verdict"] != "HARD_GATE_BLOCK"
+
+    # 2b) `s0010` accidentally uploading leftover `VialCove` creative -> HARD BLOCKED (`BRAND_MISMATCH`)!
+    r_leftover_vc = mg.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0010",
+            "primary_text": "VialCove 10-Vial Kit · >=99% HPLC COA",
+            "headline_text": "VialCove Supply",
+        },
+        files={"file": ("leftover_vc.png", _make_png(73), "image/png")},
+    )
+    assert r_leftover_vc.status_code == 200
+    vc_viols = r_leftover_vc.json()["hard_gate_violations"]
+    assert r_leftover_vc.json()["verdict"] == "HARD_GATE_BLOCK"
+    assert len(vc_viols) == 1 and vc_viols[0]["code"] == "BRAND_MISMATCH"
+
+    # 2c) `s0008` (GH, still on `VialCove`) accidentally using MG's `AuraPept` creative -> HARD BLOCKED (`CROSS_SITE_BRAND_LEAK`)!
+    r_cross_leak = gh.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0008",
+            "primary_text": "AuraPept 10-Vial Kit · >=99% HPLC COA",
+            "headline_text": "Direct Lab Supply",
+        },
+        files={"file": ("cross_aura.png", _make_png(74), "image/png")},
+    )
+    assert r_cross_leak.status_code == 200
+    leak_viols = r_cross_leak.json()["hard_gate_violations"]
+    assert r_cross_leak.json()["verdict"] == "HARD_GATE_BLOCK"
+    assert any(v["code"] == "CROSS_SITE_BRAND_LEAK" and v["match"].lower() == "aurapept" for v in leak_viols)
+
+
+

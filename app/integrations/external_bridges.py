@@ -10,7 +10,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
+from ..config.dynamic_registry import (
+    ACCOUNT_STATUS_LABELS_CN,
+    DynamicRegistry,
+    is_account_operable,
+    normalize_account_status,
+    utc_now_iso,
+)
 from ..settings import AppSettings
 
 
@@ -182,11 +188,15 @@ def generate_vendor_topup_sheet(con: sqlite3.Connection) -> dict[str, Any]:
     total_payable = 0.0
     for r in rows:
         d = dict(r)
+        acc_st = normalize_account_status(d.get("account_status"))
+        d["account_status"] = acc_st
+        d["account_status_cn"] = ACCOUNT_STATUS_LABELS_CN.get(acc_st, acc_st)
+        d["account_is_operable"] = is_account_operable(acc_st)
         spent = spend_by_acc.get(d["ad_account_id"], 0.0) + float(d["unexported_burn_usd"] or 0.0)
         est_balance = round(max(0.0, float(d["total_topup_usd"] or 0.0) - spent), 2)
         d["spent_usd"] = round(spent, 2)
         d["est_balance_usd"] = est_balance
-        if d["account_status"] == "ACTIVE":
+        if acc_st == "ACTIVE":
             target_buffer = float(d["daily_budget_cap_usd"] or 250.0) * 2.0
             suggest_topup = max(0.0, round((target_buffer - est_balance) / 50.0) * 50.0)
         else:

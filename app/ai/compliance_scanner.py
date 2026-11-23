@@ -56,7 +56,7 @@ def scan_deterministic_compliance_and_duplicates(
             FROM creatives_vault c
             LEFT JOIN sites s ON s.site_id = c.site_id
             WHERE c.store_cr_code IS NOT NULL
-              AND c.lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED')
+              AND c.lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')
             """
         ).fetchall()
 
@@ -186,6 +186,10 @@ def scan_deterministic_compliance_and_duplicates(
             }
         )
 
+    site = reg.get_site(site_id) if site_id else None
+    cur_brand = str((site or {}).get("current_brand_name") or "").strip()
+    seen_brand_blocks: set[str] = set()
+
     # ---- 3. Dynamic Compliance & Deprecated/Peer Brand Lexicon ----
     lexicon = reg.list_lexicon(site_id=site_id, active_only=True)
     for entry in lexicon:
@@ -200,6 +204,11 @@ def scan_deterministic_compliance_and_duplicates(
         except re.error:
             m = re.search(re.escape(pat), target_haystack, re.IGNORECASE)
         if m:
+            matched_low = m.group(0).strip().lower()
+            if etype == "DEPRECATED_BRAND_WORD":
+                if cur_brand and matched_low == cur_brand.lower():
+                    continue
+                seen_brand_blocks.add(matched_low)
             item = {
                 "code": etype,
                 "match": m.group(0),
@@ -211,17 +220,38 @@ def scan_deterministic_compliance_and_duplicates(
                 soft_penalties.append(item)
 
     # ---- 4. Sibling-Site Brand Leak & Active Promo Integrity (when `site_id` is provided) ----
-    site = reg.get_site(site_id) if site_id else None
     if site:
+        exclusive_on = bool(int(site.get("enforce_exclusive_brand") or 0))
+        # If this site switched to its own dedicated Blue-V brand (not VialCove) with `enforce_exclusive_brand=1`,
+        # catch accidental leftover shared `VialCove` text/OCR on this site's creatives!
+        if (
+            exclusive_on
+            and cur_brand
+            and cur_brand.lower() != "vialcove"
+            and "vialcove" not in seen_brand_blocks
+            and re.search(r"\bvialcove\b", text_blob, re.I)
+        ):
+            seen_brand_blocks.add("vialcove")
+            hard_violations.append(
+                {
+                    "code": "BRAND_MISMATCH",
+                    "match": "VialCove",
+                    "reason": f"独立蓝V品牌隔离必改项：本站已切换为专属蓝V品牌 '{cur_brand}'，禁止继续混用共牌期旧名 'VialCove'，请更换为 '{cur_brand}' 瓶贴/Logo。",
+                }
+            )
         for other_site in reg.list_sites(active_only=True):
             if other_site["site_id"] != site_id and other_site["current_brand_name"]:
                 obrand = other_site["current_brand_name"].strip()
+                obrand_low = obrand.lower()
+                if obrand_low == cur_brand.lower() or obrand_low in ("pendingbrand", "vialcove") or obrand_low in seen_brand_blocks:
+                    continue
                 if len(obrand) >= 4 and re.search(re.escape(obrand), text_blob, re.I):
+                    seen_brand_blocks.add(obrand_low)
                     hard_violations.append(
                         {
                             "code": "CROSS_SITE_BRAND_LEAK",
                             "match": obrand,
-                            "reason": f"跨站串牌必改项：文案或图片出现了兄弟站点 {other_site['site_id']} 的品牌词 '{obrand}'（本站品牌为 '{site['current_brand_name']}'）。",
+                            "reason": f"跨站串牌必改项：文案或图片出现了兄弟站点 {other_site['site_id']} 的专属品牌词 '{obrand}'（本站对客品牌为 '{cur_brand}'）。",
                         }
                     )
 

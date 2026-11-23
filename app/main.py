@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Respon
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .ai.battle_planner import generate_ai_site_battle_plan
 from .ai.buyer_coach import (
     build_buyer_radar_and_coaching,
     evaluate_buyer_growth_contextual,
@@ -36,7 +37,9 @@ from .ai.memory_vault import (
     upsert_playbook_rule,
 )
 from .ai.periodic_reporter import (
+    add_or_upsert_daily_commitment,
     check_report_action_commitment,
+    exempt_dead_asset_commitments,
     generate_periodic_report,
     list_periodic_reports,
 )
@@ -63,7 +66,18 @@ from .auth import (
     hash_password,
     verify_password,
 )
-from .config.dynamic_registry import DynamicRegistry, utc_now_iso
+from .config.dynamic_registry import (
+    ACCOUNT_STATUS_LABELS_CN,
+    OPERABLE_ACCOUNT_STATUSES,
+    OPERABLE_SITE_STATUSES,
+    SITE_STATUS_LABELS_CN,
+    DynamicRegistry,
+    is_account_operable,
+    is_site_operable,
+    normalize_account_status,
+    normalize_site_status,
+    utc_now_iso,
+)
 from .db.schema import connect_db, init_schema
 from .db.seed import seed_demo_operational_records, seed_factory_defaults
 from .engines.auto_lifecycle import AutoLifecycleController, ensure_buyer_reports_fast
@@ -71,7 +85,9 @@ from .engines.cockpit_builder import build_admin_overview_charts, build_buyer_co
 from .engines.evidence_builder import SENSITIVE_ORDER_FIELDS
 from .engines.intraday_clinic import diagnose_intraday_diff
 from .engines.margin_and_breakeven import (
+    compute_company_scaling_roas_sandbox,
     compute_dual_roi_ledger,
+    compute_payment_gateway_baselines,
     compute_simulated_orders_profit_comparison,
     dynamic_breakeven_cpa,
     get_available_cost_basis_keys,
@@ -84,12 +100,16 @@ from .engines.rubric_calibrator import (
     run_weekly_rubric_calibration,
 )
 from .engines.horse_race_engine import (
+    archive_creative_slot,
     build_horse_race_war_room,
     build_site_1600_battle_blueprints,
     build_unified_leaderboard_view,
     confirm_falsified_to_blacklist,
     evaluate_running_ads_unified,
+    generate_ai_remix_prescriptions,
+    load_site_bridge_alerts,
     promote_creative_to_main,
+    reconcile_legacy_and_dead_assets_state,
 )
 from .engines.sku_market_demand import rank_skus_by_market_demand_and_margin
 from .engines.topology_auditor import audit_data_topology_health
@@ -132,7 +152,12 @@ from .integrations.external_bridges import (
     get_capi_slots_overview,
     sync_from_roxy_vault_if_present,
 )
-from .integrations.store_link_api import StoreLinkAPIClient
+from .integrations.store_link_api import (
+    StoreBridgeError,
+    StoreLinkAPIClient,
+    extract_clean_domain_key,
+)
+from .utils.image_hash import resolve_creative_media_urls
 from .settings import load_settings
 from .utils.table_reader import TableParseError
 from .utils.tz_clock import get_dual_clock_status
@@ -183,7 +208,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     @app.middleware("http")
     async def disable_static_cache(request: Request, call_next):
         response = await call_next(request)
-        if request.url.path == "/" or request.url.path.startswith("/static/"):
+        if request.url.path.startswith("/static/fonts/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         return response
 
@@ -441,6 +468,10 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         ]
         for s in visible_sites:
             s.pop("store_api_hmac_secret", None)
+            try:
+                s["bridge_alerts"] = json.loads(s.get("bridge_alerts_json") or "{}") if s.get("bridge_alerts_json") else {}
+            except ValueError:
+                s["bridge_alerts"] = {}
 
         channels = reg.list_payment_channels(active_only=False)
         for ch in channels:
@@ -453,7 +484,16 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         budget_plans = build_site_1600_battle_blueprints(reg, scoped_sites, viewer_role=role, unified_eval=ueval)
         visitor_intel = summarize_visitor_14d_intelligence(reg, scoped_sites)
         intraday = diagnose_intraday_diff(reg, selected_sid) if selected_sid else {"ready_for_diff": False, "deltas": [], "alerts": []}
-        store_opts = StoreLinkAPIClient(app.state.settings, con).get_link_options(selected_sid) if selected_sid else {}
+        store_opts: dict[str, Any] = {}
+        if selected_sid:
+            s_client = StoreLinkAPIClient(app.state.settings, con)
+            try:
+                store_opts = s_client.get_link_options(selected_sid)
+            except StoreBridgeError as exc:
+                sel_site_obj = reg.get_site(selected_sid) or {"site_id": selected_sid, "active_clean_domain": ""}
+                store_opts = s_client._default_mock_options(sel_site_obj)
+                store_opts["mode"] = "LIVE_BRIDGE_UNAVAILABLE"
+                store_opts["bridge_error_cn"] = str(exc)
         phase_status = get_enforcement_phase_status(reg)
         # Never expose API key masks or base URLs on business/admin workbench; strictly isolated to `TECH` console
         ai_status = LLMRouter(app.state.settings).public_status(is_admin=False)
@@ -467,29 +507,41 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         if scoped_sites == []:
             creatives_list = []
             ad_accounts_list = []
+            ad_accounts_all = []
         else:
-            cv_where = "WHERE store_cr_code IS NOT NULL AND lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED')"
+            cv_where = "WHERE store_cr_code IS NOT NULL AND lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')"
             acct_where = "WHERE account_status = 'ACTIVE'"
+            acct_all_where = ""
             if scoped_sites is not None:
                 ph_sites = ",".join("?" * len(scoped_sites))
                 cv_where += f" AND site_id IN ({ph_sites})"
                 acct_where += f" AND site_id IN ({ph_sites})"
-            creatives_list = [
-                dict(r)
-                for r in con.execute(
-                    f"""
-                    SELECT global_cr_id, site_id, store_cr_code, target_country, post_format,
-                           hook_tag, selling_point_tag, landing_type, landing_value,
-                           suggested_ad_name, tracking_url, url_needs_meta_sync,
-                           ai_pre_score, is_exploration_bypass, alpha_score, lifecycle_state, created_at
-                    FROM creatives_vault
-                    {cv_where}
-                    ORDER BY created_at DESC
-                    LIMIT 200
-                    """,
-                    scoped_sites or [],
-                ).fetchall()
-            ]
+                acct_all_where = f"WHERE site_id IN ({ph_sites})"
+            creatives_list = []
+            for r in con.execute(
+                f"""
+                SELECT global_cr_id, site_id, store_cr_code, target_country, media_type, post_format,
+                       hook_tag, format_tag, selling_point_tag, lang_tag, landing_type, landing_value,
+                       store_remark, suggested_ad_name, tracking_url, lp_ver, thumb_url, file_path, url_needs_meta_sync,
+                       store_visitors_cnt, store_valid_visitors_cnt, store_orders_cnt, store_spend_usd,
+                       ai_pre_score, is_exploration_bypass, alpha_score, lifecycle_state,
+                       COALESCE(attribution_mode, 'BOUND_VERIFIED') AS attribution_mode, created_at
+                FROM creatives_vault
+                {cv_where}
+                ORDER BY created_at DESC, store_cr_code DESC
+                LIMIT 200
+                """,
+                scoped_sites or [],
+            ).fetchall():
+                d_cv = dict(r)
+                prim_u, fb_u = resolve_creative_media_urls(
+                    str(d_cv["global_cr_id"]),
+                    d_cv.get("file_path"),
+                    d_cv.get("thumb_url"),
+                )
+                d_cv["preview_url"] = prim_u or fb_u
+                d_cv.pop("file_path", None)
+                creatives_list.append(d_cv)
             ad_accounts_list = [
                 dict(r)
                 for r in con.execute(
@@ -502,6 +554,22 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                     scoped_sites or [],
                 ).fetchall()
             ]
+            ad_accounts_all = []
+            for r in con.execute(
+                f"""
+                SELECT ad_account_id, site_id, account_timezone, account_status, status_reason, disabled_at
+                FROM ad_accounts_ledger
+                {acct_all_where}
+                ORDER BY site_id, ad_account_id
+                """,
+                scoped_sites or [],
+            ).fetchall():
+                d_acc = dict(r)
+                acc_st = normalize_account_status(d_acc.get("account_status"))
+                d_acc["account_status"] = acc_st
+                d_acc["account_status_cn"] = ACCOUNT_STATUS_LABELS_CN.get(acc_st, acc_st)
+                d_acc["account_is_operable"] = is_account_operable(acc_st)
+                ad_accounts_all.append(d_acc)
 
         out: dict[str, Any] = {
             "user": user,
@@ -510,9 +578,13 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             "auto_lifecycle_status": reg.get_hyperparam("auto_lifecycle_status_json", {"enabled": True}),
             "sites": visible_sites,
             "ad_accounts": ad_accounts_list,
+            "ad_accounts_all": ad_accounts_all,
             "selected_site_id": selected_sid,
             "phase_status": phase_status,
             "breakeven_benchmarks": breakeven_benchmarks,
+            "country_market_watermarks": ueval["war_room"].get("country_market_watermarks"),
+            "dead_account_resurrections": ueval.get("dead_account_resurrections") or [],
+            "payment_gateway_baselines": compute_payment_gateway_baselines(reg, scoped_sites),
             "budget_plans": budget_plans,
             "battle_blueprints_1600": budget_plans,
             "leaderboard": leaderboard,
@@ -531,10 +603,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             ),
             "review_presets": get_presets_for_role(role),
             "personal_memories": list_personal_memories(con, user["user_id"]),
+            "bridge_alerts": load_site_bridge_alerts(con, scoped_sites),
         }
 
         if role == "ADMIN":
             out["dual_roi_ledger"] = compute_dual_roi_ledger(reg, scoped_sites)
+            out["roas_sandbox"] = compute_company_scaling_roas_sandbox(reg, site_ids=scoped_sites)
             out["capi_slots"] = get_capi_slots_overview(app.state.settings, con, scoped_sites)
             out["vendor_topup_sheet"] = generate_vendor_topup_sheet(con)
             out["sku_catalog"] = inspect_sku_catalog_anomalies(reg)
@@ -602,6 +676,8 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         site_id: str = Form(...),
         snapshot_kind: str = Form("DAILY_CANONICAL"),
         ad_account_id: str = Form(""),
+        attribution_mode: str = Form(""),
+        account_status: str = Form(""),
         file: UploadFile = File(...),
         user=Depends(current_user),
         con=Depends(get_db),
@@ -617,6 +693,8 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 ad_account_id=ad_account_id or None,
                 snapshot_kind=snapshot_kind,
                 filename=file.filename or "export.csv",
+                attribution_mode=attribution_mode.strip() or None,
+                account_status_override=account_status.strip() or None,
             )
             # Iron Law #3: Only DAILY_CANONICAL refreshes leaderboard, daily report, and growth evaluation!
             if res["snapshot_kind"] == "DAILY_CANONICAL":
@@ -678,20 +756,60 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        if not isinstance(body, dict):
+            body = {}
         try:
             res = StoreLinkAPIClient(app.state.settings, con).pull_adbrain_bridge(
                 site_id,
-                override_payload=body.get("bridge_payload") if isinstance(body, dict) else None,
-                days=int((body or {}).get("days") or 7),
+                override_payload=body.get("bridge_payload"),
+                days=int(body.get("days") or 7),
+                date_from=body.get("from") or body.get("date_from"),
+                date_to=body.get("to") or body.get("date_to"),
+                mode=str(body.get("mode") or "last"),
             )
             app.state.auto_lifecycle.trigger_event()
             return res
+        except StoreBridgeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/store/sync-all")
+    async def api_store_sync_all(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        if not isinstance(body, dict):
+            body = {}
+        reg = DynamicRegistry(con)
+        target_sites = reg.get_user_active_site_ids(user["user_id"], user["role"], operable_only=True)
+        client = StoreLinkAPIClient(app.state.settings, con)
+        results = []
+        errors = []
+        for sid in target_sites:
+            try:
+                r = client.pull_adbrain_bridge(
+                    sid,
+                    days=int(body.get("days") or 7),
+                    date_from=body.get("from") or body.get("date_from"),
+                    date_to=body.get("to") or body.get("date_to"),
+                    mode=str(body.get("mode") or "last"),
+                )
+                results.append(r)
+            except (StoreBridgeError, ValueError) as exc:
+                errors.append({"site_id": sid, "error": str(exc)})
+        app.state.auto_lifecycle.trigger_event()
+        return {
+            "ok": len(errors) == 0,
+            "synced_count": len(results),
+            "error_count": len(errors),
+            "results": results,
+            "errors": errors,
+        }
 
     @app.post("/api/store/import-export")
     async def api_store_import_export(
         site_id: str = Form(...),
+        attribution_mode: str = Form(""),
         file: UploadFile = File(...),
         user=Depends(current_user),
         con=Depends(get_db),
@@ -700,7 +818,13 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_site_scope(user, site_id)
         raw = await file.read()
         try:
-            res = ingest_store_export_bytes(con, raw, site_id=site_id, filename=file.filename or "store_export.json")
+            res = ingest_store_export_bytes(
+                con,
+                raw,
+                site_id=site_id,
+                filename=file.filename or "store_export.json",
+                attribution_mode=attribution_mode.strip() or None,
+            )
             app.state.auto_lifecycle.trigger_event()
             return res
         except (TableParseError, ValueError) as exc:
@@ -725,7 +849,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     def api_store_link_options(site_id: str, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
-        return StoreLinkAPIClient(app.state.settings, con).get_link_options(site_id)
+        try:
+            return StoreLinkAPIClient(app.state.settings, con).get_link_options(site_id)
+        except StoreBridgeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/creatives/pre-audit")
     async def api_pre_audit_creative(
@@ -733,7 +862,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         target_country: str = Form("US"),
         media_type: str = Form("STATIC_IMAGE"),
         post_format: str = Form("LINK_CARD"),
-        primary_text: str = Form(...),
+        primary_text: str = Form(""),
         headline_text: str = Form(""),
         description_text: str = Form(""),
         page_name_used: str = Form("Official Research Supply"),
@@ -744,6 +873,16 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         concept_id: str = Form(""),
         l2b_scene_override: str = Form(""),
         l2b_layout_override: str = Form(""),
+        hook_tag: str = Form(""),
+        format_tag: str = Form(""),
+        selling_point_tag: str = Form(""),
+        lang_tag: str = Form(""),
+        landing_url: str = Form(""),
+        lp_ver: str = Form(""),
+        store_remark: str = Form(""),
+        from_ad_id: str = Form(""),
+        call_to_action: str = Form("SHOP_NOW"),
+        auto_issue: str = Form(""),
         file: UploadFile | None = File(None),
         user=Depends(current_user),
         con=Depends(get_db),
@@ -751,12 +890,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
         raw_img = await file.read() if file is not None else b""
-        if file is not None and not raw_img:
-            raise HTTPException(status_code=400, detail="上传的图片文件为空")
+        if file is not None and not raw_img and not lab_analysis_id.strip():
+            raise HTTPException(status_code=400, detail="上传的图片/封面图文件为空")
         if not raw_img and not lab_analysis_id.strip():
-            raise HTTPException(status_code=400, detail="请上传待检查的广告图片文件，或携带审图实验室 lab_analysis_id 免重传发号")
+            raise HTTPException(status_code=400, detail="请选择素材图片（视频素材请上传视频封面图），或从审图实验室一键挂载原图")
         try:
-            return audit_and_prepare_link_package(
+            audit_res = audit_and_prepare_link_package(
                 app.state.settings,
                 con,
                 site_id=site_id,
@@ -778,6 +917,30 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 l2b_scene_override=l2b_scene_override or None,
                 l2b_layout_override=l2b_layout_override or None,
             )
+            want_auto = auto_issue.strip().lower() in ("1", "true", "yes")
+            if want_auto and audit_res.get("verdict") != "HARD_GATE_BLOCK" and audit_res.get("can_issue_link"):
+                issued_res = confirm_and_issue_store_link(
+                    app.state.settings,
+                    con,
+                    draft_cr_id=audit_res["draft_cr_id"],
+                    user_id=user["user_id"],
+                    overrides={
+                        "hook_tag": hook_tag.strip() or str(audit_res.get("prefilled_link_package", {}).get("hook_tag") or ""),
+                        "format_tag": format_tag.strip() or str(audit_res.get("prefilled_link_package", {}).get("format_tag") or ""),
+                        "selling_point_tag": selling_point_tag.strip() or str(audit_res.get("prefilled_link_package", {}).get("selling_point_tag") or ""),
+                        "lang_tag": lang_tag.strip(),
+                        "landing_url": landing_url.strip() or str(audit_res.get("prefilled_link_package", {}).get("landing_url") or ""),
+                        "lp_ver": lp_ver.strip(),
+                        "remark": store_remark.strip(),
+                        "from_ad_id": from_ad_id.strip(),
+                        "call_to_action": call_to_action.strip() or "SHOP_NOW",
+                    },
+                    use_exploration_bypass=False,
+                )
+                audit_res["issued_result"] = issued_res
+            return audit_res
+        except StoreBridgeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
@@ -801,7 +964,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 overrides=body.get("overrides") or {},
                 use_exploration_bypass=bool(body.get("use_exploration_bypass")),
             )
-        except PermissionError as exc:
+        except StoreBridgeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        except (PermissionError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.patch("/api/creatives/{site_id}/{cr_code}/landing")
@@ -809,12 +974,19 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
         body = await request.json()
-        return StoreLinkAPIClient(app.state.settings, con).update_creative_landing(
-            site_id,
-            cr_code.upper(),
-            str(body.get("landing_type") or "CATEGORY"),
-            str(body.get("landing_value") or "bestselling"),
-        )
+        try:
+            return StoreLinkAPIClient(app.state.settings, con).update_creative_landing(
+                site_id,
+                cr_code.upper(),
+                str(body.get("landing_type") or "CATEGORY"),
+                str(body.get("landing_value") or ""),
+                landing_url=body.get("landing_url"),
+                lp_ver=body.get("lp_ver"),
+            )
+        except StoreBridgeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/creatives/{global_cr_id}/ack-url-sync")
     def api_ack_url_sync(global_cr_id: str, user=Depends(current_user), con=Depends(get_db)):
@@ -849,7 +1021,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         mappings = body.get("mappings") or (
             [body] if (body.get("ad_id") or body.get("ad_name") or body.get("campaign_name_raw")) else []
         )
-        res = StoreLinkAPIClient(app.state.settings, con).sync_reclaimed_ads(site_id, mappings)
+        try:
+            res = StoreLinkAPIClient(app.state.settings, con).sync_reclaimed_ads(site_id, mappings)
+        except StoreBridgeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         app.state.auto_lifecycle.trigger_event()
         return res
 
@@ -913,6 +1090,31 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             affected_date_pt=str(row["period_key"])[:10] if row["report_type"] == "DAILY" else None,
         )
         return res
+
+    @app.post("/api/reports/commitments")
+    async def api_add_daily_commitment(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        target_uid = str(body.get("user_id") or user["user_id"]).strip()
+        enforce_user_scope(user, target_uid)
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="请填写待办承诺内容")
+        sid = str(body.get("site_id") or "").strip() or None
+        if sid:
+            enforce_site_scope(user, sid)
+        return add_or_upsert_daily_commitment(
+            app.state.settings,
+            con,
+            user_id=target_uid,
+            text=text,
+            period_key=body.get("period_key"),
+            ad_account_id=str(body.get("ad_account_id") or "").strip() or None,
+            site_id=sid,
+            ad_id=str(body.get("ad_id") or "").strip() or None,
+            global_cr_id=str(body.get("global_cr_id") or "").strip() or None,
+            commitment_id=str(body.get("commitment_id") or "").strip() or None,
+        )
 
     # ---- Module 7: Double-Helix Local Persistent Memory & Parameter Tuning ----
     @app.get("/api/memory/personal")
@@ -1266,6 +1468,66 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             "sku_catalog": inspect_sku_catalog_anomalies(reg),
             "breakeven_us": dynamic_breakeven_cpa(reg, "US"),
             "simulated_profit_comparison": compute_simulated_orders_profit_comparison(reg),
+            "roas_sandbox": compute_company_scaling_roas_sandbox(reg),
+        }
+
+    @app.get("/api/admin/roas-sandbox")
+    def api_admin_get_roas_sandbox(
+        country_code: str = "US",
+        monthly_fixed_cost_usd: float | None = None,
+        monthly_ad_spend_usd: float | None = None,
+        current_roas: float | None = None,
+        new_hire_monthly_cny: float | None = None,
+        aov_override_usd: float | None = None,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
+        enforce_roles(user, "ADMIN")
+        reg = DynamicRegistry(con)
+        return {
+            "ok": True,
+            "roas_sandbox": compute_company_scaling_roas_sandbox(
+                reg,
+                monthly_fixed_cost_usd=monthly_fixed_cost_usd,
+                monthly_ad_spend_usd=monthly_ad_spend_usd,
+                current_roas=current_roas,
+                new_hire_monthly_cny=new_hire_monthly_cny,
+                aov_override_usd=aov_override_usd,
+                country_code=country_code,
+            ),
+        }
+
+    @app.post("/api/admin/roas-sandbox")
+    async def api_admin_post_roas_sandbox(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        reg = DynamicRegistry(con)
+        persist = bool(body.get("persist", True))
+        fixed_val = body.get("monthly_fixed_cost_usd")
+        seat_val = body.get("new_hire_monthly_cny")
+        if persist:
+            if fixed_val is not None and str(fixed_val).strip() != "":
+                reg.set_hyperparam("executive_monthly_fixed_cost_usd", round(max(0.0, float(fixed_val)), 2))
+            if seat_val is not None and str(seat_val).strip() != "":
+                reg.set_hyperparam("executive_seat_monthly_cost_cny", round(max(1000.0, float(seat_val)), 2))
+
+        def _opt_float(k: str) -> float | None:
+            v = body.get(k)
+            if v is None or str(v).strip() == "":
+                return None
+            return float(v)
+
+        return {
+            "ok": True,
+            "roas_sandbox": compute_company_scaling_roas_sandbox(
+                reg,
+                monthly_fixed_cost_usd=_opt_float("monthly_fixed_cost_usd"),
+                monthly_ad_spend_usd=_opt_float("monthly_ad_spend_usd"),
+                current_roas=_opt_float("current_roas"),
+                new_hire_monthly_cny=_opt_float("new_hire_monthly_cny"),
+                aov_override_usd=_opt_float("aov_override_usd"),
+                country_code=str(body.get("country_code") or "US"),
+            ),
         }
 
     @app.get("/api/skus/market-demand")
@@ -1334,6 +1596,18 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             country_filter=country_code.strip() or None,
         )
 
+    @app.post("/api/horse-race/ai-remix-prescriptions")
+    async def api_horse_race_ai_remix_prescriptions(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        seed_id = str((body or {}).get("seed_global_cr_id") or "").strip()
+        if not seed_id:
+            raise HTTPException(status_code=400, detail="缺少种子素材编号 seed_global_cr_id")
+        try:
+            return generate_ai_remix_prescriptions(app.state.settings, con, seed_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     @app.post("/api/horse-race/promote")
     async def api_horse_race_promote(request: Request, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN", "BUYER")
@@ -1374,6 +1648,52 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+    @app.post("/api/horse-race/archive")
+    async def api_horse_race_archive(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        cr_id = str(body.get("global_cr_id") or "").strip()
+        if not cr_id:
+            raise HTTPException(status_code=400, detail="请指定待归档素材编号")
+        row = con.execute("SELECT site_id FROM creatives_vault WHERE global_cr_id = ?", (cr_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到对应素材")
+        enforce_site_scope(user, row["site_id"])
+        try:
+            return archive_creative_slot(
+                DynamicRegistry(con),
+                cr_id,
+                reason_cn=str(body.get("reason_cn") or "停投归档（释放测试槽位）"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/battle-plan/generate")
+    async def api_battle_plan_generate(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        sid = str(body.get("site_id") or "").strip()
+        if not sid:
+            raise HTTPException(status_code=400, detail="请指定站点编号 site_id")
+        enforce_site_scope(user, sid)
+        try:
+            plan = generate_ai_site_battle_plan(app.state.settings, con, sid, force=bool(body.get("force", True)))
+            return {"ok": True, "site_id": sid, "plan": plan}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/battle-plan/generate-all")
+    async def api_battle_plan_generate_all(user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        reg = DynamicRegistry(con)
+        results: dict[str, Any] = {}
+        for s in reg.list_sites(active_only=True, operable_only=True):
+            sid = s["site_id"]
+            if str(s.get("active_clean_domain") or "").endswith(".local"):
+                continue
+            results[sid] = generate_ai_site_battle_plan(app.state.settings, con, sid, force=True)
+        return {"ok": True, "count": len(results), "plans": results}
+
     @app.post("/api/wa-inquiries/ingest")
     async def api_ingest_wa_inquiry(request: Request, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN", "BUYER")
@@ -1395,6 +1715,226 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail=f"指定的历史导入目录不存在: {folder_str}")
             return import_legacy_folder(app.state.settings, con, p, default_site_id=body.get("default_site_id"))
         return reconcile_and_migrate_workspace_legacy_data(app.state.settings, con)
+
+    @app.post("/api/admin/reconcile-legacy-state")
+    async def api_admin_reconcile_legacy_state(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        res = reconcile_legacy_and_dead_assets_state(con, body if isinstance(body, dict) else {})
+        app.state.auto_lifecycle.trigger_event()
+        return res
+
+    # ---- Phase 2: One-Click Asset Status Controls (`ADMIN` & Scoped `BUYER`; `TECH` -> 403) ----
+    def _apply_single_account_status_change(
+        con,
+        *,
+        user: dict[str, Any],
+        acc_id: str,
+        raw_status: str,
+        status_reason: str = "",
+        site_id_hint: str | None = None,
+        mark_legacy_unbound: bool = False,
+    ) -> dict[str, Any]:
+        from .ingestors.fb_csv_parser import sync_legacy_unbound_creatives
+
+        clean_acc = str(acc_id or "").strip()
+        if not clean_acc:
+            raise HTTPException(status_code=400, detail="缺少广告账户编号 ad_account_id")
+        existing = con.execute("SELECT * FROM ad_accounts_ledger WHERE ad_account_id = ?", (clean_acc,)).fetchone()
+        if existing:
+            sid = str(existing["site_id"])
+        else:
+            snap = con.execute("SELECT site_id FROM ad_insights_snapshots WHERE ad_account_id = ? LIMIT 1", (clean_acc,)).fetchone()
+            sid = str(site_id_hint or (snap["site_id"] if snap else "") or "").strip()
+            if not sid:
+                if user["role"] == "BUYER" and user.get("allowed_site_ids"):
+                    sid = str(user["allowed_site_ids"][0])
+                else:
+                    raise HTTPException(status_code=404, detail=f"未找到广告账户 {clean_acc} 的归属站点")
+        enforce_site_scope(user, sid)
+
+        new_st = normalize_account_status(raw_status, default="BANNED")
+        operable = is_account_operable(new_st)
+        now = utc_now_iso()
+        reason = str(status_reason or ("恢复正常在投" if operable else "一线/主管一键标记封停或停用")).strip()
+        disabled_val = None if operable else now
+
+        if existing:
+            con.execute(
+                """
+                UPDATE ad_accounts_ledger
+                SET account_status = ?,
+                    status_reason = ?,
+                    disabled_at = CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(disabled_at, ?) END,
+                    updated_at = ?
+                WHERE ad_account_id = ?
+                """,
+                (new_st, reason, disabled_val, disabled_val, now, clean_acc),
+            )
+        else:
+            con.execute(
+                """
+                INSERT INTO ad_accounts_ledger (
+                    ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                    account_timezone, account_status, status_reason, disabled_at, updated_at
+                ) VALUES (?, ?, 'MANUAL', ?, 0.05, 'UTC-8', ?, ?, ?, ?)
+                """,
+                (clean_acc, sid, f"{sid} {clean_acc}", new_st, reason, disabled_val, now),
+            )
+
+        site_row = con.execute("SELECT site_status, is_active FROM sites WHERE site_id = ?", (sid,)).fetchone()
+        site_op = is_site_operable(normalize_site_status(site_row["site_status"], is_active=site_row["is_active"])) if site_row else True
+        con.execute(
+            "UPDATE ad_insights_snapshots SET ad_is_operable_hint = ? WHERE ad_account_id = ?",
+            (1 if (operable and site_op) else 0, clean_acc),
+        )
+
+        if mark_legacy_unbound:
+            con.execute(
+                "UPDATE ad_insights_snapshots SET attribution_mode = 'LEGACY_UNBOUND', is_unregistered_wild = 0 WHERE ad_account_id = ?",
+                (clean_acc,),
+            )
+            con.execute(
+                """
+                UPDATE creatives_vault
+                SET attribution_mode = 'LEGACY_UNBOUND',
+                    t3_settled_at = NULL
+                WHERE global_cr_id IN (
+                    SELECT DISTINCT global_cr_id FROM ad_insights_snapshots
+                    WHERE ad_account_id = ? AND global_cr_id IS NOT NULL
+                )
+                  AND global_cr_id NOT IN (
+                    SELECT DISTINCT global_cr_id FROM ad_insights_snapshots
+                    WHERE global_cr_id IS NOT NULL AND COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
+                )
+                """,
+                (clean_acc,),
+            )
+            con.commit()
+            sync_legacy_unbound_creatives(con, site_id=sid)
+        else:
+            con.commit()
+
+        exempt_cnt = 0
+        if not operable:
+            ex_res = exempt_dead_asset_commitments(
+                con,
+                ad_account_id=clean_acc,
+                reason_cn="账户已封停/归档，自动豁免执行考核",
+            )
+            exempt_cnt = int(ex_res.get("exempted_commitments_count") or 0)
+
+        return {
+            "ok": True,
+            "ad_account_id": clean_acc,
+            "site_id": sid,
+            "account_status": new_st,
+            "account_status_cn": ACCOUNT_STATUS_LABELS_CN.get(new_st, new_st),
+            "is_operable": operable,
+            "status_reason": reason,
+            "disabled_at": disabled_val,
+            "marked_legacy_unbound": bool(mark_legacy_unbound),
+            "exempted_commitments_count": exempt_cnt,
+        }
+
+    @app.post("/api/ad-accounts/batch-status")
+    async def api_batch_update_ad_account_status(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        acc_ids = [str(x).strip() for x in (body.get("ad_account_ids") or []) if str(x).strip()]
+        if not acc_ids:
+            raise HTTPException(status_code=400, detail="请至少勾选一个广告账户")
+        raw_status = str(body.get("account_status") or "LEGACY_READONLY").strip().upper()
+        reason = str(body.get("status_reason") or "批量归档历史死户/停用户").strip()
+        mark_leg = bool(body.get("mark_legacy_unbound", False))
+        results = []
+        total_exempt = 0
+        for aid in acc_ids:
+            r_one = _apply_single_account_status_change(
+                con,
+                user=user,
+                acc_id=aid,
+                raw_status=raw_status,
+                status_reason=reason,
+                mark_legacy_unbound=mark_leg,
+            )
+            total_exempt += int(r_one.get("exempted_commitments_count") or 0)
+            results.append(r_one)
+        app.state.auto_lifecycle.trigger_event()
+        return {
+            "ok": True,
+            "updated_count": len(results),
+            "account_status": normalize_account_status(raw_status, default="LEGACY_READONLY"),
+            "marked_legacy_unbound": mark_leg,
+            "exempted_commitments_count": total_exempt,
+            "results": results,
+        }
+
+    @app.post("/api/ad-accounts/{ad_account_id}/status")
+    async def api_update_ad_account_status(ad_account_id: str, request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        raw_status = str(body.get("account_status") or "BANNED").strip().upper()
+        res = _apply_single_account_status_change(
+            con,
+            user=user,
+            acc_id=ad_account_id,
+            raw_status=raw_status,
+            status_reason=str(body.get("status_reason") or ""),
+            site_id_hint=body.get("site_id"),
+            mark_legacy_unbound=bool(body.get("mark_legacy_unbound", False)),
+        )
+        app.state.auto_lifecycle.trigger_event()
+        return res
+
+    @app.post("/api/sites/{site_id}/status")
+    async def api_update_site_status(site_id: str, request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        sid = str(site_id or "").strip()
+        row = con.execute("SELECT * FROM sites WHERE site_id = ?", (sid,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"未找到站点 {sid}")
+        new_st = normalize_site_status(body.get("site_status") or "RETIRED_LEGACY", is_active=1)
+        note = str(body.get("status_note") or "").strip() or None
+        now = utc_now_iso()
+        operable = is_site_operable(new_st)
+        retired_val = None if operable else now
+        con.execute(
+            """
+            UPDATE sites
+            SET site_status = ?,
+                status_note = COALESCE(?, status_note),
+                retired_at = CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(retired_at, ?) END,
+                updated_at = ?
+            WHERE site_id = ?
+            """,
+            (new_st, note, retired_val, retired_val, now, sid),
+        )
+        con.execute(
+            """
+            UPDATE ad_insights_snapshots
+            SET ad_is_operable_hint = CASE
+                WHEN ? = 1 AND ad_account_id NOT IN (SELECT ad_account_id FROM ad_accounts_ledger WHERE account_status NOT IN ('ACTIVE', 'PAUSED_OPERABLE'))
+                THEN 1 ELSE 0 END
+            WHERE site_id = ?
+            """,
+            (1 if operable else 0, sid),
+        )
+        con.commit()
+        exempt_cnt = 0
+        if not operable:
+            ex_res = exempt_dead_asset_commitments(con, site_id=sid, reason_cn="所属站点已归档为历史老站，自动豁免执行考核")
+            exempt_cnt = int(ex_res.get("exempted_commitments_count") or 0)
+        app.state.auto_lifecycle.trigger_event()
+        return {
+            "ok": True,
+            "site_id": sid,
+            "site_status": new_st,
+            "site_status_cn": SITE_STATUS_LABELS_CN.get(new_st, new_st),
+            "is_operable": operable,
+            "exempted_commitments_count": exempt_cnt,
+        }
 
     # ---- Admin Dynamic Configuration Endpoints ----
     @app.post("/api/admin/hyperparams")
@@ -1463,8 +2003,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         base = dict(existing) if existing else {
             "site_id": sid,
             "site_display_name": body.get("site_display_name") or f"新站点 · {sid}",
-            "current_brand_name": body.get("current_brand_name") or "NewPeptBrand",
-            "active_clean_domain": body.get("active_clean_domain") or f"{sid}.example.com",
+            "current_brand_name": str(body.get("current_brand_name") or "VialCove").strip() or "VialCove",
+            "enforce_exclusive_brand": 0,
+            "active_clean_domain": str(body.get("active_clean_domain") or f"{sid}.example.com").strip(),
             "has_cloak_enabled": 1,
             "allowed_devices_json": '["mobile"]',
             "allowed_publishers_json": '["facebook","instagram"]',
@@ -1475,8 +2016,21 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             "daily_budget_cap_usd": 250.0,
             "secondary_geo_cap_usd": 40.0,
             "active_promos_json": '{"max_equiv_discount_pct":15.0,"allow_free_samples":false}',
+            "site_status": "ACTIVE",
+            "status_note": None,
+            "retired_at": None,
             "is_active": 1,
         }
+        if "current_brand_name" in body and body["current_brand_name"] is not None:
+            body["current_brand_name"] = str(body["current_brand_name"]).strip() or base.get("current_brand_name") or "VialCove"
+        if "active_clean_domain" in body and body["active_clean_domain"] is not None:
+            raw_dom = str(body["active_clean_domain"]).strip().lower()
+            raw_dom = raw_dom.replace("https://", "").replace("http://", "").split("/", 1)[0]
+            if raw_dom.startswith("www."):
+                raw_dom = raw_dom[4:]
+            body["active_clean_domain"] = raw_dom or base.get("active_clean_domain") or f"{sid}.example.com"
+        if "enforce_exclusive_brand" in body and body["enforce_exclusive_brand"] is not None:
+            body["enforce_exclusive_brand"] = 1 if body["enforce_exclusive_brand"] else 0
         if "allowed_devices" in body and isinstance(body["allowed_devices"], list):
             body["allowed_devices_json"] = json.dumps(body["allowed_devices"])
         if "allowed_publishers" in body and isinstance(body["allowed_publishers"], list):
@@ -1489,24 +2043,35 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             body["is_active"] = 1 if body["is_active"] else 0
         if "default_age_range" in body and body["default_age_range"] is not None:
             body["default_age_range"] = str(body["default_age_range"]).strip() or "30-65+"
+        if "site_status" in body and body["site_status"] is not None:
+            body["site_status"] = normalize_site_status(body["site_status"], is_active=body.get("is_active", base.get("is_active", 1)))
+            if body["site_status"] == "RETIRED_LEGACY":
+                body["retired_at"] = base.get("retired_at") or utc_now_iso()
+            else:
+                body["retired_at"] = None
         merged = {**base, **{k: v for k, v in body.items() if k in base and v is not None}, "site_id": sid, "updated_at": utc_now_iso()}
+        if merged.get("site_status") in OPERABLE_SITE_STATUSES:
+            merged["retired_at"] = None
 
         con.execute(
             """
             INSERT INTO sites (
-                site_id, site_display_name, current_brand_name, active_clean_domain, has_cloak_enabled,
+                site_id, site_display_name, current_brand_name, enforce_exclusive_brand, active_clean_domain, has_cloak_enabled,
                 allowed_devices_json, allowed_publishers_json, default_age_range,
                 store_api_base_url, store_api_hmac_secret, capi_primary_slot,
-                daily_budget_cap_usd, secondary_geo_cap_usd, active_promos_json, is_active, updated_at
+                daily_budget_cap_usd, secondary_geo_cap_usd, active_promos_json,
+                site_status, status_note, retired_at, is_active, updated_at
             ) VALUES (
-                :site_id, :site_display_name, :current_brand_name, :active_clean_domain, :has_cloak_enabled,
+                :site_id, :site_display_name, :current_brand_name, :enforce_exclusive_brand, :active_clean_domain, :has_cloak_enabled,
                 :allowed_devices_json, :allowed_publishers_json, :default_age_range,
                 :store_api_base_url, :store_api_hmac_secret, :capi_primary_slot,
-                :daily_budget_cap_usd, :secondary_geo_cap_usd, :active_promos_json, :is_active, :updated_at
+                :daily_budget_cap_usd, :secondary_geo_cap_usd, :active_promos_json,
+                :site_status, :status_note, :retired_at, :is_active, :updated_at
             )
             ON CONFLICT(site_id) DO UPDATE SET
                 site_display_name = excluded.site_display_name,
                 current_brand_name = excluded.current_brand_name,
+                enforce_exclusive_brand = excluded.enforce_exclusive_brand,
                 active_clean_domain = excluded.active_clean_domain,
                 has_cloak_enabled = excluded.has_cloak_enabled,
                 allowed_devices_json = excluded.allowed_devices_json,
@@ -1517,12 +2082,17 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 daily_budget_cap_usd = excluded.daily_budget_cap_usd,
                 secondary_geo_cap_usd = excluded.secondary_geo_cap_usd,
                 active_promos_json = excluded.active_promos_json,
+                site_status = excluded.site_status,
+                status_note = excluded.status_note,
+                retired_at = excluded.retired_at,
                 is_active = excluded.is_active,
                 updated_at = excluded.updated_at
             """,
             merged,
         )
         con.commit()
+        if merged.get("site_status") not in OPERABLE_SITE_STATUSES or not merged.get("is_active"):
+            exempt_dead_asset_commitments(con, site_id=sid, reason_cn="所属站点已停用或归档为历史老站，自动豁免执行考核")
         if body.get("primary_user_id"):
             DynamicRegistry(con).assign_or_handover_site(sid, body["primary_user_id"], "PRIMARY_BUYER", assigned_by=user["user_id"])
         return {"ok": True, "site_id": sid}
@@ -1650,12 +2220,18 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         sid = str(body.get("site_id") or "").strip()
         if not acc_id or not sid:
             raise HTTPException(status_code=400, detail="缺少 ad_account_id 或 site_id")
+        acc_st = normalize_account_status(body.get("account_status") or "ACTIVE")
+        operable = is_account_operable(acc_st)
+        now = utc_now_iso()
+        reason = str(body.get("status_reason") or "").strip() or None
+        disabled_val = None if operable else now
         con.execute(
             """
             INSERT INTO ad_accounts_ledger (
                 ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
-                account_timezone, account_status, total_topup_usd, unexported_burn_usd, refundable_bal_usd, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                account_timezone, account_status, status_reason, disabled_at,
+                total_topup_usd, unexported_burn_usd, refundable_bal_usd, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(ad_account_id) DO UPDATE SET
                 site_id = excluded.site_id,
                 vendor_code = excluded.vendor_code,
@@ -1663,6 +2239,8 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 topup_fee_rate = excluded.topup_fee_rate,
                 account_timezone = excluded.account_timezone,
                 account_status = excluded.account_status,
+                status_reason = COALESCE(excluded.status_reason, ad_accounts_ledger.status_reason),
+                disabled_at = CASE WHEN excluded.disabled_at IS NULL THEN NULL ELSE COALESCE(ad_accounts_ledger.disabled_at, excluded.disabled_at) END,
                 total_topup_usd = excluded.total_topup_usd,
                 unexported_burn_usd = excluded.unexported_burn_usd,
                 refundable_bal_usd = excluded.refundable_bal_usd,
@@ -1675,15 +2253,23 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 str(body.get("owner_entity_name") or "Entity LLC"),
                 float(body.get("topup_fee_rate", 0.05)),
                 str(body.get("account_timezone") or "America/Los_Angeles"),
-                str(body.get("account_status") or "ACTIVE").upper(),
+                acc_st,
+                reason,
+                disabled_val,
                 float(body.get("total_topup_usd", 0.0)),
                 float(body.get("unexported_burn_usd", 0.0)),
                 float(body.get("refundable_bal_usd", 0.0)),
-                utc_now_iso(),
+                now,
             ),
         )
+        con.execute(
+            "UPDATE ad_insights_snapshots SET ad_is_operable_hint = ? WHERE ad_account_id = ?",
+            (1 if operable else 0, acc_id),
+        )
         con.commit()
-        return {"ok": True, "ad_account_id": acc_id}
+        if not operable:
+            exempt_dead_asset_commitments(con, ad_account_id=acc_id, reason_cn=reason or "账户已封停/归档，自动豁免执行考核")
+        return {"ok": True, "ad_account_id": acc_id, "account_status": acc_st, "is_operable": operable}
 
     @app.post("/api/admin/skus")
     async def api_admin_upsert_sku(request: Request, user=Depends(current_user), con=Depends(get_db)):
@@ -1860,6 +2446,329 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     def api_tech_topology_health(user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "TECH", "ADMIN")
         return audit_data_topology_health(con)
+
+    @app.post("/api/tech/sites/{site_id}/bridge-config")
+    async def api_tech_site_bridge_config(site_id: str, request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "TECH", "ADMIN")
+        sid = str(site_id or "").strip()
+        row = con.execute(
+            "SELECT site_id, active_clean_domain, store_api_base_url, bridge_site_key, capi_primary_slot, has_cloak_enabled FROM sites WHERE site_id = ?",
+            (sid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"未找到站点 {sid}")
+        body = await request.json()
+        new_url = str(body.get("store_api_base_url") if body.get("store_api_base_url") is not None else row["store_api_base_url"]).strip()
+        new_dom = str(body.get("active_clean_domain") if body.get("active_clean_domain") is not None else row["active_clean_domain"]).strip()
+        raw_site_key = body.get("bridge_site_key") if body.get("bridge_site_key") is not None else body.get("site")
+        if raw_site_key is not None:
+            new_site_key = str(raw_site_key).strip()[:128] or None
+        else:
+            new_site_key = str(row["bridge_site_key"] or "").strip() or None
+            if not new_site_key and "/peptide/v1/adbrain" in new_url.lower():
+                new_site_key = extract_clean_domain_key(new_url) or extract_clean_domain_key(new_dom) or None
+        new_secret = str(body.get("store_api_hmac_secret") or body.get("secret") or "").strip()
+        new_capi = str(body.get("capi_primary_slot") if body.get("capi_primary_slot") is not None else (row["capi_primary_slot"] or "")).strip()
+        new_cloak = int(bool(body.get("has_cloak_enabled"))) if "has_cloak_enabled" in body else int(row["has_cloak_enabled"] or 0)
+        now = utc_now_iso()
+        if new_secret:
+            con.execute(
+                """
+                UPDATE sites
+                SET active_clean_domain = ?,
+                    store_api_base_url = ?,
+                    bridge_site_key = ?,
+                    store_api_hmac_secret = ?,
+                    capi_primary_slot = ?,
+                    has_cloak_enabled = ?,
+                    updated_at = ?
+                WHERE site_id = ?
+                """,
+                (new_dom, new_url, new_site_key, new_secret, new_capi, new_cloak, now, sid),
+            )
+        else:
+            con.execute(
+                """
+                UPDATE sites
+                SET active_clean_domain = ?,
+                    store_api_base_url = ?,
+                    bridge_site_key = ?,
+                    capi_primary_slot = ?,
+                    has_cloak_enabled = ?,
+                    updated_at = ?
+                WHERE site_id = ?
+                """,
+                (new_dom, new_url, new_site_key, new_capi, new_cloak, now, sid),
+            )
+        con.commit()
+        return {
+            "ok": True,
+            "site_id": sid,
+            "domain": new_dom,
+            "bridge_site_key": new_site_key or "",
+            "store_api_base_url": new_url,
+            "secret_updated": bool(new_secret),
+            "capi_slot": new_capi,
+            "cloak_status": "ok" if new_cloak else "warn",
+        }
+
+    @app.post("/api/tech/bridge/import-stores-json")
+    async def api_tech_import_stores_json(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        """One-click importer for VialCove HQ `复制整份配置` JSON (`{"stores": [{"store", "site", "base_url", "secret"}]}`)."""
+        enforce_roles(user, "TECH", "ADMIN")
+        body = await request.json()
+        parsed_obj: Any = body
+        if isinstance(body, dict) and isinstance(body.get("raw_json"), str):
+            raw_txt = body["raw_json"].strip()
+            if not raw_txt:
+                raise HTTPException(status_code=400, detail="粘贴的 JSON 内容为空")
+            try:
+                parsed_obj = json.loads(raw_txt)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"JSON 解析失败：{exc}")
+
+        auto_create = bool(body.get("auto_create_missing", True)) if isinstance(body, dict) else True
+        auto_test = bool(body.get("auto_test", False)) if isinstance(body, dict) else False
+
+        if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("stores"), list):
+            store_entries = parsed_obj["stores"]
+        elif isinstance(parsed_obj, list):
+            store_entries = parsed_obj
+        elif isinstance(parsed_obj, dict) and (parsed_obj.get("base_url") or parsed_obj.get("site")):
+            store_entries = [parsed_obj]
+        else:
+            raise HTTPException(status_code=400, detail="未识别的配置格式：请粘贴包含 stores 数组的整份配置 JSON")
+
+        existing_rows = [
+            dict(r)
+            for r in con.execute(
+                """
+                SELECT s.site_id, s.site_display_name, s.current_brand_name, s.active_clean_domain,
+                       s.bridge_site_key, s.store_api_base_url,
+                       u.display_name AS buyer_display_name, u.username AS buyer_username, u.buyer_code AS buyer_code
+                FROM sites s
+                LEFT JOIN site_buyer_assignments a
+                  ON a.site_id = s.site_id AND a.effective_to_gmt IS NULL AND a.assignment_role = 'PRIMARY_BUYER'
+                LEFT JOIN users_and_buyers u
+                  ON u.user_id = a.user_id
+                ORDER BY s.site_id
+                """
+            ).fetchall()
+        ]
+        max_num = 0
+        for r in existing_rows:
+            s_code = str(r["site_id"] or "")
+            if s_code.lower().startswith("s") and s_code[1:].isdigit():
+                max_num = max(max_num, int(s_code[1:]))
+
+        now = utc_now_iso()
+        imported_items: list[dict[str, Any]] = []
+        client = StoreLinkAPIClient(app.state.settings, con)
+
+        for entry in store_entries:
+            if not isinstance(entry, dict):
+                continue
+            store_label = str(entry.get("store") or "").strip()
+            site_key = str(entry.get("site") or "").strip()[:128]
+            base_url = str(entry.get("base_url") or entry.get("store_api_base_url") or "").strip()
+            secret = str(entry.get("secret") or entry.get("store_api_hmac_secret") or "").strip()
+            explicit_sid = str(entry.get("site_id") or "").strip()
+            clean_dom = extract_clean_domain_key(site_key) or extract_clean_domain_key(base_url)
+            if not site_key and clean_dom:
+                site_key = clean_dom
+            if not base_url or not site_key:
+                continue
+
+            matched: dict[str, Any] | None = None
+            if explicit_sid:
+                matched = next((r for r in existing_rows if r["site_id"] == explicit_sid), None)
+            if not matched and site_key:
+                matched = next(
+                    (r for r in existing_rows if str(r.get("bridge_site_key") or "").strip().lower() == site_key.lower()),
+                    None,
+                )
+            if not matched and clean_dom:
+                matched = next(
+                    (r for r in existing_rows if extract_clean_domain_key(r.get("active_clean_domain")) == clean_dom),
+                    None,
+                )
+            if not matched and store_label:
+                sl_low = store_label.lower()
+                sl_aliases = {sl_low}
+                if sl_low in ("李军", "军"):
+                    sl_aliases.update({"李军", "军", "lj", "jun"})
+                matched = next(
+                    (
+                        r
+                        for r in existing_rows
+                        if (
+                            not str(r.get("bridge_site_key") or "").strip()
+                            or str(r.get("store_api_base_url") or "").lower().startswith("local://")
+                        )
+                        and (
+                            str(r.get("site_display_name") or "").strip().lower() in sl_aliases
+                            or str(r.get("current_brand_name") or "").strip().lower() in sl_aliases
+                            or str(r.get("buyer_display_name") or "").strip().lower() in sl_aliases
+                            or str(r.get("buyer_username") or "").strip().lower() in sl_aliases
+                            or str(r.get("buyer_code") or "").strip().lower() in sl_aliases
+                            or any(str(r.get("site_display_name") or "").strip().lower().startswith(a + "站") for a in sl_aliases)
+                        )
+                    ),
+                    None,
+                )
+
+            action_kind = "updated"
+            if matched:
+                sid = str(matched["site_id"])
+                upd_dom = clean_dom or str(matched["active_clean_domain"])
+                if secret:
+                    con.execute(
+                        """
+                        UPDATE sites
+                        SET active_clean_domain = ?,
+                            bridge_site_key = ?,
+                            store_api_base_url = ?,
+                            store_api_hmac_secret = ?,
+                            updated_at = ?
+                        WHERE site_id = ?
+                        """,
+                        (upd_dom, site_key, base_url, secret, now, sid),
+                    )
+                else:
+                    con.execute(
+                        """
+                        UPDATE sites
+                        SET active_clean_domain = ?,
+                            bridge_site_key = ?,
+                            store_api_base_url = ?,
+                            updated_at = ?
+                        WHERE site_id = ?
+                        """,
+                        (upd_dom, site_key, base_url, now, sid),
+                    )
+                matched["active_clean_domain"] = upd_dom
+                matched["bridge_site_key"] = site_key
+                matched["store_api_base_url"] = base_url
+            elif auto_create:
+                max_num += 1
+                sid = f"s{max_num:04d}"
+                disp_name = f"{store_label}站 · VialCove ({clean_dom})" if (store_label and clean_dom) else (store_label or clean_dom or sid)
+                brand_name = str(entry.get("brand") or "VialCove").strip() or "VialCove"
+                con.execute(
+                    """
+                    INSERT INTO sites (
+                        site_id, site_display_name, current_brand_name, active_clean_domain,
+                        has_cloak_enabled, store_api_base_url, store_api_hmac_secret, bridge_site_key,
+                        site_status, is_active, updated_at
+                    ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, 'ACTIVE', 1, ?)
+                    """,
+                    (sid, disp_name, brand_name, clean_dom or site_key, base_url, secret or f"unset_{sid}", site_key, now),
+                )
+                if store_label:
+                    buyer_hit = con.execute(
+                        """
+                        SELECT user_id FROM users_and_buyers
+                        WHERE is_active = 1 AND role = 'BUYER'
+                          AND (LOWER(TRIM(display_name)) = LOWER(?) OR LOWER(TRIM(username)) = LOWER(?) OR LOWER(TRIM(buyer_code)) = LOWER(?))
+                        LIMIT 1
+                        """,
+                        (store_label, store_label, store_label),
+                    ).fetchone()
+                    if buyer_hit:
+                        con.execute(
+                            """
+                            INSERT OR IGNORE INTO site_buyer_assignments (
+                                site_id, user_id, assignment_role, effective_from_gmt, assigned_by
+                            ) VALUES (?, ?, 'PRIMARY_BUYER', ?, ?)
+                            """,
+                            (sid, buyer_hit["user_id"], now, user["user_id"]),
+                        )
+                new_rec = {
+                    "site_id": sid,
+                    "site_display_name": disp_name,
+                    "current_brand_name": brand_name,
+                    "active_clean_domain": clean_dom or site_key,
+                    "bridge_site_key": site_key,
+                }
+                existing_rows.append(new_rec)
+                action_kind = "created"
+            else:
+                imported_items.append(
+                    {
+                        "store": store_label,
+                        "site": site_key,
+                        "action": "skipped_unmatched",
+                    }
+                )
+                continue
+
+            con.commit()
+            item_res: dict[str, Any] = {
+                "site_id": sid,
+                "store": store_label or sid,
+                "site": site_key,
+                "store_api_base_url": base_url,
+                "secret_updated": bool(secret),
+                "action": action_kind,
+            }
+            if auto_test:
+                t_res = client.test_bridge_connection(sid)
+                item_res["test_ok"] = bool(t_res.get("ok"))
+                item_res["test_note_cn"] = t_res.get("message_cn") or t_res.get("error_cn") or ""
+            imported_items.append(item_res)
+
+        if not imported_items:
+            raise HTTPException(status_code=400, detail="未找到任何有效的店铺配置项（需包含 site 与 base_url）")
+
+        return {
+            "ok": True,
+            "imported_count": len(imported_items),
+            "items": imported_items,
+        }
+
+    @app.post("/api/tech/sites/{site_id}/bridge-test")
+    def api_tech_site_bridge_test(site_id: str, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "TECH", "ADMIN")
+        try:
+            return StoreLinkAPIClient(app.state.settings, con).test_bridge_connection(site_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.post("/api/tech/sites/{site_id}/bridge-sync")
+    async def api_tech_site_bridge_sync(site_id: str, request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "TECH", "ADMIN")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        if not isinstance(body, dict):
+            body = {}
+        try:
+            res = StoreLinkAPIClient(app.state.settings, con).pull_adbrain_bridge(
+                site_id,
+                days=int(body.get("days") or 7),
+                date_from=body.get("from") or body.get("date_from"),
+                date_to=body.get("to") or body.get("date_to"),
+                mode=str(body.get("mode") or "last"),
+            )
+            alerts = res.get("bridge_alerts") or {}
+            # Strict TECH RBAC: zero financial tokens (`$`, `spend`, `sales`, `revenue`, `profit`, `cogs`, `roas`, `roi`)!
+            return {
+                "ok": True,
+                "site_id": site_id,
+                "bridge_mode": res.get("bridge_mode"),
+                "latency_ms": res.get("latency_ms"),
+                "catalog_creatives_synced": int(res.get("catalog_creatives_synced") or 0),
+                "truth_creatives_synced": int(res.get("truth_creatives_synced") or 0),
+                "reclaimed_ads_synced": int(res.get("reclaimed_ads_synced") or 0),
+                "unreg_ads_count": int(alerts.get("unreg_ads_count") or 0),
+                "missing_param_ads_count": int(alerts.get("missing_param_ads_count") or 0),
+                "untagged_share_pct": float(alerts.get("untagged_share_pct") or 0.0),
+                "untagged_alert": bool(alerts.get("untagged_alert")),
+                "partial": bool(res.get("partial")),
+                "orders_truncated": bool(res.get("orders_truncated")),
+            }
+        except StoreBridgeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/tech/scrapers/config")
     async def api_tech_scrapers_config(request: Request, user=Depends(current_user), con=Depends(get_db)):

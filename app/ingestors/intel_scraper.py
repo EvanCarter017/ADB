@@ -1039,16 +1039,16 @@ def _vision_tag_creative(
         "### 二、铁律禁令（零废话 · 零编造赠品 · 零重复前缀！）\n"
         "- **严禁输出**任何“图片不能证明纯度”、“在投天数不代表平台合规”等法务免责废话！\n"
         "- **严禁虚构**我方 `sku_catalog_margins` 里没有卖的周边或赠品（严禁编造“满额送冷藏盒/送收纳盒/送冰砖”等不存在的促销）！\n"
-        "- **严禁在字段值开头写标签名或 Emoji**（UI 已自带标题，值里直接写正文，每项控制在 45 字以内）！\n\n"
-        "请严格返回以下 JSON 对象（精炼中文干货）：\n"
+        "- **严禁在字段值开头写标签名或 Emoji**（UI 已自带标题，值里直接写干货，每项 50~110 字讲透底层逻辑）！\n\n"
+        "请严格返回以下 JSON 对象（高密度中文操盘干货）：\n"
         "{\n"
         '  "is_valid_peptide_ad": true,\n'
         '  "reject_reason": "若为 false 简述异业噪音类型；若为 true 填空字符串",\n'
         f'  "visual_category": "若为 true，从以下五项选一：{" / ".join(VISUAL_CATEGORIES)}",\n'
-        '  "funnel_summary": "一句话讲透对方怎么承接转化（如 WhatsApp +86工厂直聊发价目表 / 独立站代号盘标价直购）",\n'
-        '  "hook_angle": "一句话拆解对方怎么过审且吸引买盘（如无药名彩盖盒 / NAD+门面瓶 / 批次COA背书）",\n'
-        '  "sku_match_plan": "直接点名我方真实在售 SKU 代码（如 NAD100 / GHK50 / LIPOC / BPC10 / TR20 / RT20 / SM10）给出承接组合",\n'
-        '  "adaptation_guide": "给出美工重拍景别/光影改法（确保 pHash <= 85%）+ 1句英文首句钩子",\n'
+        '  "funnel_summary": "讲透对方承接链路与漏斗策略（如 BOF批发报价前置至TOF过滤散客 / 独立站代号盘标价直购 / WhatsApp工厂直聊发价目表）",\n'
+        '  "hook_angle": "拆解抗划走心理机制 + 过审巧思 + 是否排除低预算散客（如价格锚定+无药名10支吸塑盒+批次COA权威背书）",\n'
+        '  "sku_match_plan": "直接点名我方真实在售 SKU 代码（如 NAD100 / GHK50 / LIPOC / BPC10 / TR20 / RT20 / SM10）给出门面引流与后端高毛利承接组合",\n'
+        '  "adaptation_guide": "给出美工重拍景别/光影结构公式（确保 pHash <= 85%）+ 四段式英文文案首句痛点/利益 Hook + 底部明确视觉 CTA",\n'
         '  "quality_score": 8.8\n'
         "}"
     )
@@ -1069,7 +1069,7 @@ def _vision_tag_creative(
             str(txt or "").strip(),
         )
 
-    res = router.generate_json(usr_p, system_prompt=sys_p, image_bytes=img_bytes, reasoning_effort="low")
+    res = router.generate_json(usr_p, system_prompt=sys_p, image_bytes=img_bytes, reasoning_effort=None)
     if isinstance(res, dict) and ("is_valid_peptide_ad" in res or res.get("hook_angle")):
         raw_valid = res.get("is_valid_peptide_ad", True)
         is_valid = raw_valid is True or (isinstance(raw_valid, str) and raw_valid.strip().lower() == "true")
@@ -1220,22 +1220,24 @@ def synthesize_intel_trends(
             for r in rows[:28]
         ]
         sys_p = (
-            "你是我方多肽与科研西林瓶独立站总监。请写一份**真正极简、一眼扫完**的《外部同行简报》：\n"
-            "- **硬性篇幅上限**：全文总字数严格 **不超过 220 个汉字**！严禁写成长篇大论！\n"
-            "- **硬性换行格式**：只输出 4 行以 `- ` 开头的短要点（每行独立换行，每行不超过 55 字）：\n"
-            "  `- **① 承接链路**：...`\n"
-            "  `- **② 过审门面**：...`\n"
-            "  `- **③ 定价钩子**：...`\n"
-            "  `- **④ 本周建议拍法**：...`（仅点名我方真实在售 SKU 代码，**严禁虚构送冷藏冰盒/送收纳盒等不存在的周边赠品**！）"
+            "你是我方多肽与科研西林瓶独立站首席创意策略总监。请基于已抓取的长寿同行样本与我方真实在售货盘，撰写一份高含金量《全球同行广告策略洞察与可迁移创意报告》（结构化 Markdown，约 600~1100 字，零法务废话）：\n"
+            "### 一、竞品整体策略与漏斗前置洞察\n"
+            "- 量化承接链路占比，拆解长寿同行如何通过『BOF 批发/纯度强卖点前置至 TOF』主动排除个人低预算散客、精准喂养像素，以及主流过审门面打法。\n"
+            "### 二、3 套可迁移创意公式\n"
+            "- 每套含：`📐 结构公式` + `🎯 适用阶段` + `✅ 抗划走与高转化原因` + `💬 结合我方真实在售 SKU 代码的实拍与首句英文 Hook 示例`（确保构图重排 `pHash <= 85%`，严禁编造冷藏盒/冰袋等我方未售赠品）。\n"
+            "### 三、本周 5 站 TOF / MOF / BOF 赛马排布表\n"
+            "- 用简洁 Markdown 表格给出顶层筛客、中层 COA 建信、底层阶梯收割的具体素材形式与 CTA 建议。"
         )
         usr_p = (
             f"{sku_ctx}\n"
             f"链路统计：独立站 {funnel_counts.get('STOREFRONT_LP', 0)} 组 ({lp_pct}%)，"
             f"WhatsApp 直聊 {funnel_counts.get('WHATSAPP_DIRECT', 0)} 组 ({wa_pct}%)，"
             f"主页私信 {funnel_counts.get('MESSENGER_OR_IG_DM', 0)} 组 ({dm_pct}%)。\n"
-            f"去重长寿样本明细：\n{json.dumps(digest_items[:16], ensure_ascii=False)}"
+            f"去重长寿样本明细：\n{json.dumps(digest_items[:20], ensure_ascii=False)}"
         )
         ai_txt = router.generate_text(usr_p, system_prompt=sys_p, use_pro=False, reasoning_effort="low")
+        if not ai_txt or len(ai_txt.strip()) < 30:
+            ai_txt = router.generate_text(usr_p, system_prompt=sys_p, use_pro=True, reasoning_effort="low")
         if ai_txt and len(ai_txt.strip()) >= 30:
             cleaned_md = strip_preachy_boilerplate(ai_txt.strip())
             # Collapse accidental `-\n**①` onto one line, then split inline bullets cleanly
@@ -1803,8 +1805,18 @@ def get_tech_console_overview(settings: AppSettings, con: sqlite3.Connection) ->
         con.execute("SELECT COUNT(*) AS n FROM intel_creatives WHERE archived = 0 AND COALESCE(provider, '') != 'SEED_DEMO'").fetchone()["n"] or 0
     )
 
+    from ..engines.topology_auditor import _scrub_tech_safe_text, audit_data_topology_health
+
     site_health: list[dict[str, Any]] = []
-    for s in con.execute("SELECT site_id, site_display_name, active_clean_domain, capi_primary_slot, has_cloak_enabled, is_active, updated_at FROM sites ORDER BY site_id").fetchall():
+    for s in con.execute(
+        """
+        SELECT site_id, site_display_name, active_clean_domain, capi_primary_slot, has_cloak_enabled,
+               store_api_base_url, store_api_hmac_secret, bridge_site_key, store_timezone,
+               bridge_last_sync_at, bridge_last_status, bridge_last_latency_ms, bridge_last_error, bridge_alerts_json,
+               is_active, updated_at
+        FROM sites ORDER BY site_id
+        """
+    ).fetchall():
         sid = s["site_id"]
         last_csv = con.execute(
             "SELECT MAX(imported_at) AS last_imp, snapshot_kind FROM ad_insights_snapshots WHERE site_id = ?",
@@ -1816,24 +1828,74 @@ def get_tech_console_overview(settings: AppSettings, con: sqlite3.Connection) ->
         ).fetchone()
         has_csv = bool(last_csv and last_csv["last_imp"])
         has_vis = bool(last_vis and last_vis["last_v"])
+        base_url = str(s["store_api_base_url"] or "").strip()
+        is_live_bridge = bool(base_url and not base_url.lower().startswith("local://") and "mock" not in base_url.lower())
+        alerts_obj: dict[str, Any] = {}
+        try:
+            alerts_obj = json.loads(s["bridge_alerts_json"] or "{}") if s["bridge_alerts_json"] else {}
+        except ValueError:
+            alerts_obj = {}
+        unreg_cnt = int(alerts_obj.get("unreg_ads_count") or 0)
+        miss_cnt = int(alerts_obj.get("missing_param_ads_count") or 0)
+        untagged_pct = float(alerts_obj.get("untagged_share_pct") or 0.0)
+        untagged_alert = bool(alerts_obj.get("untagged_alert"))
+        is_partial = bool(alerts_obj.get("partial"))
+        is_truncated = bool(alerts_obj.get("orders_truncated"))
+        b_status = str(s["bridge_last_status"] or ("NEVER" if is_live_bridge else "MOCK"))
+        b_err_safe = _scrub_tech_safe_text(str(s["bridge_last_error"] or "")) or None
+
+        diag_parts = []
+        if is_live_bridge:
+            if b_status == "OK":
+                diag_parts.append(f"双桥连通正常({s['bridge_last_latency_ms'] or 0}ms)")
+            elif b_status == "ERROR":
+                diag_parts.append(f"双桥异常：{b_err_safe or '请排查连通性与密钥'}")
+            else:
+                diag_parts.append("双桥尚未同步")
+        else:
+            diag_parts.append("本地模拟站点(local://)")
+        if is_partial:
+            diag_parts.append("最近拉取部分分段告警(partial)")
+        if is_truncated:
+            diag_parts.append("区间单量超5000条已截断(建议按周拉)")
+        if unreg_cnt > 0 or miss_cnt > 0 or untagged_alert:
+            diag_parts.append(f"漏参报警：未登记{unreg_cnt}条 / 漏参{miss_cnt}条 / 未带参占比{untagged_pct:.1f}%")
+        elif has_csv and has_vis:
+            diag_parts.append("离线报表与进站探针正常")
+        elif has_csv:
+            diag_parts.append("可点击同步独立站真值或核查前端探针")
+
         site_health.append(
             {
                 "site_id": sid,
-                "site_display_name": s["site_display_name"],
+                "site_display_name": _scrub_tech_safe_text(s["site_display_name"]),
                 "domain": s["active_clean_domain"],
+                "bridge_site_key": str(s["bridge_site_key"] or ""),
+                "store_timezone": str(s["store_timezone"] or alerts_obj.get("store_timezone") or ""),
+                "store_api_base_url": base_url,
+                "has_bridge_secret": bool(str(s["store_api_hmac_secret"] or "").strip()),
+                "bridge_mode": "LIVE_BRIDGE" if is_live_bridge else "LOCAL_MOCK",
+                "bridge_last_sync_at": s["bridge_last_sync_at"],
+                "bridge_last_status": b_status,
+                "bridge_last_latency_ms": s["bridge_last_latency_ms"],
+                "bridge_last_error": b_err_safe,
+                "partial": is_partial,
+                "orders_truncated": is_truncated,
+                "unreg_ads_count": unreg_cnt,
+                "missing_param_ads_count": miss_cnt,
+                "untagged_share_pct": untagged_pct,
+                "untagged_alert": untagged_alert,
                 "capi_slot": s["capi_primary_slot"] or "-",
                 "cloak_status": "ok" if s["has_cloak_enabled"] else "warn",
                 "csv_ingest_status": "ok" if has_csv else "warn",
                 "last_csv_imported_at": last_csv["last_imp"] if has_csv else None,
                 "last_csv_kind": last_csv["snapshot_kind"] if has_csv else None,
-                "pixel_probe_status": "ok" if has_vis else "warn",
-                "last_visitor_ping_at": last_vis["last_v"] if has_vis else None,
-                "diagnostic_note": "CSV解析与进站探针正常" if (has_csv and has_vis) else ("近期未收到14维访客探针回传，可核查前端埋点" if has_csv else "暂无离线CSV导入记录"),
+                "pixel_probe_status": "ok" if (has_vis or b_status == "OK") else "warn",
+                "last_visitor_ping_at": last_vis["last_v"] if has_vis else s["bridge_last_sync_at"],
+                "diagnostic_note": " · ".join(diag_parts),
                 "is_active": bool(s["is_active"]),
             }
         )
-
-    from ..engines.topology_auditor import audit_data_topology_health
 
     return {
         "ok": True,

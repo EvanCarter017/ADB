@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -180,3 +181,39 @@ def extract_embedded_text(raw: bytes, filename: str = "") -> str:
     except Exception:
         pass
     return "\n".join(parts)
+
+
+_WP_THUMB_SIZE_SUFFIX_RE = re.compile(
+    r"-\d{2,4}x\d{2,4}(?=\.(?:png|jpe?g|webp|gif)(?:[?#].*)?$)",
+    re.IGNORECASE,
+)
+
+
+def upgrade_wp_thumb_to_full_url(url: str | None) -> str:
+    """Strip WordPress `-150x150` / `-300x300` thumbnail suffix to obtain full-resolution media URL."""
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    if "/wp-content/uploads/" in u:
+        return _WP_THUMB_SIZE_SUFFIX_RE.sub("", u)
+    return u
+
+
+def resolve_creative_media_urls(
+    global_cr_id: str,
+    file_path: str | None,
+    thumb_url: str | None,
+) -> tuple[str, str]:
+    """Return `(primary_hd_url, fallback_thumb_url)` prioritizing local full-resolution files over 150x150 WP thumbs."""
+    fp = str(file_path or "").strip().replace("\\", "/")
+    tu = str(thumb_url or "").strip()
+    full_wp = upgrade_wp_thumb_to_full_url(tu)
+    if fp.startswith("data/"):
+        return f"/api/media/creative/{global_cr_id}", (tu or f"/api/media/creative/{global_cr_id}")
+    if full_wp.startswith(("http://", "https://", "/")):
+        return full_wp, (tu or full_wp)
+    if fp.startswith(("http://", "https://")):
+        up_fp = upgrade_wp_thumb_to_full_url(fp)
+        return up_fp, fp
+    return f"/api/media/creative/{global_cr_id}", (tu or "")
+

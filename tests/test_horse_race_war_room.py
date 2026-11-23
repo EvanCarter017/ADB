@@ -14,6 +14,7 @@ import json
 import sys
 import tempfile
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.main import create_app
+from app.utils.tz_clock import today_pt_str
 
 
 def _make_distinct_img(seed: int, brightness: float = 1.0) -> bytes:
@@ -186,13 +188,14 @@ def test_dod_2_cold_start_zero_ctr_weight_clean_visit_cap_and_persona_ranking(hr
     cr_clickbait, code_cb = _issue_cr(501, "Clickbait C-End Ad")
     cr_b2b_seed, code_b2b = _issue_cr(502, "Clinic B2B Seed Ad")
 
+    cur_pt = today_pt_str()
     # Both spend exact same $20.00 on Day 1 with `0` Purchases and `0` Checkouts!
     # `cr_clickbait` has HUGE CTR (5.0%, 50 clicks / 1000 impr) and raw dirty LPV = 58 (116.0% > 100%!)
     # `cr_b2b_seed` has modest CTR (1.4%, 14 clicks / 1000 impr) and 12 LPV (85.7%)
     day1_csv = (
         f"Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Country,Amount spent (USD),Impressions,Link clicks,Landing page views,Checkouts initiated,Purchases\n"
-        f"2026-11-21,2026-11-21,GH_ABO_1,ad_cb_1,GH_US_ABO_{code_cb}_LinkCard_1121,US,20.00,1000,50,58,0,0\n"
-        f"2026-11-21,2026-11-21,GH_ABO_2,ad_b2b_2,GH_US_ABO_{code_b2b}_LinkCard_1121,US,20.00,1000,14,12,0,0\n"
+        f"{cur_pt},{cur_pt},GH_ABO_1,ad_cb_1,GH_US_ABO_{code_cb}_LinkCard_1121,US,20.00,1000,50,58,0,0\n"
+        f"{cur_pt},{cur_pt},GH_ABO_2,ad_b2b_2,GH_US_ABO_{code_b2b}_LinkCard_1121,US,20.00,1000,14,12,0,0\n"
     ).encode("utf-8")
     assert gh.post(
         "/api/csv/upload",
@@ -210,7 +213,7 @@ def test_dod_2_cold_start_zero_ctr_weight_clean_visit_cap_and_persona_ranking(hr
                 "click_session_id": f"sess_bot_{i}",
                 "site_id": "s0008",
                 "store_cr_code": code_cb,
-                "visited_at_gmt": "2026-11-21T07:30:00Z",  # 02:30 EST
+                "visited_at_gmt": f"{cur_pt}T07:30:00Z",  # 02:30 EST
                 "ip_type": "DATACENTER",
                 "isp_name": "Amazon AWS EC2",
                 "os_name": "Linux",
@@ -225,7 +228,7 @@ def test_dod_2_cold_start_zero_ctr_weight_clean_visit_cap_and_persona_ranking(hr
                 "click_session_id": f"sess_cb_{i // 2}",  # 10 raw hits -> only 5 unique sessions!
                 "site_id": "s0008",
                 "store_cr_code": code_cb,
-                "visited_at_gmt": "2026-11-21T07:30:00Z",  # 02:30 EST (dead of night)
+                "visited_at_gmt": f"{cur_pt}T07:30:00Z",  # 02:30 EST (dead of night)
                 "os_name": "Android",
                 "os_version": "9.0",
                 "screen_resolution": "360x640",
@@ -246,7 +249,7 @@ def test_dod_2_cold_start_zero_ctr_weight_clean_visit_cap_and_persona_ranking(hr
                 "click_session_id": f"sess_b2b_{i}",
                 "site_id": "s0008",
                 "store_cr_code": code_b2b,
-                "visited_at_gmt": "2026-11-21T15:30:00Z",  # 10:30 EST clinic working hours!
+                "visited_at_gmt": f"{cur_pt}T15:30:00Z",  # 10:30 EST clinic working hours!
                 "os_name": "Windows" if i % 2 == 0 else "iOS",
                 "os_version": "11" if i % 2 == 0 else "18.2",
                 "device_type": "desktop" if i % 2 == 0 else "mobile",
@@ -389,3 +392,271 @@ def test_dod_3_promotion_lift_top10_cross_site_phash_and_tech_403(hr_env):
     assert ok_sub["can_issue_link"] is True
     lm_iss = lm.post("/api/creatives/confirm-link", json={"draft_cr_id": ok_sub["draft_cr_id"]}).json()
     assert lm_iss["ok"] is True
+
+
+# ---- DoD #4: Zero-Spend CSV Guard, Small-Sample Persona Guard, Cross-Site Dup Warning & AI Remix Prescriptions ----
+def test_dod_4_zero_spend_csv_guard_small_sample_dup_warning_and_ai_remix_prescriptions(hr_env):
+    import sqlite3
+
+    app, tmp_path = hr_env
+    admin = _login(app, "admin", "peptides888")
+    gh = _login(app, "GH", "buyer123")
+    tech = _login(app, "tech", "tech888")
+
+    # 1. Issue a creative on `s0008` and ingest 2 visitors + 1 paid order BEFORE uploading any CSV spend
+    aud = gh.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0008",
+            "target_country": "US",
+            "post_format": "LINK_CARD",
+            "primary_text": "Direct factory 10-vial lyophilized kits >=99% HPLC COA verified.",
+            "headline_text": "Factory Direct Kits",
+            "description_text": "Fast US Shipping",
+            "hook_tag": "工厂直供",
+            "selling_point_tag": "99%COA认证",
+            "landing_value": "bestselling",
+        },
+        files={"file": ("zero_spend_seed.png", _make_distinct_img(818), "image/png")},
+    ).json()
+    assert aud["can_issue_link"] is True
+    iss = gh.post("/api/creatives/confirm-link", json={"draft_cr_id": aud["draft_cr_id"]}).json()
+    cr_id, cr_code = iss["global_cr_id"], iss["store_cr_code"]
+
+    # Simulate WP-synced `created_by_user_id = NULL` + cross-site duplicate image on `s0009`
+    from contextlib import closing
+
+    with closing(sqlite3.connect(tmp_path / "data" / "test_hr.sqlite")) as con:
+        con.row_factory = sqlite3.Row
+        con.execute("UPDATE creatives_vault SET created_by_user_id = NULL WHERE global_cr_id = ?", (cr_id,))
+        src_row = dict(con.execute("SELECT * FROM creatives_vault WHERE global_cr_id = ?", (cr_id,)).fetchone())
+        src_row["global_cr_id"] = "s0009_C9901"
+        src_row["site_id"] = "s0009"
+        src_row["store_cr_code"] = "C9901"
+        cols = list(src_row.keys())
+        con.execute(
+            f"INSERT INTO creatives_vault ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+            [src_row[k] for k in cols],
+        )
+        con.execute(
+            """
+            INSERT INTO unified_orders (
+                order_id, order_source, site_id, attributed_cr_id, customer_hash, country_code,
+                payment_status, items_json, subtotal_usd, shipping_paid_usd, gross_paid_usd,
+                snapshot_fx_rate, cogs_100box_usd, shipping_cost_usd, acct_net_profit_usd,
+                is_internal_test, created_at_gmt, settlement_date_pt
+            ) VALUES (
+                'ORD_ZS_1', 'WOOCOMMERCE', 's0008', ?, 'cust_zs_1', 'US',
+                'PAID', '[]', 325.0, 0.0, 325.0,
+                7.2, 85.0, 20.0, 180.0,
+                0, '2026-11-21T16:00:00Z', '2026-11-21'
+            )
+            """,
+            (cr_id,),
+        )
+        con.commit()
+
+    assert gh.post(
+        "/api/visitors/ingest",
+        json={
+            "visitors": [
+                {
+                    "visit_id": "v_zs_1",
+                    "click_session_id": "sess_zs_1",
+                    "site_id": "s0008",
+                    "store_cr_code": cr_code,
+                    "visited_at_gmt": "2026-11-21T07:30:00Z",
+                    "os_name": "Android",
+                    "device_type": "mobile",
+                    "dwell_seconds": 4,
+                },
+                {
+                    "visit_id": "v_zs_2",
+                    "click_session_id": "sess_zs_2",
+                    "site_id": "s0008",
+                    "store_cr_code": cr_code,
+                    "visited_at_gmt": "2026-11-21T07:35:00Z",
+                    "os_name": "Android",
+                    "device_type": "mobile",
+                    "dwell_seconds": 5,
+                },
+            ]
+        },
+    ).status_code == 200
+
+    war = admin.get("/api/horse-race/war-room").json()
+    card = next(x for x in war["tab1_personal_horse_race"] if x["global_cr_id"] == cr_id)
+    assert card["spend_usd"] == 0.0
+    assert card["paid_orders_cnt"] == 1
+    assert card["cpqi_usd"] is None
+    assert card["realized_cpa_usd"] is None
+    assert card["verdict_code"] == "AWAITING_CSV_SPEND"
+    assert card["can_promote"] is False
+    assert card["can_blacklist"] is False
+    assert card["creator_name"] != "—"  # Resolved via `site_buyer_assignments`!
+    assert "访客样本少" in card["persona_badge_cn"]
+    assert "共用同张原图" in card["cross_site_dup_warning"]
+
+    # 2. RBAC & Blacklist check on `/api/horse-race/ai-remix-prescriptions`
+    assert tech.post("/api/horse-race/ai-remix-prescriptions", json={"seed_global_cr_id": cr_id}).status_code == 403
+    assert gh.post("/api/horse-race/ai-remix-prescriptions", json={"seed_global_cr_id": cr_id}).status_code == 403
+
+    rx = admin.post("/api/horse-race/ai-remix-prescriptions", json={"seed_global_cr_id": cr_id})
+    assert rx.status_code == 200, rx.text
+    rx_json = rx.json()
+    assert rx_json["ok"] is True
+    assert len(rx_json["core_winning_dna"]) == 3
+    assert len(rx_json["prescriptions"]) >= 1
+    first_p = rx_json["prescriptions"][0]
+    assert first_p["site_id"] != "s0008"
+    assert first_p["brand_name"] in first_p["image_prompt"]
+    assert first_p["domain"] in first_p["ad_copy"]
+
+    # Blacklisted creative must be rejected with HTTP 400
+    with closing(sqlite3.connect(tmp_path / "data" / "test_hr.sqlite")) as con2:
+        con2.execute("UPDATE creatives_vault SET lifecycle_state = 'BLACKLISTED' WHERE global_cr_id = 's0009_C9901'")
+        con2.commit()
+    assert admin.post("/api/horse-race/ai-remix-prescriptions", json={"seed_global_cr_id": "s0009_C9901"}).status_code == 400
+
+
+def test_dod_5_methodology_cutover_shield_and_archive_slot(hr_env):
+    """Verify 1-click slot archive (`POST /api/horse-race/archive`), `methodology_cutover_json` WP sync shield, and blueprint learning fields."""
+    from contextlib import closing
+    import sqlite3
+    from app.config.dynamic_registry import DynamicRegistry
+    from app.ingestors.store_sync import ingest_store_bridge_payload
+
+    app, tmp_path = hr_env
+    lj = _login(app, "LJ", "buyer123")
+
+    with closing(sqlite3.connect(tmp_path / "data" / "test_hr.sqlite")) as con:
+        con.row_factory = sqlite3.Row
+        reg = DynamicRegistry(con)
+        ingest_store_bridge_payload(
+            reg,
+            "s0006",
+            {
+                "from": "2026-11-17",
+                "to": "2026-11-23",
+                "creatives_catalog": {"C8801": {"note": "旧打法残留", "created_at": "2026-11-19T10:00:00Z"}},
+                "range_board": {
+                    "rows": {"C8801": {"visitors": 3, "valid_visitors": 3, "orders": 0}},
+                    "untagged_visitors": {"count": 1, "total_fb_visitors": 2, "share_pct": 50.0},
+                },
+                "unregistered_ads": [
+                    {"ad_id": "120252999702890076", "ad_name": "old_unreg", "clicks": 0, "visitors": 0, "first_seen_ms": 1794584485353}
+                ],
+            },
+        )
+
+    wb_before = lj.get("/api/workbench").json()
+    assert any(c["global_cr_id"] == "s0006_C8801" for c in wb_before["horse_race"]["tab1_personal_horse_race"])
+    assert wb_before["bridge_alerts"]["has_any_alert"] is True
+    for bp in wb_before["budget_plans"]:
+        assert bp["learning_top_adset_events_7d"] is not None
+        assert bp["learning_exit_target"] == 50
+
+    # Buyer archives the dead-account pre-CSV creative via `POST /api/horse-race/archive`
+    arch_res = lj.post("/api/horse-race/archive", json={"global_cr_id": "s0006_C8801"})
+    assert arch_res.status_code == 200, arch_res.text
+    assert arch_res.json()["lifecycle_state"] == "LEGACY_ARCHIVED"
+
+    # Stamp pre-cutover shield for unregistered ads + untagged offset, then re-run WP bridge sync
+    with closing(sqlite3.connect(tmp_path / "data" / "test_hr.sqlite")) as con:
+        con.row_factory = sqlite3.Row
+        reg = DynamicRegistry(con)
+        cut_cfg = reg.get_hyperparam("methodology_cutover_json", {})
+        cut_cfg["cutover_at_gmt"] = "2026-11-22T22:45:00Z"
+        cut_cfg["cutover_epoch_ms"] = 1795387500000
+        cut_cfg["cutover_date_shanghai"] = "2026-11-23"
+        cut_cfg["ignored_ad_ids"] = ["120252999702890076"]
+        cut_cfg["untagged_offset_by_site"] = {"s0006": {"untagged": 1, "total_fb": 2}}
+        reg.set_hyperparam("methodology_cutover_json", cut_cfg)
+
+        # Re-syncing the exact same WP 7-day rolling payload MUST NOT revive `s0006_C8801` or old alerts
+        res_sync = ingest_store_bridge_payload(
+            reg,
+            "s0006",
+            {
+                "from": "2026-11-17",
+                "to": "2026-11-23",
+                "creatives_catalog": {"C8801": {"note": "旧打法残留", "created_at": "2026-11-19T10:00:00Z"}},
+                "range_board": {
+                    "rows": {"C8801": {"visitors": 3, "valid_visitors": 3, "orders": 0}},
+                    "untagged_visitors": {"count": 1, "total_fb_visitors": 2, "share_pct": 50.0},
+                },
+                "unregistered_ads": [
+                    {"ad_id": "120252999702890076", "ad_name": "old_unreg", "clicks": 0, "visitors": 0, "first_seen_ms": 1794584485353}
+                ],
+            },
+        )
+        assert res_sync["bridge_alerts"]["unreg_ads_count"] == 0
+        assert res_sync["bridge_alerts"]["untagged_alert"] is False
+
+    wb_after = lj.get("/api/workbench").json()
+    assert not any(c["global_cr_id"] == "s0006_C8801" for c in wb_after["horse_race"]["tab1_personal_horse_race"])
+    assert wb_after["bridge_alerts"]["has_any_alert"] is False
+
+
+def test_dod_6_ai_chief_strategist_battle_planner_and_hard_cage(hr_env):
+    """Verify AI Chief Strategist clean Chinese brief, 4-step 2026.11 Meta SOP, RBAC, and hard budget cap cage."""
+    from contextlib import closing
+    import sqlite3
+    from app.ai.battle_planner import _build_clean_chinese_site_brief, _enforce_hard_budget_cage
+    from app.config.dynamic_registry import DynamicRegistry
+    from app.engines.horse_race_engine import build_site_1600_battle_blueprints
+
+    app, tmp_path = hr_env
+    lj = _login(app, "LJ", "buyer123")
+
+    # Cross-site RBAC: LJ (`s0006`) cannot trigger AI battle plan for `s0009`
+    assert lj.post("/api/battle-plan/generate", json={"site_id": "s0009"}).status_code == 403
+
+    # Own site (`s0006`) succeeds and returns 6-column adset_rows + 4-step 2026.11 Meta hidden-trap SOP
+    r_gen = lj.post("/api/battle-plan/generate", json={"site_id": "s0006", "force": True})
+    assert r_gen.status_code == 200, r_gen.text
+    plan = r_gen.json()["plan"]
+    assert plan["recommended_total_usd"] <= plan["daily_budget_cap_usd"]
+    assert plan["main_cbo_usd"] == 0.0
+    assert len(plan["adset_rows"]) >= 3
+    assert len(plan["four_step_meta_sop"]) == 4
+    sop_blob = " ".join(s["body_cn"] for s in plan["four_step_meta_sop"])
+    assert "网站精选" in sop_blob
+    assert "00:05" in sop_blob
+    assert "5%" in sop_blob
+
+    # Verify clean Chinese brief has zero raw DB identifiers and hard cage clamps wild LLM budgets <= cap
+    with closing(sqlite3.connect(tmp_path / "data" / "test_hr.sqlite")) as con:
+        con.row_factory = sqlite3.Row
+        reg = DynamicRegistry(con)
+        site_obj = reg.get_site("s0006")
+        det_bp = build_site_1600_battle_blueprints(reg, ["s0006"], _skip_ai_overlay=True)[0]
+        brief_md, ctx = _build_clean_chinese_site_brief(reg, site_obj, det_bp)
+        assert "纯美区（US）历史基线" in brief_md
+        assert "纯波多黎各（PR）历史基线" in brief_md
+        assert "is_operable" not in brief_md
+        assert "global_cr_id" not in brief_md
+
+        # Simulate an LLM hallucinating $999 CBO + 3 x $120 adsets on a $180 cap cold-start site
+        clamped = _enforce_hard_budget_cage(
+            {
+                "headline_summary_cn": "测试超额拦截",
+                "dual_layer_rationale_cn": "双层归因",
+                "main_cbo_usd": 999.0,
+                "adset_rows": [
+                    {"country_code": "US", "daily_budget_usd": 120.0},
+                    {"country_code": "US", "daily_budget_usd": 120.0},
+                    {"country_code": "PR", "daily_budget_usd": 90.0},
+                ],
+            },
+            ctx=ctx,
+            det_bp=det_bp,
+            engine_mode="GEMINI_PRO_CHIEF_STRATEGIST",
+            model_used="gemini-4-carbon",
+        )
+        assert clamped["main_cbo_usd"] == 0.0
+        assert clamped["recommended_total_usd"] <= ctx["site_cap"]
+        assert clamped["feeder_pr_abo_usd"] <= ctx["sec_cap"]
+
+
+

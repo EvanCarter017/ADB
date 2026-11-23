@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..config.dynamic_registry import DynamicRegistry
+from ..config.dynamic_registry import DynamicRegistry, is_asset_operable, normalize_account_status, normalize_site_status
 
 
 def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]:
@@ -54,17 +54,23 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
         rows = reg.con.execute(
             """
             SELECT COALESCE(
-                       NULLIF(ad_id, ''),
-                       COALESCE(NULLIF(campaign_id, ''), campaign_name_raw, '')
-                       || '::' || COALESCE(NULLIF(adset_id, ''), adset_name, '')
-                       || '::' || COALESCE(ad_name, '')
+                       NULLIF(s1.ad_id, ''),
+                       COALESCE(NULLIF(s1.campaign_id, ''), s1.campaign_name_raw, '')
+                       || '::' || COALESCE(NULLIF(s1.adset_id, ''), s1.adset_name, '')
+                       || '::' || COALESCE(s1.ad_name, '')
                    ) AS ent_key,
-                   campaign_name_raw, ad_name, global_cr_id, country_code, budget_type,
-                   SUM(spend_usd) AS spend, SUM(link_clicks) AS clicks,
-                   SUM(landing_page_views) AS lpv, SUM(fb_purchases) AS fb_p
-            FROM ad_insights_snapshots
-            WHERE site_id = ? AND batch_id = ?
-            GROUP BY ent_key, country_code
+                   s1.ad_account_id,
+                   COALESCE(l.account_status, 'ACTIVE') AS account_status,
+                   COALESCE(st.site_status, CASE WHEN COALESCE(st.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) AS site_status,
+                   COALESCE(s1.attribution_mode, 'BOUND_VERIFIED') AS attribution_mode,
+                   s1.campaign_name_raw, s1.ad_name, s1.global_cr_id, s1.country_code, s1.budget_type,
+                   SUM(s1.spend_usd) AS spend, SUM(s1.link_clicks) AS clicks,
+                   SUM(s1.landing_page_views) AS lpv, SUM(s1.fb_purchases) AS fb_p
+            FROM ad_insights_snapshots s1
+            LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = s1.ad_account_id
+            LEFT JOIN sites st ON st.site_id = s1.site_id
+            WHERE s1.site_id = ? AND s1.batch_id = ?
+            GROUP BY ent_key, s1.country_code
             """,
             (site_id, bid),
         ).fetchall()
@@ -103,8 +109,10 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
         total_delta_spend += max(0.0, d_spend)
         total_delta_fb_p += max(0, d_fb_p)
 
+        operable = is_asset_operable(cur.get("account_status"), cur.get("site_status"))
+        is_leg_unbound = str(cur.get("attribution_mode") or "BOUND_VERIFIED").upper() == "LEGACY_UNBOUND"
         status_tag = "NORMAL"
-        if cur.get("budget_type") == "CBO" and d_spend >= 35.0 and d_clicks >= 20 and chk_n == 0 and d_fb_p == 0:
+        if operable and not is_leg_unbound and cur.get("budget_type") == "CBO" and d_spend >= 35.0 and d_clicks >= 20 and chk_n == 0 and d_fb_p == 0:
             status_tag = "CBO_CLICKBAIT_VAMPIRE"
             alerts.append(
                 {
@@ -114,7 +122,7 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
                     "detail": f"盘中异常提醒：该条广告在两次看数间吸走主力计划预算 +${d_spend:.2f}（+{d_clicks} 次点击），但站内 0 人发起结账，建议盘中暂停释放预算给稳定出单的素材。",
                 }
             )
-        elif d_clicks >= 15 and d_lpv < d_clicks * 0.50:
+        elif operable and not is_leg_unbound and d_clicks >= 15 and d_lpv < d_clicks * 0.50:
             status_tag = "CLOAK_OR_LANDING_DROP"
             alerts.append(
                 {

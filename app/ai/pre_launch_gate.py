@@ -26,7 +26,12 @@ from ..engines.horse_race_engine import (
     infer_l1_and_l2b_features,
 )
 from ..engines.rubric_calibrator import get_enforcement_phase_status
-from ..integrations.store_link_api import StoreLinkAPIClient
+from ..integrations.store_link_api import (
+    StoreBridgeError,
+    StoreLinkAPIClient,
+    compress_image_to_base64_thumb,
+    validate_lp_ver,
+)
 from ..settings import AppSettings
 from ..utils.image_hash import (
     compute_bytes_md5_and_phash,
@@ -264,7 +269,12 @@ def audit_and_prepare_link_package(
     cc = (target_country or "US").strip().upper()
     c_rule = reg.get_country_rule(cc)
     store_client = StoreLinkAPIClient(settings, con)
-    link_options = store_client.get_link_options(site_id)
+    try:
+        link_options = store_client.get_link_options(site_id)
+    except StoreBridgeError as exc:
+        link_options = store_client._default_mock_options(site)
+        link_options["mode"] = "LIVE_BRIDGE_UNAVAILABLE"
+        link_options["bridge_error_cn"] = str(exc)
     clock_info = get_dual_clock_status()
 
     md5_hex, phash_hex = compute_bytes_md5_and_phash(image_bytes)
@@ -295,9 +305,21 @@ def audit_and_prepare_link_package(
 
     ai_resp = None
     if router.public_status()["active"]:
+        cur_brand_lbl = str(site.get("current_brand_name") or "VialCove").strip()
+        exclusive_brand_on = bool(int(site.get("enforce_exclusive_brand") or 0))
+        clean_dom_word = str(site.get("active_clean_domain") or "").split(".", 1)[0].lower()
+        brand_rule_line = (
+            f"【独立蓝V专属品牌核验】：本站已开启独占蓝V模式，对客唯一合法品牌为 {cur_brand_lbl}（注意：域名 {site['active_clean_domain']} 仅给 Meta 审核看，切勿拿域名核对画面 Logo！）。"
+            f"画面出现 {cur_brand_lbl} 合规；仅当画面明显印着其他非 {cur_brand_lbl} 的品牌名（如老共牌名或其他投手蓝V名）时，才报 BRAND_MISMATCH。\n"
+            if exclusive_brand_on
+            else f"【共牌期规则】：本站对客合法品牌为 {cur_brand_lbl}，而链接域名 {site['active_clean_domain']} 仅作为给 Meta 审核看的过审跳转域名！"
+            f"图片瓶贴、包装盒、COA 报告或文案中出现 {cur_brand_lbl} / VialCove 完全合规，严禁报 BRAND_MISMATCH 或要求把品牌改成域名单词！\n"
+        )
         prompt = (
             f"你是跨境多肽广告素材上新合规检查与转化优化助手（全程大白话，严禁出现股市炒股词）。\n"
-            f"目标市场: {cc} (语言: {c_rule['default_lang_tag']}) | 站点: {site_id}:{site['active_clean_domain']} (品牌: {site['current_brand_name']})\n"
+            f"目标市场: {cc} (语言: {c_rule['default_lang_tag']}) | 站点ID: {site_id} | 对客展示品牌: {cur_brand_lbl} | Meta过审域名: {site['active_clean_domain']}\n"
+            f"{brand_rule_line}"
+            f"【硬红线范围】：画面出现真实针头/注射器/胰岛素笔、裸露身材对比/软尺量腰、直白减肥治病医疗词或受控处方药全称时写入 hard_gate_violations。\n"
             f"版式: {post_format} | 主文案: {primary_text} | 标题: {headline_text} | 副标题: {description_text} | 主页: {page_name_used}\n"
             f"合法生链选项字典: {json.dumps(link_options, ensure_ascii=False)}\n"
             "输出 JSON: {\"hard_gate_violations\": [{\"code\":..., \"match\":..., \"reason\":...}], "
@@ -309,11 +331,23 @@ def audit_and_prepare_link_package(
         if ai_resp and isinstance(ai_resp.get("hard_gate_violations"), list):
             for hv in ai_resp["hard_gate_violations"]:
                 if isinstance(hv, dict) and hv.get("reason"):
+                    v_code = str(hv.get("code") or "VISION_HARD_GATE").strip().upper()
+                    v_match = str(hv.get("match") or "画面高危特征")
+                    v_reason = str(hv["reason"])
+                    blob_v = f"{v_code} {v_match} {v_reason}".lower()
+                    is_brand_issue = "brand" in v_code.lower() or "mismatch" in v_code.lower() or ("品牌" in v_reason and "logo" in blob_v)
+                    if is_brand_issue:
+                        # 1) Never allow AI to demand changing brand to the Meta cloak domain (e.g. `dalhoben`)
+                        if clean_dom_word and len(clean_dom_word) >= 4 and clean_dom_word in v_reason.lower() and clean_dom_word != cur_brand_lbl.lower():
+                            continue
+                        # 2) Never block when `enforce_exclusive_brand` is OFF, or when the matched brand IS `cur_brand_lbl`!
+                        if (not exclusive_brand_on) or (cur_brand_lbl and cur_brand_lbl.lower() in v_match.lower()):
+                            continue
                     hard_violations.append(
                         {
-                            "code": str(hv.get("code") or "VISION_HARD_GATE"),
-                            "match": str(hv.get("match") or "画面高危特征"),
-                            "reason": str(hv["reason"]),
+                            "code": v_code,
+                            "match": v_match,
+                            "reason": v_reason,
                         }
                     )
 
@@ -372,17 +406,36 @@ def audit_and_prepare_link_package(
     if len(detected_skus) == 1 and detected_skus[0].lower() in valid_prods:
         def_ltype, def_lval = "PRODUCT", detected_skus[0].lower()
     else:
-        def_ltype, def_lval = "CATEGORY", valid_cats[0]
+        def_ltype = "CATEGORY"
+        def_lval = "bestselling" if "bestselling" in [str(x).lower() for x in valid_cats] else valid_cats[0]
 
     sku_tag_str = "_".join(detected_skus[:3]) if detected_skus else "MultiKit"
+    chosen_ltype = "PRODUCT" if (ai_pkg.get("landing_type") == "PRODUCT" and ai_pkg.get("landing_value") in valid_prods) else def_ltype
+    chosen_lval = ai_pkg.get("landing_value") if (ai_pkg.get("landing_value") in valid_cats + valid_prods) else def_lval
+    prefill_lp_url = ""
+    raw_lp_list = link_options.get("landing_pages") or []
+    if raw_lp_list:
+        exact_hit = next(
+            (
+                lp.get("url")
+                for lp in raw_lp_list
+                if str(lp.get("type") or "").upper() == chosen_ltype and str(lp.get("value") or "").lower() == str(chosen_lval).lower()
+            ),
+            None,
+        )
+        default_lp = link_options.get("default_landing_url") if chosen_ltype == "CATEGORY" else None
+        type_hit = next((lp.get("url") for lp in raw_lp_list if str(lp.get("type") or "").upper() == chosen_ltype), None)
+        prefill_lp_url = str(exact_hit or default_lp or type_hit or raw_lp_list[0].get("url") or "").strip()
+
     prefilled_package = {
         "media_kind": "VIDEO" if media_type == "VIDEO" else ("CAROUSEL" if media_type == "CAROUSEL" else "IMAGE"),
         "hook_tag": _pick(ai_pkg.get("hook_tag"), valid_hooks, valid_hooks.index(default_hook) if default_hook in valid_hooks else 0),
         "format_tag": _pick(ai_pkg.get("format_tag"), valid_formats, valid_formats.index(default_fmt) if default_fmt in valid_formats else 0),
         "selling_point_tag": _pick(ai_pkg.get("selling_point_tag"), valid_sells, valid_sells.index(default_sell) if default_sell in valid_sells else 0),
         "lang_tag": _pick(ai_pkg.get("lang_tag"), valid_langs, valid_langs.index(default_lang) if default_lang in valid_langs else 0),
-        "landing_type": "PRODUCT" if (ai_pkg.get("landing_type") == "PRODUCT" and ai_pkg.get("landing_value") in valid_prods) else def_ltype,
-        "landing_value": ai_pkg.get("landing_value") if (ai_pkg.get("landing_value") in valid_cats + valid_prods) else def_lval,
+        "landing_type": chosen_ltype,
+        "landing_value": chosen_lval,
+        "landing_url": prefill_lp_url,
         "remark": str(ai_pkg.get("remark") or f"{motif}_{sku_tag_str}_{post_format}")[:80],
     }
 
@@ -408,11 +461,17 @@ def audit_and_prepare_link_package(
     phase = phase_info["phase"]
     pass_line = float(phase_info["dynamic_pass_score"])
 
+    has_copy_input = bool(primary_text.strip() or headline_text.strip())
     if hard_violations:
         verdict = "HARD_GATE_BLOCK"
         can_issue_link = False
         can_explore_bypass = False
         gate_summary = f"违规必改项拦截（共 {len(hard_violations)} 项封号/撞图红线）：新创意试错名额不可绕过，请修改后再生成投放链接。"
+    elif not has_copy_input:
+        verdict = "PASS_ADVISORY"
+        can_issue_link = True
+        can_explore_bypass = False
+        gate_summary = "图片/封面防撞图与画面红线检查通过（未附带广告文案），可直接签发独立站专属追踪链接。"
     elif phase == "PHASE_A_ADVISORY":
         verdict = "PASS_CLEAN" if soft_score >= 70.0 else "PASS_ADVISORY"
         can_issue_link = True
@@ -480,6 +539,8 @@ def audit_and_prepare_link_package(
     audit_bundle = {
         "verdict": verdict,
         "lab_analysis_id": clean_lab_id,
+        "link_options_mode": link_options.get("mode"),
+        "default_landing_url": link_options.get("default_landing_url") or prefill_lp_url,
         "hard_gate_violations": hard_violations,
         "soft_penalties": soft_penalties,
         "detected_features": detected_features,
@@ -532,7 +593,7 @@ def audit_and_prepare_link_package(
             md5_hex,
             phash_hex,
             json.dumps(color_sig),
-            primary_text,
+            primary_text.strip() or f"(独立站生链素材 · {Path(filename or 'creative').name})",
             headline_text,
             description_text,
             page_name_used,
@@ -670,7 +731,24 @@ def confirm_and_issue_store_link(
     lang_tag = str(ov.get("lang_tag") or cv["lang_tag"])
     landing_type = str(ov.get("landing_type") or cv["landing_type"]).upper()
     landing_value = str(ov.get("landing_value") or cv["landing_value"]).strip()
-    remark = str(ov.get("remark") or cv.get("store_remark") or "")
+    landing_url = str(ov.get("landing_url") or "").strip() or None
+    if landing_url:
+        if "/product/" in landing_url:
+            landing_type = "PRODUCT"
+            landing_value = landing_url.split("/product/", 1)[1].split("?", 1)[0].strip("/") or landing_value
+        elif "/product-category/" in landing_url:
+            landing_type = "CATEGORY"
+            landing_value = landing_url.split("/product-category/", 1)[1].split("?", 1)[0].strip("/") or landing_value
+        elif "vc_catalog_category=" in landing_url:
+            landing_type = "CATEGORY"
+            landing_value = landing_url.split("vc_catalog_category=", 1)[1].split("&", 1)[0].strip() or landing_value
+        elif landing_url.rstrip("/").count("/") <= 2 and "?" not in landing_url:
+            landing_type = "HOME"
+            landing_value = ""
+    elif audit.get("link_options_mode") == "LIVE_STORE_API" and not ov.get("landing_type") and not ov.get("landing_value"):
+        landing_url = str(audit.get("default_landing_url") or "").strip() or None
+    lp_ver = validate_lp_ver(ov.get("lp_ver") if ov.get("lp_ver") is not None else (cv.get("lp_ver") or ""))
+    remark = str(ov.get("remark") if ov.get("remark") is not None else (ov.get("note") if ov.get("note") is not None else (cv.get("store_remark") or "")))
 
     dup = con.execute(
         """
@@ -732,8 +810,11 @@ def confirm_and_issue_store_link(
     buyer_code = u_row["buyer_code"] if u_row else "BY"
 
     abs_file = settings.root_dir / cv["file_path"]
-    b64_img = base64.b64encode(abs_file.read_bytes()).decode("ascii") if abs_file.exists() else ""
-    idem_key = f"{cv['site_id']}_{cv['file_md5']}_{landing_type.lower()}_{landing_value.lower()}"
+    raw_img_bytes = abs_file.read_bytes() if abs_file.exists() else b""
+    b64_thumb = compress_image_to_base64_thumb(raw_img_bytes) if raw_img_bytes else ""
+    img_fname = f"{Path(cv['file_path']).stem or 'creative'}.jpg"
+    idem_suffix = f"_{lp_ver.lower()}" if lp_ver else ""
+    idem_key = f"{cv['site_id']}_{cv['file_md5']}_{landing_type.lower()}_{landing_value.lower()}{idem_suffix}"
 
     store_client = StoreLinkAPIClient(settings, con)
     issued = store_client.register_creative_link(
@@ -743,13 +824,25 @@ def confirm_and_issue_store_link(
             "site_id": cv["site_id"],
             "buyer_code": buyer_code,
             "media_kind": "VIDEO" if cv["media_type"] == "VIDEO" else ("CAROUSEL" if cv["media_type"] == "CAROUSEL" else "IMAGE"),
-            "assets": [{"filename": abs_file.name, "content_base64": b64_img}],
+            "image_base64": b64_thumb,
+            "image_filename": img_fname,
+            "want_code": str(ov.get("want_code") or "").strip(),
+            "from_ad_id": str(ov.get("from_ad_id") or "").strip(),
+            "attrs": {
+                "hook": hook_tag,
+                "fmt": format_tag,
+                "angle": selling_point_tag,
+                "lang": lang_tag,
+            },
             "hook_tag": hook_tag,
             "format_tag": format_tag,
             "selling_point_tag": selling_point_tag,
             "lang_tag": lang_tag,
             "landing_type": landing_type,
             "landing_value": landing_value,
+            "landing_url": landing_url,
+            "lp_ver": lp_ver,
+            "note": remark,
             "remark": remark,
         },
     )
@@ -765,42 +858,143 @@ def confirm_and_issue_store_link(
         post_format=cv["post_format"],
     )
 
-    con.execute(
+    existing_code_row = con.execute(
         """
-        UPDATE creatives_vault
-        SET global_cr_id = ?,
-            store_cr_code = ?,
-            idempotency_key = ?,
-            hook_tag = ?,
-            format_tag = ?,
-            selling_point_tag = ?,
-            lang_tag = ?,
-            landing_type = ?,
-            landing_value = ?,
-            store_remark = ?,
-            suggested_ad_name = ?,
-            tracking_url = ?,
-            is_exploration_bypass = ?,
-            lifecycle_state = 'TESTING_ABO'
-        WHERE global_cr_id = ?
+        SELECT global_cr_id FROM creatives_vault
+        WHERE (global_cr_id = ? OR (site_id = ? AND store_cr_code = ?))
+          AND global_cr_id <> ?
+        LIMIT 1
         """,
-        (
-            global_cr_id,
-            cr_code,
-            idem_key,
-            hook_tag,
-            format_tag,
-            selling_point_tag,
-            lang_tag,
-            landing_type,
-            landing_value,
-            remark,
-            std_ad_name,
-            issued["tracking_url"],
-            1 if use_exploration_bypass else 0,
-            draft_cr_id,
-        ),
-    )
+        (global_cr_id, cv["site_id"], cr_code, draft_cr_id),
+    ).fetchone()
+
+    if existing_code_row:
+        global_cr_id = str(existing_code_row["global_cr_id"])
+        # Delete draft first so ux_cv_site_md5_landing unique index never collides during merge
+        con.execute("DELETE FROM creatives_vault WHERE global_cr_id = ?", (draft_cr_id,))
+        con.execute(
+            """
+            UPDATE creatives_vault
+            SET created_by_user_id = COALESCE(created_by_user_id, ?),
+                idempotency_key = ?,
+                target_country = ?,
+                media_type = ?,
+                post_format = ?,
+                file_path = ?,
+                file_md5 = ?,
+                image_phash = COALESCE(?, image_phash),
+                primary_text = ?,
+                headline_text = ?,
+                description_text = ?,
+                page_name_used = ?,
+                hook_tag = ?,
+                format_tag = ?,
+                selling_point_tag = ?,
+                lang_tag = ?,
+                landing_type = ?,
+                landing_value = ?,
+                lp_ver = COALESCE(NULLIF(?, ''), lp_ver),
+                thumb_url = COALESCE(NULLIF(?, ''), thumb_url),
+                store_remark = ?,
+                suggested_ad_name = ?,
+                tracking_url = ?,
+                visual_motif = COALESCE(?, visual_motif),
+                ai_pre_score = COALESCE(?, ai_pre_score),
+                ai_audit_json = COALESCE(?, ai_audit_json),
+                concept_id = COALESCE(?, concept_id),
+                l1_product_line = COALESCE(?, l1_product_line),
+                l1_offer_structure = COALESCE(?, l1_offer_structure),
+                l1_target_tier = COALESCE(?, l1_target_tier),
+                l2b_product_display = COALESCE(?, l2b_product_display),
+                l2b_scene_setting = COALESCE(?, l2b_scene_setting),
+                l2b_layout_type = COALESCE(?, l2b_layout_type),
+                l2b_selling_points_json = COALESCE(?, l2b_selling_points_json),
+                color_signature_json = COALESCE(?, color_signature_json),
+                is_exploration_bypass = ?,
+                lifecycle_state = CASE WHEN lifecycle_state IN ('DRAFT', 'TESTING_ABO') THEN 'TESTING_ABO' ELSE lifecycle_state END
+            WHERE global_cr_id = ?
+            """,
+            (
+                user_id,
+                idem_key,
+                cv.get("target_country") or "US",
+                cv.get("media_type") or "STATIC_IMAGE",
+                cv.get("post_format") or "LINK_CARD",
+                cv["file_path"],
+                cv["file_md5"],
+                cv.get("image_phash"),
+                cv.get("primary_text") or "",
+                cv.get("headline_text") or "",
+                cv.get("description_text") or "",
+                cv.get("page_name_used") or "",
+                hook_tag,
+                format_tag,
+                selling_point_tag,
+                lang_tag,
+                landing_type,
+                landing_value,
+                str(issued.get("lp_ver") or lp_ver or ""),
+                str(issued.get("thumb_url") or ""),
+                remark,
+                std_ad_name,
+                issued["tracking_url"],
+                cv.get("visual_motif"),
+                cv.get("ai_pre_score"),
+                cv.get("ai_audit_json"),
+                cv.get("concept_id"),
+                cv.get("l1_product_line"),
+                cv.get("l1_offer_structure"),
+                cv.get("l1_target_tier"),
+                cv.get("l2b_product_display"),
+                cv.get("l2b_scene_setting"),
+                cv.get("l2b_layout_type"),
+                cv.get("l2b_selling_points_json"),
+                cv.get("color_signature_json"),
+                1 if use_exploration_bypass else 0,
+                global_cr_id,
+            ),
+        )
+    else:
+        con.execute(
+            """
+            UPDATE creatives_vault
+            SET global_cr_id = ?,
+                store_cr_code = ?,
+                idempotency_key = ?,
+                hook_tag = ?,
+                format_tag = ?,
+                selling_point_tag = ?,
+                lang_tag = ?,
+                landing_type = ?,
+                landing_value = ?,
+                lp_ver = COALESCE(NULLIF(?, ''), lp_ver),
+                thumb_url = COALESCE(NULLIF(?, ''), thumb_url),
+                store_remark = ?,
+                suggested_ad_name = ?,
+                tracking_url = ?,
+                is_exploration_bypass = ?,
+                lifecycle_state = 'TESTING_ABO'
+            WHERE global_cr_id = ?
+            """,
+            (
+                global_cr_id,
+                cr_code,
+                idem_key,
+                hook_tag,
+                format_tag,
+                selling_point_tag,
+                lang_tag,
+                landing_type,
+                landing_value,
+                str(issued.get("lp_ver") or lp_ver or ""),
+                str(issued.get("thumb_url") or ""),
+                remark,
+                std_ad_name,
+                issued["tracking_url"],
+                1 if use_exploration_bypass else 0,
+                draft_cr_id,
+            ),
+        )
     con.execute(
         """
         DELETE FROM creatives_vault
@@ -840,7 +1034,15 @@ def confirm_and_issue_store_link(
         "global_cr_id": global_cr_id,
         "store_cr_code": cr_code,
         "tracking_url": issued["tracking_url"],
+        "landing_url": issued.get("landing_url") or landing_url,
+        "landing_label": str(issued.get("landing_label") or ""),
+        "lp_ver": str(issued.get("lp_ver") or lp_ver or ""),
+        "thumb_url": str(issued.get("thumb_url") or ""),
         "standard_ad_name": std_ad_name,
+        "wp_suggested_ad_name": str(issued.get("suggested_ad_name") or ""),
+        "attr_notes": issued.get("attr_notes") or [],
+        "warnings": issued.get("warnings") or [],
+        "relinked": bool(issued.get("relinked")),
         "primary_text": cv.get("primary_text") or "",
         "headline_text": cv.get("headline_text") or "",
         "description_text": cv.get("description_text") or "",

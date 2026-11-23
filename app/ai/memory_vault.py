@@ -70,13 +70,19 @@ def count_settled_clean_abo_creatives(con: sqlite3.Connection) -> dict[str, Any]
     """Count genuine 72h-settled clean ABO horse-race creatives (`t3_settled_at IS NOT NULL`)."""
     cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(creatives_vault)").fetchall()}
     if "cohort_mode" in cols:
+        attr_clause = (
+            "AND COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'"
+            if "attribution_mode" in cols
+            else ""
+        )
         row = con.execute(
-            """
+            f"""
             SELECT COUNT(*) AS n
             FROM creatives_vault
             WHERE t3_settled_at IS NOT NULL
               AND COALESCE(cohort_mode, 'standard_abo') = 'standard_abo'
               AND COALESCE(lifecycle_state, '') NOT LIKE 'legacy_%'
+              {attr_clause}
             """
         ).fetchone()
     else:

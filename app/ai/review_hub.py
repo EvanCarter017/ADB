@@ -25,6 +25,7 @@ from ..engines.evidence_builder import (
     build_cited_visitors,
     make_evidence_trace,
 )
+from ..engines.horse_race_engine import build_dynamic_target_cpa_ladder, detect_cbo_fatigue_cannibals
 from ..engines.margin_and_breakeven import compute_dual_roi_ledger, dynamic_breakeven_cpa
 from ..engines.sku_market_demand import rank_skus_by_market_demand_and_margin
 from ..settings import AppSettings
@@ -38,23 +39,26 @@ from .memory_vault import (
     mine_domain_rule_proposals,
     upsert_auto_memory_dedup,
 )
+from .periodic_reporter import LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN, compute_commitment_fulfillment_stats
 
 _PREWARM_LOCK = threading.Lock()
 _PREWARM_INFLIGHT: set[str] = set()
 
 BUYER_PRESET_CARDS: list[dict[str, str]] = [
-    {"key": "no_order_bottleneck", "label": "查不出单卡点", "prompt": "请逐层排查我当前在跑计划的 CPM、点击率、点击进站率、14维访客与发起结账，直接定性到底卡在哪一步、哪条该砍哪条该保？"},
+    {"key": "full_funnel_9sec_diagnosis", "label": "📊 9段式全漏斗深度诊断", "prompt": "请按9段式专家框架对我当前挂载的账户与广告做一次完整穿透诊断：覆盖Campaign/AdSet/Ad五档表现分级、CBO疲劳虹吸、6步转化漏斗（含填卡→实付临门一脚卡点）、Top3核心问题根因、老赢家Post ID/受众安全迁移路线及每周省钱增单潜力测算。"},
+    {"key": "no_order_bottleneck", "label": "查不出单卡点", "prompt": "请逐层排查我当前在跑计划的 CPM、点击率、点击进站率、加购、填卡、14维访客与发起结账，用底层竞价逻辑+实操排查指出到底卡在哪一步、哪条该砍哪条该保？"},
     {"key": "win_vs_lose_copy", "label": "胜败图文对比", "prompt": "拉出我近期表现最好和最差的素材，逐项对比画面结构、三槽位文案词元和14维进站人群差异，总结接下来拍图该锁死什么、砍掉什么？"},
-    {"key": "today_switch_budget", "label": "今日 00:15 PT 开关与加预算", "prompt": "对照目标国保本线和站点日预算上限，逐条给出今天 00:15 PT 黄金窗哪些计划立即关停、哪些留观、哪些加预算 +20%？"},
-    {"key": "refresh_fatigued", "label": "老图衰退异构翻新", "prompt": "检查我曾出单的主力素材是否存在 CPM/CPC 抬升苗头，保留核心转化词元，给出 3 套避开 Andromeda 语义折叠的异构重拍与文案方案。"},
+    {"key": "today_switch_budget", "label": "今日 00:15 PT 开关与加预算", "prompt": "对照目标国保本线、动态CPA比例止损线和站点日预算上限，逐条给出今天 00:15 PT 黄金窗哪些计划立即关停、哪些高加购/高填卡留观、哪些加预算 +20%？"},
+    {"key": "refresh_fatigued", "label": "老图衰退异构翻新", "prompt": "检查我曾出单的主力素材是否存在频次过高（>=3.5）或 Hook Rate / CTR 衰退苗头，保留核心转化词元，给出 3 套异构重拍与四段式文案方案。"},
     {"key": "visitor_quality_check", "label": "14维进站客群纯度体检", "prompt": "按素材拆解我进站访客的旗舰 iPhone 占比、真实住宅宽带占比与深浏览比例，实锤当前素材唤醒的是直购买家池还是低质围观池？"},
     {"key": "growth_score_coach", "label": "个人短板诊断与明日抓手", "prompt": "结合我最近的实盘止损纪律、未绑链接记录与本地个人记忆，指出最影响我出单的 1 个核心短板和明天立刻执行的 2 个动作。"},
 ]
 
 ADMIN_PRESET_CARDS: list[dict[str, str]] = [
-    {"key": "us_high_cpm_diagnosis", "label": "美区高 CPM 良恶性穿透拆解", "prompt": "为什么我美国站的 CPM 这么高？请结合各条美区广告的 CPM/CTR/CPC、素材文案版式、对应 14 维旗舰 iPhone 客群占比与实付 CPA，明确区分哪条是进对高净值直购池的良性溢价（不能乱砍）、哪条是低效虚高（必须关停或改图）？"},
-    {"key": "cross_site_roi_audit", "label": "全盘跨站漏斗与净 ROI 归因", "prompt": "横盘扫描全部活跃站点的花费、实付营收、真实净 ROI 与进站结账流失率，直接点出今天最需要主管拍板干预的站点与病灶。"},
-    {"key": "team_winner_scale", "label": "全队爆款共性与跨站扩量单", "prompt": "提炼近期跑赢保本线的爆款素材多模态共性，结合三源选品高热高利 SKU，给出可直接派发的跨站改款扩量排布表。"},
+    {"key": "full_funnel_9sec_diagnosis", "label": "📊 全盘9段式深度诊断", "prompt": "请按9段式专家框架对全盘在投账户与广告做完整穿透诊断：覆盖Campaign/AdSet/Ad五档表现分级、CBO疲劳虹吸、6步转化漏斗（含填卡→实付临门一脚流失）、Top3核心病灶根因、跨站已验证赢家Post ID/受众迁移路线及每周省钱增单潜力测算。"},
+    {"key": "us_high_cpm_diagnosis", "label": "美区高 CPM 良恶性穿透拆解", "prompt": "为什么我美国站的 CPM 这么高？请结合各条美区广告的 CPM/CTR/CPC、频次、素材文案版式、对应 14 维旗舰 iPhone 客群占比与实付 CPA，用底层竞价逻辑明确区分哪条是进对高净值直购池的良性溢价（不能乱砍）、哪条是低效虚高（必须关停或改图）？"},
+    {"key": "cross_site_roi_audit", "label": "全盘跨站漏斗与净 ROI 归因", "prompt": "横盘扫描全部活跃站点的花费、实付营收、真实净 ROI 与加购→结账→填卡→实付全漏斗流失率，直接点出今天最需要主管拍板干预的站点与病灶。"},
+    {"key": "team_winner_scale", "label": "全队爆款共性与跨站扩量单", "prompt": "提炼近期跑赢保本线的爆款素材多模态共性，结合三源选品高热高利 SKU 与 Post ID / 受众迁移策略，给出可直接执行的跨站扩量排布表。"},
     {"key": "sku_demand_margin", "label": "热销商品买盘与毛利配品复盘", "prompt": "结合当前生效拿货成本档位与站内实销/结账加购数据，复盘哪些高利热销 SKU 该集中预算主推、哪些低毛利引流款必须捆绑阶梯装卖？"},
     {"key": "buyer_shortcoming_compare", "label": "各投手短板与待办兑现率对比", "prompt": "横向对比全队投手的实付单均成本、超标未止损计划、未绑定追踪码数量与日报待办兑现率，给出今日站会点名督办清单。"},
     {"key": "domain_rule_tuning", "label": "实盘规律提炼与底层阈值调优", "prompt": "交叉比对全盘归因稳定素材与外部长寿广告库，检查当前各国止损线与评分权重是否存在偏差，并给出可一键采纳的调优提案。"},
@@ -120,21 +124,24 @@ def _query_buyer_daily_todo_fulfillment(con: sqlite3.Connection, user_id: str, s
             """,
             (user_id,),
         ).fetchall()
-    act_total = 0
-    act_done = 0
+    merged_acts: list[dict[str, Any]] = []
     for rr in rpt_rows:
         try:
-            acts = json.loads(rr["action_commitments_json"] or "[]")
+            merged_acts.extend(a for a in json.loads(rr["action_commitments_json"] or "[]") if isinstance(a, dict))
         except ValueError:
-            acts = []
-        act_total += len(acts)
-        act_done += sum(1 for a in acts if isinstance(a, dict) and a.get("done"))
+            pass
+    c_stats = compute_commitment_fulfillment_stats(merged_acts)
+    act_total = c_stats["evaluable_total_cnt"]
+    act_done = c_stats["done_cnt"]
+    exempt_n = c_stats["exempt_cnt"]
     pct = round(act_done * 100.0 / act_total, 1) if act_total > 0 else None
+    ex_note = f"（另有 {exempt_n} 项因封户自动豁免）" if exempt_n > 0 else ""
     return {
         "todo_done_count": act_done,
         "todo_total_count": act_total,
+        "todo_exempt_count": exempt_n,
         "daily_todo_fulfillment_pct": pct,
-        "daily_todo_status_cn": f"{pct}%（已完成 {act_done}/{act_total} 项）" if pct is not None else "近期日报暂无待办勾选记录",
+        "daily_todo_status_cn": f"{pct}%（已完成 {act_done}/{act_total} 项）{ex_note}" if pct is not None else f"近期日报暂无待考核项{ex_note}",
     }
 
 
@@ -153,11 +160,25 @@ def _query_team_buyer_execution(reg: DynamicRegistry, start_pt: str) -> list[dic
         ad_row = con.execute(
             """
             SELECT COUNT(*) AS total_ads,
-                   SUM(CASE WHEN is_unregistered_wild = 1 OR global_cr_id IS NULL OR TRIM(global_cr_id) = '' THEN 1 ELSE 0 END) AS unbound_ads,
-                   SUM(CASE WHEN spend_usd >= 50.0 AND COALESCE(fb_purchases, 0) = 0 AND COALESCE(checkouts_initiated, 0) = 0 THEN 1 ELSE 0 END) AS overspend_zero_ads,
-                   COALESCE(SUM(spend_usd), 0) AS sp
-            FROM v_ad_canonical_latest
-            WHERE user_id_at_time = ? AND spend_usd > 0
+                   SUM(CASE
+                       WHEN (v.is_unregistered_wild = 1 OR v.global_cr_id IS NULL OR TRIM(v.global_cr_id) = '')
+                        AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
+                        AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
+                        AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
+                       THEN 1 ELSE 0 END) AS unbound_ads,
+                   SUM(CASE
+                       WHEN v.spend_usd >= 50.0
+                        AND COALESCE(v.fb_purchases, 0) = 0
+                        AND COALESCE(v.checkouts_initiated, 0) = 0
+                        AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
+                        AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
+                        AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
+                       THEN 1 ELSE 0 END) AS overspend_zero_ads,
+                   COALESCE(SUM(v.spend_usd), 0) AS sp
+            FROM v_ad_canonical_latest v
+            LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
+            LEFT JOIN sites s ON s.site_id = v.site_id
+            WHERE v.user_id_at_time = ? AND v.spend_usd > 0
             """,
             (uid,),
         ).fetchone()
@@ -218,6 +239,8 @@ def build_standup_supervision_radar(reg: DynamicRegistry, site_ids: list[str] | 
     paused_tokens = ("paused", "inactive", "archived", "deleted", "off", "completed", "已暂停", "已归档", "未投放", "已关闭")
     by_site: dict[str, list[dict[str, Any]]] = {sid: [] for sid in eff_sids}
     for ad in ueval["ads"]:
+        if not ad.get("is_operable", True) or ad.get("is_already_stopped", False):
+            continue
         if float(ad["ad_row_spend_usd"] or ad["spend_usd"] or 0.0) <= 0:
             continue
         st_low = str(ad.get("delivery_status") or "").strip().lower()
@@ -306,8 +329,11 @@ def build_standup_supervision_radar(reg: DynamicRegistry, site_ids: list[str] | 
         leaky = [
             (a, float(a["clean_visit_rate_pct"]))
             for a in s_ads
-            if a["verdict_code"] == "LINK_ANOMALY_HOLD"
-            or (float(a["spend_usd"] or 0) >= 15.0 and float(a["clean_visit_rate_pct"] or 100.0) < 75.0)
+            if a.get("clean_visit_rate_pct") is not None
+            and (
+                a["verdict_code"] == "LINK_ANOMALY_HOLD"
+                or (float(a["spend_usd"] or 0) >= 15.0 and float(a["clean_visit_rate_pct"]) < 75.0)
+            )
         ]
         if leaky:
             c_low_visit += len(leaky)
@@ -352,7 +378,7 @@ def build_standup_supervision_radar(reg: DynamicRegistry, site_ids: list[str] | 
             "action_label_cn": c["unified_action_label_cn"],
         }
         for c in ueval["creatives_by_id"].values()
-        if c["verdict_code"] in ("CHAMPION_PROMOTE", "MAIN_SERVING")
+        if c["verdict_code"] in ("CHAMPION_PROMOTE", "MAIN_SERVING") and c.get("is_operable", True)
     ]
     creative_verdicts = {
         cid: {
@@ -487,21 +513,49 @@ def _assemble_mounted_context(
                 paid_by_cr[cid] = paid_by_cr.get(cid, 0) + 1
                 rev_by_cr[cid] = round(rev_by_cr.get(cid, 0.0) + float(o.get("gross_paid_usd") or 0.0), 2)
 
+    cpa_ladder = build_dynamic_target_cpa_ladder(be_cpa)
+    ref_aov = float(be_us.get("avg_aov_usd") or 295.0)
+    be_roas = float(be_us.get("min_breakeven_roas") or round(ref_aov / max(10.0, be_cpa), 2))
+
     enriched_ads: list[dict[str, Any]] = []
     for a in cited_ads:
         sp = float(a.get("spend_usd") or 0.0)
         imp = int(a.get("impressions") or 0)
         clk = int(a.get("link_clicks") or 0)
-        lpv = int(a.get("landing_page_views") or 0)
+        raw_lpv_val = a.get("landing_page_views")
+        lpv = int(raw_lpv_val) if raw_lpv_val is not None else None
         cid = a.get("global_cr_id") or ""
         cpm = round(sp * 1000.0 / imp, 2) if imp > 0 else 0.0
         cpc = round(sp / clk, 2) if clk > 0 else 0.0
-        ctr = round(clk * 100.0 / imp, 2) if imp > 0 else 0.0
+        ctr = float(a.get("ctr_pct") or (round(clk * 100.0 / imp, 2) if imp > 0 else 0.0))
+        freq = float(a.get("frequency") or 0.0)
+        hook_r = a.get("hook_rate_pct")
+        atc_n = int(a.get("adds_to_cart") or 0)
+        ic_n = max(int(a.get("checkouts_initiated") or 0), chk_by_cr.get(cid, 0))
+        pay_info_n = int(a.get("adds_of_payment_info") or 0)
+        fb_pur_n = int(a.get("fb_purchases") or 0)
         paid_c = paid_by_cr.get(cid, 0)
+        eff_paid_n = max(paid_c, fb_pur_n)
+        eff_rev_usd = rev_by_cr.get(cid, 0.0) if paid_c > 0 else round(fb_pur_n * ref_aov, 2)
+        eff_cpa = round(sp / eff_paid_n, 2) if (eff_paid_n > 0 and sp > 0.0) else None
+        eff_roas = round(eff_rev_usd / sp, 2) if sp > 0 else 0.0
         chk_c = chk_by_cr.get(cid, 0)
         cr_info = cr_map.get(cid, {})
         vis_info = vis_by_cr.get(cid) or {}
         s_obj = site_lookup.get(a.get("site_id") or "", {})
+
+        is_single_day_new = bool(a.get("report_start_date") and a.get("report_start_date") == a.get("report_end_date") and sp < cpa_ladder["tier1_05x_frontend_check_usd"])
+        if eff_paid_n >= 1 and eff_cpa is not None and eff_cpa <= be_cpa and freq < 3.5:
+            diag_grade = "🏆 胜出"
+        elif freq >= 3.5 and (eff_paid_n == 0 or (eff_cpa is not None and eff_cpa > be_cpa) or (hook_r is not None and float(hook_r) < 18.0)):
+            diag_grade = "⚠️ 疲劳"
+        elif (pay_info_n >= 2 or atc_n >= 5 or ic_n >= 3) and sp < cpa_ladder["tier3_20x_hard_stop_usd"]:
+            diag_grade = "⚠️ 观察"
+        elif is_single_day_new or sp < min(35.0, cpa_ladder["tier1_05x_frontend_check_usd"]):
+            diag_grade = "🕒 初始"
+        else:
+            diag_grade = "❌ 低效"
+
         enriched_ads.append(
             {
                 **a,
@@ -509,13 +563,22 @@ def _assemble_mounted_context(
                 "brand_name": s_obj.get("current_brand_name") or "",
                 "cpm_usd": cpm,
                 "cpc_usd": cpc,
-                "ctr_pct": ctr,
-                "click_to_visit_pct": round(lpv * 100.0 / clk, 1) if clk > 0 else 0.0,
+                "ctr_pct": round(ctr, 2),
+                "frequency": round(freq, 2),
+                "hook_rate_pct": hook_r,
+                "adds_to_cart": atc_n,
+                "checkouts_initiated": ic_n,
+                "adds_of_payment_info": pay_info_n,
+                "effective_purchases": eff_paid_n,
+                "effective_cpa_usd": eff_cpa,
+                "effective_roas": eff_roas,
+                "diag_grade_cn": diag_grade,
+                "click_to_visit_pct": None if lpv is None else (round(lpv * 100.0 / clk, 1) if clk > 0 else 0.0),
                 "attributed_checkouts_7d": chk_c,
                 "attributed_paid_orders_7d": paid_c,
                 "attributed_paid_rev_usd_7d": rev_by_cr.get(cid, 0.0),
-                "realized_cr_cpa_usd": round(sp / paid_c, 2) if paid_c > 0 else None,
-                "post_format": cr_info.get("post_format") or "UNKNOWN",
+                "realized_cr_cpa_usd": round(sp / paid_c, 2) if (paid_c > 0 and sp > 0.0) else eff_cpa,
+                "post_format": cr_info.get("post_format") or a.get("creative_media_hint") or "UNKNOWN",
                 "headline_text": (cr_info.get("headline_text") or "")[:90],
                 "primary_text_snippet": (cr_info.get("primary_text") or "")[:140],
                 "visitor_flagship_ios_pct": vis_info.get("flagship_ios_pct"),
@@ -527,11 +590,70 @@ def _assemble_mounted_context(
     total_spend = round(sum(a["spend_usd"] for a in enriched_ads), 2)
     total_impr = sum(int(a.get("impressions") or 0) for a in enriched_ads)
     total_clicks = sum(a["link_clicks"] for a in enriched_ads)
-    total_lpv = sum(a["landing_page_views"] for a in enriched_ads)
+    total_atc = sum(int(a.get("adds_to_cart") or 0) for a in enriched_ads)
+    total_ic = sum(int(a.get("checkouts_initiated") or 0) for a in enriched_ads)
+    total_pay_info = sum(int(a.get("adds_of_payment_info") or 0) for a in enriched_ads)
+    total_fb_pur = sum(int(a.get("fb_purchases") or 0) for a in enriched_ads)
+    probed_enriched = [a for a in enriched_ads if a.get("landing_page_views") is not None]
+    probe_clicks_sum = sum(int(a["link_clicks"] or 0) for a in probed_enriched)
+    total_lpv = sum(int(a["landing_page_views"] or 0) for a in probed_enriched)
     paid_orders = [o for o in cited_orders if o["payment_status"] == "PAID"]
     paid_n = len(paid_orders)
+    eff_total_purchases = max(paid_n, total_fb_pur)
     paid_rev = round(sum(o["gross_paid_usd"] for o in paid_orders), 2)
-    visit_pct = round(total_lpv * 100.0 / total_clicks, 1) if total_clicks > 0 else 0.0
+    eff_total_rev = paid_rev if paid_rev > 0 else round(eff_total_purchases * ref_aov, 2)
+    overall_roas = round(eff_total_rev / total_spend, 2) if total_spend > 0 else 0.0
+    visit_pct: float | None = round(total_lpv * 100.0 / probe_clicks_sum, 1) if probe_clicks_sum > 0 else None
+
+    link_ctr_all = round(total_clicks * 100.0 / total_impr, 2) if total_impr > 0 else 0.0
+    click_to_atc_pct = round(total_atc * 100.0 / total_clicks, 2) if total_clicks > 0 else 0.0
+    atc_to_ic_pct = round(total_ic * 100.0 / total_atc, 2) if total_atc > 0 else None
+    ic_to_pay_pct = round(total_pay_info * 100.0 / total_ic, 2) if (total_ic > 0 and total_pay_info > 0) else None
+    pay_to_pur_pct = round(eff_total_purchases * 100.0 / total_pay_info, 2) if total_pay_info > 0 else None
+    six_step_funnel = {
+        "impressions": total_impr,
+        "link_clicks": total_clicks,
+        "link_ctr_pct": link_ctr_all,
+        "landing_page_views": total_lpv,
+        "click_to_lpv_pct": visit_pct,
+        "adds_to_cart": total_atc,
+        "click_to_atc_pct": click_to_atc_pct,
+        "checkouts_initiated": total_ic,
+        "atc_to_ic_pct": atc_to_ic_pct,
+        "adds_of_payment_info": total_pay_info,
+        "ic_to_payment_pct": ic_to_pay_pct,
+        "purchases_final": eff_total_purchases,
+        "store_paid_orders": paid_n,
+        "meta_pixel_purchases": total_fb_pur,
+        "payment_to_purchase_pct": pay_to_pur_pct,
+    }
+    cbo_cannibals = detect_cbo_fatigue_cannibals(reg, site_ids, start_date_pt=start_pt, end_date_pt=end_pt)
+
+    # Auto-discover proven winner assets (within RBAC scope) for Post ID / cross-site migration advice
+    win_where = "" if role == "ADMIN" else (f"AND c.site_id IN ({','.join('?' for _ in site_ids)})" if site_ids else "AND 1=0")
+    win_params = [] if role == "ADMIN" else list(site_ids)
+    proven_winner_assets = [
+        {
+            "site_name": r["site_display_name"],
+            "creative_code": r["store_cr_code"] or r["global_cr_id"],
+            "post_format": r["post_format"],
+            "headline_text": (r["headline_text"] or "")[:70],
+            "primary_text": (r["primary_text"] or "")[:120],
+            "post_id_locked": r["post_id_locked"] or "",
+        }
+        for r in con.execute(
+            f"""
+            SELECT c.global_cr_id, c.store_cr_code, c.post_format, c.headline_text, c.primary_text,
+                   c.post_id_locked, s.site_display_name
+            FROM creatives_vault c
+            JOIN sites s ON s.site_id = c.site_id
+            WHERE (c.lifecycle_state = 'TOP10_ACTIVE' OR c.cohort_mode = 'legacy_winner')
+              {win_where}
+            ORDER BY c.created_at DESC LIMIT 5
+            """,
+            win_params,
+        ).fetchall()
+    ]
 
     us_ads = [a for a in enriched_ads if str(a.get("country_code") or "US").upper() == "US"]
     us_sp = round(sum(a["spend_usd"] for a in us_ads), 2)
@@ -564,6 +686,8 @@ def _assemble_mounted_context(
         {
             "site_id": s.get("site_id"),
             "name": s.get("site_display_name"),
+            "site_status": s.get("site_status") or "ACTIVE",
+            "is_operable": bool(s.get("site_is_operable", True)),
             "brand": s.get("current_brand_name"),
             "age_targeting": s.get("default_age_range"),
             "devices": s.get("allowed_devices"),
@@ -700,6 +824,12 @@ def _assemble_mounted_context(
         "window_pt": f"{start_pt} ~ {end_pt}",
         "days": days,
         "breakeven_cpa_usd": be_cpa,
+        "min_breakeven_roas": be_roas,
+        "reference_aov_usd": realized_aov if store_paid_all >= 3 else ref_aov,
+        "dynamic_cpa_ladder": cpa_ladder,
+        "six_step_funnel": six_step_funnel,
+        "cbo_fatigue_cannibals": cbo_cannibals,
+        "proven_winner_assets": proven_winner_assets,
         "judgment_baselines": judgment_baselines,
         "summary_metrics": {
             "ads_count": len(enriched_ads),
@@ -707,10 +837,17 @@ def _assemble_mounted_context(
             "total_impressions": total_impr,
             "overall_cpm_usd": round(total_spend * 1000.0 / total_impr, 2) if total_impr > 0 else 0.0,
             "total_clicks": total_clicks,
+            "overall_ctr_pct": link_ctr_all,
+            "overall_cpc_usd": round(total_spend / total_clicks, 2) if total_clicks > 0 else 0.0,
             "click_to_visit_pct": visit_pct,
+            "adds_to_cart": total_atc,
+            "checkouts_initiated": total_ic,
+            "adds_of_payment_info": total_pay_info,
+            "effective_purchases_cnt": eff_total_purchases,
+            "overall_roas": overall_roas,
             "paid_orders_cnt": paid_n,
             "paid_revenue_usd": paid_rev,
-            "avg_paid_cpa_usd": round(total_spend / paid_n, 2) if paid_n > 0 else None,
+            "avg_paid_cpa_usd": round(total_spend / eff_total_purchases, 2) if eff_total_purchases > 0 else None,
             "us_market_cpm_usd": us_cpm,
             "us_market_ctr_pct": us_ctr,
             "us_market_cpc_usd": us_cpc,
@@ -754,6 +891,117 @@ def _default_follow_up_questions(role: str, preset_key: str | None, question: st
     ]
 
 
+def _render_clean_chinese_executive_brief(mounted_ctx: dict[str, Any], role: str) -> str:
+    """Render mounted SQL truth into a zero-jargon Chinese Executive Dossier so the LLM focuses 100% on causal diagnosis."""
+    m = mounted_ctx.get("summary_metrics") or {}
+    be_cpa = float(mounted_ctx.get("breakeven_cpa_usd") or 110.0)
+    be_roas = float(mounted_ctx.get("min_breakeven_roas") or 1.85)
+    ref_aov = float(mounted_ctx.get("reference_aov_usd") or 295.0)
+    ladder = mounted_ctx.get("dynamic_cpa_ladder") or build_dynamic_target_cpa_ladder(be_cpa)
+    fn = mounted_ctx.get("six_step_funnel") or {}
+    ads = mounted_ctx.get("cited_ads") or []
+    cannibals = mounted_ctx.get("cbo_fatigue_cannibals") or []
+    winners = mounted_ctx.get("proven_winner_assets") or []
+    jb = mounted_ctx.get("judgment_baselines") or {}
+    deg_rules = ((jb.get("signal_completeness_tier_l3") or {}).get("active_degradation_rules")) or []
+    vis = mounted_ctx.get("cited_visitors") or {}
+
+    lines: list[str] = [
+        f"### 【一、账户与财务基准锚点】（{mounted_ctx.get('capsule_label')} · 统计窗口 {mounted_ctx.get('window_pt')}）",
+        f"- 参考客单价：${ref_aov:.2f} | 保本单均成本：${be_cpa:.2f} | 目标单均成本（0.85x保本）：${ladder['target_cpa_usd']:.2f} | 盈亏平衡 ROAS：{be_roas:.2f}",
+        (
+            f"- 按目标CPA动态比例标尺：单组ABO日预算建议 ${ladder['abo_daily_test_rec_usd']:.0f}/天（0.55x目标CPA）| "
+            f"0.5x前端点击/完播检验线 ${ladder['tier1_05x_frontend_check_usd']:.0f} | "
+            f"1.0x~1.5x加购/填卡留观缓冲线 ${ladder['tier2_10x_zero_intent_stop_usd']:.0f}~${ladder['tier2_15x_high_intent_buffer_usd']:.0f} | "
+            f"2.0x零单硬止损线 ${ladder['tier3_20x_hard_stop_usd']:.0f}"
+        ),
+        (
+            f"- 全局总览：共 {m.get('ads_count', 0)} 条广告 | 总花费 ${m.get('total_spend_usd', 0):.2f} | "
+            f"综合成交 {m.get('effective_purchases_cnt', m.get('paid_orders_cnt', 0))} 单（独立站/私域实付 {m.get('paid_orders_cnt', 0)} 单）| "
+            f"综合 ROAS {m.get('overall_roas', 0):.2f} | 平均千展成本 ${m.get('overall_cpm_usd', 0):.2f} | 链接点击率 {m.get('overall_ctr_pct', 0):.2f}%"
+        ),
+    ]
+
+    # 6-Step Funnel Section
+    atc_r = fn.get("click_to_atc_pct", 0.0)
+    ic_r = fn.get("atc_to_ic_pct")
+    pay_r = fn.get("ic_to_payment_pct")
+    p2p_r = fn.get("payment_to_purchase_pct")
+    lines.append("\n### 【二、全链路 6 步转化漏斗实测】")
+    lines.append(
+        f"- 展示 {fn.get('impressions', 0)} 次 → 链接点击 {fn.get('link_clicks', 0)} 次（外链点击率 {fn.get('link_ctr_pct', 0):.2f}%）"
+        f" → 落地页浏览 {fn.get('landing_page_views', 0)} 次（进站率 {fn.get('click_to_lpv_pct') if fn.get('click_to_lpv_pct') is not None else '未绑探针'}%）"
+        f" → 加购 {fn.get('adds_to_cart', 0)} 次（点击→加购率 {atc_r:.2f}%，行业理想线 8%~12%）"
+        f" → 发起结账 {fn.get('checkouts_initiated', 0)} 次（加购→结账率 {f'{ic_r:.1f}%' if ic_r is not None else '-'}）"
+        f" → 填卡/收银台 {fn.get('adds_of_payment_info', 0)} 次（结账→填卡率 {f'{pay_r:.1f}%' if pay_r is not None else '-'}）"
+        f" → 最终购买 {fn.get('purchases_final', 0)} 单（填卡→购买率 {f'{p2p_r:.1f}%，正常基准 70%~80%' if p2p_r is not None else '暂无填卡列'}）"
+    )
+    if vis.get("note_cn"):
+        lines.append(f"- 进站人群探针画像：{vis['note_cn']}")
+
+    # Campaign & Ad 5-Grade Breakdown
+    if ads:
+        lines.append("\n### 【三、重点广告明细与五档初筛分级】")
+        for a in ads[:15]:
+            hook_s = f" | 前3秒完播 {a['hook_rate_pct']}%" if a.get("hook_rate_pct") is not None else ""
+            cpa_s = f"${a['effective_cpa_usd']:.2f}" if a.get("effective_cpa_usd") is not None else "暂无成交"
+            ios_s = f" | 旗舰iPhone {a['visitor_flagship_ios_pct']}%" if a.get("visitor_flagship_ios_pct") is not None else ""
+            lines.append(
+                f"- [{a.get('diag_grade_cn', '观察')}] 站点:{a.get('site_name')} | 系列:{a.get('campaign_name')}({a.get('budget_type', 'ABO')}) | "
+                f"组:{a.get('adset_name') or '-'} | 广告:{a.get('ad_name')} | 状态:{a.get('delivery_status', 'ACTIVE')} | "
+                f"花费:${a.get('spend_usd', 0):.2f} | 频次:{a.get('frequency', 0):.2f} | 千展:${a.get('cpm_usd', 0):.2f} | 点击率:{a.get('ctr_pct', 0):.2f}%{hook_s} | "
+                f"进站率:{a.get('click_to_visit_pct') if a.get('click_to_visit_pct') is not None else '-'}% | "
+                f"加购:{a.get('adds_to_cart', 0)} | 结账:{a.get('checkouts_initiated', 0)} | 填卡:{a.get('adds_of_payment_info', 0)} | "
+                f"成交:{a.get('effective_purchases', 0)}单(单均 {cpa_s} · ROAS {a.get('effective_roas', 0):.2f}){ios_s} | "
+                f"区间:{a.get('date_range', '-')}"
+                + (f" | 标题:「{a['headline_text']}」" if a.get("headline_text") else "")
+            )
+
+    if cannibals:
+        lines.append("\n### 【四、CBO 预算虹吸与受众疲劳报警】")
+        for c in cannibals[:5]:
+            lines.append(f"- {c['action_cn']}")
+
+    if winners:
+        lines.append("\n### 【五、已验证赢家资产（支持原帖编号继承与受众联动）】")
+        for w in winners[:5]:
+            pid_note = f"（已锁原帖编号 {w['post_id_locked']}）" if w.get("post_id_locked") else ""
+            lines.append(f"- {w['site_name']} · 编号 {w['creative_code']}{pid_note} · 版式 {w['post_format']} · 标题「{w['headline_text']}」")
+
+    if role == "ADMIN":
+        exec_rows = mounted_ctx.get("team_buyer_execution") or []
+        if exec_rows:
+            lines.append("\n### 【六、团队投手执行力与日报待办兑现率】")
+            for br in exec_rows[:8]:
+                lines.append(
+                    f"- {br['投手姓名']}（负责：{br['负责站点']}）：花费 ${br['累计广告花费美元']:.1f} | 实付 {br['实际付款单数']} 单 | "
+                    f"单均成本 {br['实付单均成本美元'] or '暂无'} | 未绑专属链接计划 {br['未绑定专属素材链接计划数']} 条 | "
+                    f"超标零意向计划 {br.get('超额空烧未止损计划数', 0)} 条 | 日报待办兑现率 {br.get('日报待办兑现率', '-')}"
+                )
+        top_skus = mounted_ctx.get("top_sku_demand") or []
+        if top_skus:
+            sku_line = "、".join(f"{s['sku_code']}(售价${s.get('retail_price_usd', 0)} · 综合热度{s['composite_score']}分)" for s in top_skus[:5])
+            lines.append(f"\n### 【七、三源选品主推热销货盘】\n- {sku_line}")
+    else:
+        my_todo = mounted_ctx.get("my_daily_todo_fulfillment") or {}
+        if my_todo.get("daily_todo_status_cn"):
+            lines.append(f"\n### 【六、本人近期日报待办兑现率】\n- {my_todo['daily_todo_status_cn']}")
+
+    if deg_rules:
+        lines.append("\n### 【信号完备度与归因校准说明】")
+        for dr in deg_rules:
+            lines.append(f"- {scrub_reply_jargon(dr)}")
+
+    return "\n".join(lines)
+
+
+def _is_full_9sec_diagnosis_intent(preset_key: str | None, question: str) -> bool:
+    if preset_key == "full_funnel_9sec_diagnosis":
+        return True
+    q = (question or "").strip()
+    return any(k in q for k in ("9段", "九段", "全漏斗", "全面诊断", "完整诊断", "账户诊断"))
+
+
 def _build_strategist_prompts(
     *,
     role: str,
@@ -764,34 +1012,53 @@ def _build_strategist_prompts(
     preset_key: str | None,
 ) -> tuple[str, str]:
     audience_desc = (
-        "你面对的是【跨境多肽独立站投放主管/业务负责人】，他需要你像首席投放参谋一样直奔商业本质与决策裁决。"
+        "你面对的是【跨境多肽独立站投放主管/业务负责人】，他需要你像亿级实战首席参谋一样穿透全局商业盈亏与结构症结。"
         if role == "ADMIN"
-        else "你面对的是【一线实操跨境多肽投手】，他需要你精准指出问题病根并给出可直接照着改的动作。"
+        else "你面对的是【一线实操跨境多肽投手】，他需要你精准指出数据背后的算法逻辑与今天立刻能落地的排查/调优动作。"
+    )
+    is_full_9sec = _is_full_9sec_diagnosis_intent(preset_key, question)
+    structure_guide = (
+        "5. 【输出结构规范 —— 9段式全漏斗专家诊断报告（完整 Markdown 表格与分级，拒绝空话）】：\n"
+        "   - **一、数据层级说明**：说明覆盖的系列/广告组/广告数、时间跨度，单独点出刚上新 `<24h` 冷启动计划避免误杀；\n"
+        "   - **二、核心指标总览**：汇总花费、成交数、综合 ROAS（对比盈亏平衡 ROAS）、千展成本、点击单价、链接点击率，给出 `账户健康度评分：X/10`，并用 `🔴 / 🟡 / 🟢` 提炼 **【三大关键发现】**；\n"
+        "   - **三、层级化分析**：输出 `3.1 系列层级汇总表格`（含花费/成交/单均成本/ROAS/评级）、`3.2 广告组结构与受众承载力分析`、`3.3 广告层级表现分级表`（每条明确打标 `🏆 胜出` / `⚠️ 疲劳` / `❌ 低效` / `⚠️ 观察` / `🕒 初始`）；\n"
+        "   - **四、异常识别与诊断**：分 `🚨 严重异常`（如 CBO 内频次 `>=3.5` + 前3秒完播率 `<20%` 疲劳抢预算、超 `2x` 目标 CPA 零单促销噱头党）与 `⚠️ 一般异常`（填卡末端流失、陪跑素材摊薄主力利润）；\n"
+        "   - **五、转化漏斗分析**：逐级列出 `展示 → 点击 → 进站 → 加购（理想 8%-12%）→ 发起结账 → 填卡 → 购买（正常 70%-80%）` 转化率与健康评级，并给出 **【瓶颈诊断】**（若填卡→购买偏低，重点排查结账页隐性运费/税费、风控拒付、B2B对公发票/COA随货背书）；\n"
+        "   - **六、核心问题诊断（Top 3）**：每项严格包含 `严重程度 + 数据证据 + 根因分析`；\n"
+        "   - **七、接下来的优化与赢家迁移路线**：给出 CBO 减负、ABO 按目标 CPA 比例止损/留观、结账页信任补强，以及 **已验证赢家三步安全迁移法**（① 原帖编号继承保留社交互动信任 → ② 购买人群导 1%-3% 相似受众 → ③ ABO 独立验证 3-5 天稳定跑进目标 CPA 后再并入 CBO 放量）；\n"
+        "   - **八、命名规范建议**：给出便于多维归因的标准命名模板与示例；\n"
+        "   - **九、优化潜力定量评估**：估算砍掉低效计划每周可省多少预算流失、倾斜给赢家预计周增几单、ROAS 预期提升区间。"
+        if is_full_9sec
+        else (
+            "5. 【输出结构规范 —— 双层归因实战顾问（精炼深度 Markdown，拒绝空泛套话）】：\n"
+            "   - **一、核心定性裁决**：2-3 句话直接点名结论与操作大方向；\n"
+            "   - **二、底层竞价与像素逻辑 + 病灶拆解**：对每个异常或现象，必须先讲透 **底层算法/像素逻辑**（如：高千展高转化是竞价精准锁定高净值人群的良性溢价，严禁乱改受众降千展；促销图高点击零单是吸引低净值围观党污染像素信号；CBO 内高频次老素材抢走新赢家预算），再对照保本线与 6 步漏斗基准给出 **分步排查思路**；\n"
+            "   - **三、重点计划/对象对照表**：用标准 Markdown 表格对比关键指标与分级结论；\n"
+            "   - **四、今日立即执行清单（带动态 CPA 比例红线）**：给出明确到金额与时间窗的实操动作。"
+        )
     )
     system_prompt = (
-        f"你是跨境多肽独立站增长操盘总监与广告归因参谋。{audience_desc}\n"
-        "【沟通与用词铁律（最高优先级）】：\n"
-        "1. **绝对禁止输出任何数据库字段名、内部枚举值或程序员变量代号**！严禁在正文中出现 `global_cr_id`、`store_cr_code`、`UNATTRIBUTED`、`UNREGISTERED`、`is_unregistered_wild`、`cited_ads`、`cited_orders`、`judgment_baselines`、`active_degradation_rules`、`domain_rule_memory`、`buyer_memory_vault`、`AUTO_SQL`、`L1/L2/L3` 或 `#M01` 等内部词！一律使用地道业务中文（如：`专属素材链接`、`未归因订单`、`未绑定专属链接计划`、`追踪链接绑定率`、`保本单均成本`、`日报待办兑现率`）。\n"
-        "2. 严禁科普基础名词，严禁使用股票金融黑话，严禁推脱说『缺字段』——各投手的实付单均成本、未绑专属链接计划数、超额空烧计划数及**近期日报待办兑现率**均已完整挂载在 `team_buyer_execution` 中，请直接引用！\n"
-        "3. 精准捕捉提问背后的【真实决策意图】：\n"
-        "   ① 区分【进对了高价值买家人群的良性溢价】与【素材降权/词元跑偏导致的恶性空烧】；\n"
-        "   ② 点名具体哪条计划是赚钱主力绝不能乱砍、哪条是真病灶必须立刻关停或改图；\n"
-        "   ③ 结合【广告花费点击 + 素材文案版式 + 进站机型与住宅网络画像 + 实付订单与保本线 + 团队操盘铁律本】给出明确裁决。\n"
-        "4. 【跨境多肽竞价与信号完备度判断准则】：\n"
-        "   - 美区多肽直购与远程医疗同池竞价。采用『原生链接卡片 + >=99% 纯度检测报告 + 10支装整盒直购』或『NAD+/GHK-Cu/LIPO-C 合规门面替身引流』时，进入高消费旗舰 iPhone 直购人群虽呈现较高千次展示成本，但只要点击率健康且单均获客成本低于保本线，即属良性溢价，严禁误砍！\n"
-        "   - 当部分历史计划未绑定专属追踪链接或访客探针样本较少时，在分析中用自然中文说明当前追踪链接绑定率，并结合『站点总实收对比总花费（混合单均成本）+ 单计划点击进站率与单次进站成本』客观评判，绝不编造不存在的单条订单归因。\n"
-        "   - 对曝光 `<400` 或花费 `<$15` 的新建计划，标记『样本未满·仅审方向不提前乱关』。\n"
-        "5. 【输出结构规范（精炼 Markdown，拒绝废话）】：\n"
-        "   - **一、核心定性裁决**：2-3 句话直接给出结论与动作方向；\n"
-        "   - **二、基准对比与病灶拆解**：对照保本线、大盘均值与追踪完备度讲透原因；\n"
-        "   - **三、重点计划/投手对照表**：清爽 Markdown 表格对比核心对象；\n"
-        "   - **四、今日立即执行清单**：给出带明确数字红线的实操动作。\n\n"
+        f"你是拥有15年跨境独立站实战经验的多肽增长操盘总监与广告归因顾问。{audience_desc}\n"
+        "【沟通与专业铁律（最高优先级）】：\n"
+        "1. **零机器代码黑话**：严禁在正文中输出任何内部数据库列名或枚举代号（如 `global_cr_id`、`store_cr_code`、`UNATTRIBUTED`、`UNREGISTERED`、`is_unregistered_wild`、`cited_ads`、`judgment_baselines`、`AUTO_SQL` 等），一律使用自然业务中文（如：`专属素材追踪码`、`未归因订单`、`未绑定专属链接计划`、`保本单均成本`、`日报待办兑现率`）。\n"
+        "2. **严禁死记低客单固定金额，统一采用【目标 CPA 动态比例尺】**：\n"
+        "   - 单组 ABO 测新素材日预算 = `0.5x ~ 0.6x 目标 CPA`；\n"
+        "   - `0.5x 目标 CPA` 节点：重点检验前端吸引力（外链点击率 `<0.8%~1%` 或视频前3秒完播率 `<15%` 提前止损；优秀视频前3秒完播率基准为 `20%~25%`）；\n"
+        "   - `1.0x ~ 1.5x 目标 CPA` 节点：无加购无结账果断关停；**若已产生多次加购（>=5）或填卡（>=2）或高意向私域询盘，说明前端人群精准但末端有摩擦，多给 24 小时观察缓冲至 `1.5x~2.0x CPA` 同时排查结账端**；\n"
+        "   - `2.0x 目标 CPA` 节点：仍 `0` 成交且无大额私域跟进单则无条件硬止损。\n"
+        "3. **一方真值校准与多肽行业特性**：\n"
+        "   - 我方拥有独立站实付订单与私域台账真值：当像素回传少于站内实付时，以站内+私域真实成交为准，严禁误砍被像素漏记的赚钱主力！\n"
+        "   - 采用『>=99% 纯度 COA 检测报告 + 10支装整盒批发/直购』或『NAD+ / GHK-Cu / LIPO-C 合规门面引流』进入美区高净值人群时，千展成本 `$60+` 只要频次 `<2.8` 且单均成本跑赢保本线即属良性竞价溢价，靠横向裂变新视觉角度扩量，严禁单日暴涨预算 `>20%`。\n"
+        "4. 数据中各投手的实付单均成本、未绑专属链接计划数、超标空烧数及**近期日报待办兑现率**均已完整提供，请直接引用，严禁推脱缺数据！\n"
+        f"{structure_guide}\n\n"
+        + LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN
+        + "\n\n"
         + (domain_rule_block if role == "ADMIN" else personal_mem_block + "\n\n" + domain_rule_block)
     )
+    clean_brief = _render_clean_chinese_executive_brief(scrub_pii_payload(mounted_ctx), role)
     user_prompt_body = (
-        f"已挂载全链路实盘数据胶囊 ({mounted_ctx['capsule_label']}，参考保本线 ${mounted_ctx['breakeven_cpa_usd']:.2f}/单):\n"
-        f"{json.dumps(scrub_pii_payload(mounted_ctx), ensure_ascii=False)}\n\n"
-        f"当前用户提问 ({preset_key or '主动发问'}): {question}"
+        f"{clean_brief}\n\n"
+        f"当前用户提问（{preset_key or '主动发问'}）：{question}"
     )
     return system_prompt, user_prompt_body
 
@@ -806,9 +1073,15 @@ def _compute_scope_fingerprint(con: sqlite3.Connection, role: str, user_id: str,
     mem_stat = con.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM buyer_memory_vault WHERE user_id = ? AND is_active = 1", (user_id,)).fetchone()
     rule_stat = con.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM domain_rule_memory").fetchone()
     basis_row = con.execute("SELECT config_value_json FROM system_hyperparams_and_dicts WHERE config_key = 'active_cogs_basis_key'").fetchone()
+    acct_stat = con.execute(
+        "SELECT ad_account_id, COALESCE(account_status, 'ACTIVE') FROM ad_accounts_ledger ORDER BY ad_account_id"
+    ).fetchall()
+    site_stat = con.execute(
+        "SELECT site_id, COALESCE(site_status, 'ACTIVE') FROM sites ORDER BY site_id"
+    ).fetchall()
     raw = json.dumps(
         [
-            "v32_clean_human_rec_v1",
+            "v34_full_funnel_9sec_v1",
             role,
             user_id,
             sorted(site_ids),
@@ -816,6 +1089,8 @@ def _compute_scope_fingerprint(con: sqlite3.Connection, role: str, user_id: str,
             list(ord_stat or []),
             list(mem_stat or []),
             list(rule_stat or []),
+            [list(r) for r in acct_stat],
+            [list(r) for r in site_stat],
             basis_row[0] if basis_row else "",
         ],
         ensure_ascii=False,
@@ -862,7 +1137,9 @@ def _build_dynamic_card_defs(role: str, mounted_ctx: dict[str, Any]) -> list[dic
     us_cpm = m.get("us_market_cpm_usd") or 0.0
     cards = [dict(c) for c in get_presets_for_role(role)]
     for c in cards:
-        if c["key"] == "us_high_cpm_diagnosis" and us_cpm > 0:
+        if c["key"] == "full_funnel_9sec_diagnosis":
+            c["badge_cn"] = f"ROAS {m.get('overall_roas', 0):.2f} · 6步漏斗"
+        elif c["key"] == "us_high_cpm_diagnosis" and us_cpm > 0:
             c["badge_cn"] = f"美区均价 ${us_cpm:.1f}"
         elif c["key"] == "cross_site_roi_audit":
             c["badge_cn"] = f"${m['total_spend_usd']:.0f} 花费 / {m['paid_orders_cnt']} 单"
@@ -1025,6 +1302,160 @@ def get_smart_recommendations(settings: AppSettings, con: sqlite3.Connection, us
     }
 
 
+def _build_9sec_deterministic_diagnosis(mounted_ctx: dict[str, Any], role: str) -> str:
+    """Deterministic 9-Section Full-Funnel Diagnosis Report matching the upgraded executive framework."""
+    m = mounted_ctx.get("summary_metrics") or {}
+    ads = mounted_ctx.get("cited_ads") or []
+    fn = mounted_ctx.get("six_step_funnel") or {}
+    be_cpa = float(mounted_ctx.get("breakeven_cpa_usd") or 110.0)
+    be_roas = float(mounted_ctx.get("min_breakeven_roas") or 1.85)
+    ref_aov = float(mounted_ctx.get("reference_aov_usd") or 295.0)
+    ladder = mounted_ctx.get("dynamic_cpa_ladder") or build_dynamic_target_cpa_ladder(be_cpa)
+    cannibals = mounted_ctx.get("cbo_fatigue_cannibals") or []
+    winners = mounted_ctx.get("proven_winner_assets") or []
+
+    camps = sorted({a.get("campaign_name") or "-" for a in ads})
+    adsets = sorted({a.get("adset_name") or a.get("campaign_name") or "-" for a in ads})
+    init_ads = [a for a in ads if a.get("diag_grade_cn") == "🕒 初始"]
+    fatigued_ads = [a for a in ads if a.get("diag_grade_cn") == "⚠️ 疲劳"]
+    low_eff_ads = [a for a in ads if a.get("diag_grade_cn") == "❌ 低效"]
+    watch_ads = [a for a in ads if a.get("diag_grade_cn") == "⚠️ 观察"]
+    win_ads = [a for a in ads if a.get("diag_grade_cn") == "🏆 胜出"]
+
+    tot_sp = float(m.get("total_spend_usd") or 0.0)
+    tot_pur = int(m.get("effective_purchases_cnt") or m.get("paid_orders_cnt") or 0)
+    roas = float(m.get("overall_roas") or 0.0)
+    health_score = 8 if (roas >= be_roas * 1.25 and not fatigued_ads and not low_eff_ads) else (6 if roas >= be_roas else 4)
+
+    # 3.1 Campaign Table
+    camp_agg: dict[str, dict[str, Any]] = {}
+    for a in ads:
+        cn = str(a.get("campaign_name") or "未命名系列")
+        g = camp_agg.setdefault(cn, {"adsets": set(), "ads": 0, "sp": 0.0, "pur": 0, "rev": 0.0, "bt": a.get("budget_type") or "ABO"})
+        g["adsets"].add(a.get("adset_name") or cn)
+        g["ads"] += 1
+        g["sp"] += float(a.get("spend_usd") or 0.0)
+        ep = int(a.get("effective_purchases") or 0)
+        g["pur"] += ep
+        g["rev"] += float(a.get("attributed_paid_rev_usd_7d") or (ep * ref_aov))
+
+    camp_tbl = [
+        "| 系列名称 | 预算结构 | 广告数 | 花费 (USD) | 购买数 | 单均成本 | ROAS | 评级 |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for cn, cg in camp_agg.items():
+        c_cpa = f"${cg['sp']/cg['pur']:.2f}" if cg["pur"] > 0 else "-"
+        c_roas = round(cg["rev"] / cg["sp"], 2) if cg["sp"] > 0 else 0.0
+        c_grade = "🏆 优秀" if (cg["pur"] > 0 and c_roas >= be_roas) else ("🕒 测款中" if cg["sp"] < ladder["tier1_05x_frontend_check_usd"] else "❌ 亏损")
+        camp_tbl.append(f"| {cn} | {cg['bt']} | {cg['ads']} | ${cg['sp']:.2f} | {cg['pur']} | {c_cpa} | {c_roas:.2f} | {c_grade} |")
+
+    # 3.3 Ad Table
+    ad_tbl = [
+        "| 广告名称 | 结构 | 花费 | 频次 | 点击率 | 前3秒完播 | 加购 | 填卡 | 购买 | 单均成本 | ROAS | 评级 |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for a in ads[:12]:
+        hk = f"{a['hook_rate_pct']}%" if a.get("hook_rate_pct") is not None else "-"
+        acpa = f"${a['effective_cpa_usd']:.2f}" if a.get("effective_cpa_usd") is not None else "-"
+        ad_tbl.append(
+            f"| {a.get('ad_name')} | {a.get('budget_type', 'ABO')} | ${a.get('spend_usd', 0):.2f} | {a.get('frequency', 0):.2f} | "
+            f"{a.get('ctr_pct', 0):.2f}% | {hk} | {a.get('adds_to_cart', 0)} | {a.get('adds_of_payment_info', 0)} | "
+            f"{a.get('effective_purchases', 0)} | {acpa} | {a.get('effective_roas', 0):.2f} | {a.get('diag_grade_cn')} |"
+        )
+
+    p2p_pct = fn.get("payment_to_purchase_pct")
+    atc_pct = float(fn.get("click_to_atc_pct") or 0.0)
+    bottleneck_cn = (
+        f"主要瓶颈集中在 **「填卡到完成购买」** 的临门一脚环节（填卡→购买转化率仅 `{p2p_pct:.1f}%`，远低于 `70%~80%` 正常基准）。针对 `${ref_aov:.0f}` 高客单多肽套件，需优先核查结账页运费/税费透明提示、通道 3DS 拒付拦截及实验室 COA 随货/对公凭证背书。"
+        if (p2p_pct is not None and p2p_pct < 55.0)
+        else (
+            f"主要阻力在 **「点击进站到加购」** 环节（点击→加购率 `{atc_pct:.2f}%`，低于 `8%~12%` 理想区间），需强化首屏 10支装阶梯报价与纯度质检证书锚点。"
+            if atc_pct < 7.5
+            else "全链路漏斗转化比例整体均衡，当前核心抓手是淘汰高频次衰退广告并将预算集中给胜出素材。"
+        )
+    )
+
+    waste_weekly_usd = round(sum(float(a.get("spend_usd") or 0.0) for a in (fatigued_ads + low_eff_ads)), 0)
+    est_extra_orders = max(1, int(round(waste_weekly_usd / max(30.0, ladder["target_cpa_usd"])))) if waste_weekly_usd > 0 else 2
+    target_roas_hi = round(max(roas + 0.5, be_roas * 1.45), 2)
+
+    finding_red = (
+        cannibals[0]["action_cn"]
+        if cannibals
+        else (
+            f"低效失血计划待清理：共 {len(low_eff_ads)} 条广告超动态止损线未达标（累计消耗 ${sum(a['spend_usd'] for a in low_eff_ads):.2f}），拉低整体 ROAS。"
+            if low_eff_ads
+            else "当前无严重超标失血广告，前端消耗纪律良好。"
+        )
+    )
+    finding_yellow = (
+        f"高意向末端流失：{watch_ads[0]['ad_name']} 已产生 {watch_ads[0].get('adds_to_cart', 0)} 次加购、{watch_ads[0].get('adds_of_payment_info', 0)} 次填卡但仅成交 {watch_ads[0].get('effective_purchases', 0)} 单，存在结账阻力。"
+        if watch_ads
+        else bottleneck_cn
+    )
+    finding_green = (
+        f"胜出素材模型清晰：{win_ads[0]['ad_name']} 单均成本 ${win_ads[0]['effective_cpa_usd']:.2f}（优于保本线 ${be_cpa:.2f}，ROAS {win_ads[0]['effective_roas']:.2f}），验证了高纯度 COA 质检与整盒直购打法。"
+        if win_ads
+        else f"已按目标 CPA ${ladder['target_cpa_usd']:.0f} 锁定科学测款标尺（单组 ABO 建议 ${ladder['abo_daily_test_rec_usd']:.0f}/天）。"
+    )
+
+    seed_migration_cn = (
+        f"检测到库内已有验证赢家（如 {winners[0]['site_name']} · `{winners[0]['creative_code']}`）：建议优先采用 **① 原帖编号继承**（保留历史社交互动背书）→ **② 实付买家人群导 1%~3% 相似受众** → **③ 在独立 ABO 组连续 3~5 天跑进目标 CPA `${ladder['target_cpa_usd']:.0f}` 内再并入主力 CBO**。"
+        if winners
+        else f"新素材一律先在独立 ABO（日预算 `${ladder['abo_daily_test_rec_usd']:.0f}`，约 `0.55x` 目标 CPA）跑满 3~5 天且单均成本 `<=${ladder['target_cpa_usd']:.0f}` 后，再锁原帖编号合入主力 CBO 放量。"
+    )
+
+    return "\n\n".join(
+        [
+            (
+                "**一、数据层级说明**\n"
+                f"- 识别范围：{len(camps)} 个广告系列 / {len(adsets)} 个广告组 / {len(ads)} 条广告（窗口：{mounted_ctx.get('window_pt')}）\n"
+                + (f"- 冷启动保护提醒：{', '.join(x['ad_name'] for x in init_ads[:3])} 尚处初始采样阶段（花费未满 0.5x 目标 CPA `${ladder['tier1_05x_frontend_check_usd']:.0f}`），暂不提前误判关停。" if init_ads else "- 样本成熟度：主要在投计划均已进入有效评估窗口。")
+            ),
+            (
+                "**二、核心指标总览**\n"
+                f"- 总花费：`${tot_sp:.2f}` | 综合成交：`{tot_pur}` 单 | 整体 ROAS：`{roas:.2f}`（盈亏平衡点：`{be_roas:.2f}`，保本单均 `${be_cpa:.2f}`）\n"
+                f"- 平均千展成本：`${m.get('overall_cpm_usd', 0):.2f}` | 链接点击单价：`${m.get('overall_cpc_usd', 0):.2f}` | 链接点击率：`{m.get('overall_ctr_pct', 0):.2f}%`\n"
+                f"- 账户健康度评分：`{health_score}/10`\n\n"
+                f"**【三大关键发现】**\n- 🔴 {finding_red}\n- 🟡 {finding_yellow}\n- 🟢 {finding_green}"
+            ),
+            "**三、层级化分析**\n\n**3.1 系列层级汇总表格**\n" + "\n".join(camp_tbl) + "\n\n**3.3 广告层级表现分级表**\n" + "\n".join(ad_tbl),
+            (
+                "**四、异常识别与诊断**\n"
+                + (f"- 🚨 **严重异常（CBO 疲劳抢预算）**：{cannibals[0]['action_cn']}\n" if cannibals else "")
+                + (f"- 🚨 **严重异常（超 2x 目标 CPA 低效失血）**：{low_eff_ads[0]['ad_name']} 花费 `${low_eff_ads[0]['spend_usd']:.2f}` 零有效产出，促销噱头吸引低净值围观流量。\n" if low_eff_ads else "")
+                + (f"- ⚠️ **一般异常（结账末端流失）**：{watch_ads[0]['ad_name']} 填卡 `{watch_ads[0].get('adds_of_payment_info', 0)}` 次仅 `{watch_ads[0].get('effective_purchases', 0)}` 单成交，前端定向精准但收银台摩擦明显。" if watch_ads else "- ⚠️ **一般观察项**：持续监控主力广告频次，控制在 `2.8` 以内防止衰退。")
+            ),
+            (
+                "**五、转化漏斗分析**\n"
+                f"- 展示量：`{fn.get('impressions', 0)}` 次 → 链接点击：`{fn.get('link_clicks', 0)}` 次（点击率 `{fn.get('link_ctr_pct', 0):.2f}%`）\n"
+                f"- 加购量：`{fn.get('adds_to_cart', 0)}` 次（点击→加购率 `{atc_pct:.2f}%`，理想基准 `8%~12%`）\n"
+                f"- 发起结账：`{fn.get('checkouts_initiated', 0)}` 次 → 填卡数：`{fn.get('adds_of_payment_info', 0)}` 次\n"
+                f"- 最终购买：`{fn.get('purchases_final', 0)}` 单"
+                + (f"（填卡→购买转化率 `{p2p_pct:.1f}%`，正常基准 `70%~80%`）\n" if p2p_pct is not None else "\n")
+                + f"- **【瓶颈诊断】**：{bottleneck_cn}"
+            ),
+            (
+                "**六、核心问题诊断（Top 3）**\n"
+                f"1. **主力系列受疲劳或低效素材拖累**：{finding_red}\n"
+                f"2. **中后端转化摩擦点**：{finding_yellow}\n"
+                f"3. **预算标尺与扩量衔接**：严格执行动态比例标尺（`0.5x` 查点击 `${ladder['tier1_05x_frontend_check_usd']:.0f}` → `1.0x~1.5x` 留观缓冲 `${ladder['tier2_15x_high_intent_buffer_usd']:.0f}` → `2.0x` 硬止损 `${ladder['tier3_20x_hard_stop_usd']:.0f}`）。"
+            ),
+            (
+                "**七、接下来的优化与资产安全迁移路线**\n"
+                f"- **CBO 减负与 ABO 分级止损**：关停 `⚠️ 疲劳` 与超 `${ladder['tier3_20x_hard_stop_usd']:.0f}` 零单的 `❌ 低效` 广告；对高加购/高填卡的 `⚠️ 观察` 广告保留 24~48 小时同步修复结账摩擦。\n"
+                f"- **已验证赢家资产迁移**：{seed_migration_cn}"
+            ),
+            "**八、命名规范建议**\n- 建议统一采用 `[日期]_[地区]_[受众类型]_[核心卖点/追踪短码]_[优化目标]`，如：`261122_US_Broad_COA10Vial_C0108_Purchase`。",
+            (
+                "**九、优化潜力评估**\n"
+                f"- 砍掉疲劳与超标低效消耗后，预计每周可减少约 `${waste_weekly_usd:.0f}` 低效预算流失；\n"
+                f"- 将释放预算集中倾斜给胜出素材与迁移原帖后，预计每周可新增 `{est_extra_orders}~{est_extra_orders + 2}` 笔有效订单，整体 ROAS 有望向 `{be_roas:.2f} ~ {target_roas_hi:.2f}` 区间抬升。"
+            ),
+        ]
+    )
+
+
 def _deterministic_fallback_reply(
     reg: DynamicRegistry,
     *,
@@ -1082,7 +1513,9 @@ def _deterministic_fallback_reply(
         top_skus = mounted_ctx.get("top_sku_demand") or []
         sku_str = "、".join(f"{s['sku_code']}({s['composite_score']}分)" for s in top_skus[:3]) or "RT40、TR30"
 
-        if preset_key == "us_high_cpm_diagnosis" or "cpm" in question.lower():
+        if _is_full_9sec_diagnosis_intent(preset_key, question):
+            answer_md = _build_9sec_deterministic_diagnosis(mounted_ctx, role)
+        elif preset_key == "us_high_cpm_diagnosis" or "cpm" in question.lower():
             us_ads = [a for a in ads if str(a.get("country_code") or "US").upper() == "US"]
             tbl = ["| 站点 / 素材 | CPM | CTR | CPC | 14维旗舰机型 | 近7天实付 | 定性裁决 |", "|---|---|---|---|---|---|---|"]
             for ua in us_ads[:6]:
@@ -1139,7 +1572,9 @@ def _deterministic_fallback_reply(
         if personal_mems:
             inline_cites.append({"ref_id": f"MEM_{personal_mems[0]['mem_id']}", "label": f"依据：历史实操习惯·{personal_mems[0]['title_cn']}"})
 
-        if preset_key == "today_switch_budget":
+        if _is_full_9sec_diagnosis_intent(preset_key, question):
+            answer_md = (f"{mem_hint}\n\n" if mem_hint else "") + _build_9sec_deterministic_diagnosis(mounted_ctx, role)
+        elif preset_key == "today_switch_budget":
             lines = [f"{mem_hint}对照目标国参考保本线 `${be_cpa:.0f}`，今天美西 `00:15–01:00 PT` 黄金窗建议动作如下："]
             if top_win:
                 lines.append(f"① **稳步加预算 +20%**：主力广告 `{top_win['ad_name']}`（花费 `${top_win['spend_usd']:.2f}`，点击进站率 `{top_win['click_to_visit_pct']}%`）已跑通出单，可稳步扩量（严守站点日预算上限）。")
@@ -1262,7 +1697,7 @@ def _synthesize_grounded_reply(
                     if fast_out.get("follow_up_questions"):
                         follow_ups = [str(x) for x in fast_out["follow_up_questions"][:3] if str(x).strip()]
             else:
-                ai_txt = router.generate_text(user_prompt_body, system_prompt=system_prompt, use_pro=True, reasoning_effort="medium")
+                ai_txt = router.generate_text(user_prompt_body, system_prompt=system_prompt, use_pro=True, reasoning_effort=None)
                 if ai_txt and len(ai_txt.strip()) >= 20:
                     answer_md = ai_txt.strip()
 
@@ -1641,6 +2076,13 @@ async def stream_review_turn(
             follow_ups = pregen_hit["follow_up_questions"]
         yield _sse({"type": "delta", "text": txt})
     elif st["active"]:
+        if str(mode).lower() != "fast":
+            yield _sse(
+                {
+                    "type": "thinking",
+                    "text": "顾问大脑正在穿透 6 步转化漏斗、CBO/ABO 预算虹吸与一方实付归因进行深度推演（约需 15-45 秒）…",
+                }
+            )
         async for delta in router.astream_text(
             user_prompt_body,
             system_prompt=system_prompt,

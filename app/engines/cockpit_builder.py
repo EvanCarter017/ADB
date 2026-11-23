@@ -127,7 +127,7 @@ def build_buyer_cockpit(
             or 0
         )
 
-    avg_paid_cpa = round(total_spend / paid_n, 2) if paid_n > 0 else None
+    avg_paid_cpa = round(total_spend / paid_n, 2) if (paid_n > 0 and total_spend > 0.0) else None
     cpa_delta = round(be_cpa - avg_paid_cpa, 2) if avg_paid_cpa is not None else None
 
     eval_hist = get_buyer_growth_history(con, target_user_id, limit=10)
@@ -161,12 +161,16 @@ def build_buyer_cockpit(
         {
             "key": "avg_cpa",
             "label": "个人单均付款成本",
-            "value": f"${avg_paid_cpa:.1f}" if avg_paid_cpa is not None else "暂无实付",
+            "value": f"${avg_paid_cpa:.1f}" if avg_paid_cpa is not None else ("待导消耗" if paid_n > 0 else "暂无实付"),
             "raw_value": avg_paid_cpa,
             "sub_text": (
                 f"比保本线(${be_cpa:.0f})省 ${cpa_delta:.1f}/单"
                 if (cpa_delta is not None and cpa_delta >= 0)
-                else (f"超保本线(${be_cpa:.0f}) ${abs(cpa_delta):.1f}/单" if cpa_delta is not None else f"目标国参考保本线 ${be_cpa:.0f}/单")
+                else (
+                    f"超保本线(${be_cpa:.0f}) ${abs(cpa_delta):.1f}/单"
+                    if cpa_delta is not None
+                    else (f"站内已实付 {paid_n} 单 · 上传花费表后自动算单均成本" if paid_n > 0 else f"目标国参考保本线 ${be_cpa:.0f}/单")
+                )
             ),
             "status": "ok" if (cpa_delta is not None and cpa_delta >= 0) else ("err" if cpa_delta is not None else "neutral"),
         },
@@ -203,7 +207,7 @@ def build_buyer_cockpit(
         dk = (end_d - timedelta(days=trend_days - 1 - i)).isoformat()
         sp = round(spend_by_day.get(dk, 0.0), 2)
         pn = paid_by_day.get(dk, 0)
-        cpa = round(sp / pn, 2) if pn > 0 else None
+        cpa = round(sp / pn, 2) if (pn > 0 and sp > 0.0) else None
         status = "below_be" if (cpa is not None and cpa <= be_cpa) else ("above_be" if cpa is not None else "no_order")
         trend_series.append({"date_pt": dk, "label": dk[5:], "spend_usd": sp, "paid_orders": pn, "cpa_usd": cpa, "status": status})
 
@@ -213,19 +217,30 @@ def build_buyer_cockpit(
         elif pt["spend_usd"] > 0:
             break
 
-    clean_lpv = min(total_clicks, total_lpv) if total_clicks > 0 else total_lpv
+    # Phase 4.B.2 (`三不用 #2`): Exclude `LEGACY_UNBOUND` rows missing probe LPV from visit/checkout rate denominators!
+    bound_or_probed_ads = [
+        a
+        for a in ads_rows
+        if str(a.get("attribution_mode") or "BOUND_VERIFIED").upper() == "BOUND_VERIFIED"
+        or int(a.get("landing_page_views") or 0) > 0
+    ]
+    probe_clicks_denom = sum(int(a["link_clicks"] or 0) for a in bound_or_probed_ads)
+    probe_lpv_raw = sum(int(a["landing_page_views"] or 0) for a in bound_or_probed_ads)
+    has_probe_funnel_denom = probe_clicks_denom > 0
+
+    clean_lpv = min(probe_clicks_denom, probe_lpv_raw) if probe_clicks_denom > 0 else probe_lpv_raw
     ctr_pct = round(total_clicks * 100.0 / total_impr, 2) if total_impr > 0 else 0.0
-    visit_pct = min(100.0, round(clean_lpv * 100.0 / total_clicks, 1)) if total_clicks > 0 else 0.0
-    visit_to_chk_pct = min(100.0, round(uniq_checkout_users * 100.0 / clean_lpv, 1)) if clean_lpv > 0 else 0.0
+    visit_pct: float | None = min(100.0, round(clean_lpv * 100.0 / probe_clicks_denom, 1)) if has_probe_funnel_denom else None
+    visit_to_chk_pct: float | None = min(100.0, round(uniq_checkout_users * 100.0 / clean_lpv, 1)) if (has_probe_funnel_denom and clean_lpv > 0) else None
     chk_denom = max(uniq_checkout_users, paid_n)
     chk_to_paid_pct = min(100.0, round(paid_n * 100.0 / chk_denom, 1)) if chk_denom > 0 else 0.0
 
-    benchmarks = [
-        ("clicks", 1.8, ctr_pct),
-        ("visits", 75.0, visit_pct),
-        ("checkouts", 6.5, visit_to_chk_pct),
-        ("paid", 45.0, chk_to_paid_pct),
-    ]
+    benchmarks = [("clicks", 1.8, ctr_pct)]
+    if visit_pct is not None:
+        benchmarks.append(("visits", 75.0, visit_pct))
+    if visit_to_chk_pct is not None:
+        benchmarks.append(("checkouts", 6.5, visit_to_chk_pct))
+    benchmarks.append(("paid", 45.0, chk_to_paid_pct))
     weakest_key = min(benchmarks, key=lambda x: (x[2] / x[1]) if x[1] > 0 else 1.0)[0] if total_clicks > 0 else "checkouts"
 
     four_step_funnel = [
@@ -242,22 +257,30 @@ def build_buyer_cockpit(
         {
             "step_key": "visits",
             "title_cn": "2. 成功打开网页（洁净进站率）",
-            "count": clean_lpv,
+            "count": clean_lpv if has_probe_funnel_denom else None,
             "unit_cn": "人",
-            "rate_label_cn": f"洁净进站率 {visit_pct:.1f}%",
-            "bar_pct": max(8, min(100, int(round(visit_pct)))),
+            "rate_label_cn": f"洁净进站率 {visit_pct:.1f}%" if visit_pct is not None else "未绑探针（老站基线）",
+            "bar_pct": max(8, min(100, int(round(visit_pct)))) if visit_pct is not None else 12,
             "is_weakest": weakest_key == "visits",
-            "tip_cn": "进站率 <75% 属于链路/斗篷排障信号，严禁盲目砍广告，请先排查落地页加载与斗篷规则" if weakest_key == "visits" else "进站链路正常",
+            "tip_cn": (
+                "未绑探针（老站基线）：缺失探针不计 0%，不拉低漏斗均值"
+                if visit_pct is None
+                else ("进站率 <75% 属于链路/斗篷排障信号，严禁盲目砍广告，请先排查落地页加载与斗篷规则" if weakest_key == "visits" else "进站链路正常")
+            ),
         },
         {
             "step_key": "checkouts",
             "title_cn": "3. 发起结账人数（进站结账率）",
             "count": uniq_checkout_users,
             "unit_cn": "人",
-            "rate_label_cn": f"进站结账率 {visit_to_chk_pct:.1f}%",
-            "bar_pct": max(8, min(100, int(round(min(100.0, visit_to_chk_pct * 5.0))))),
+            "rate_label_cn": f"进站结账率 {visit_to_chk_pct:.1f}%" if visit_to_chk_pct is not None else "未绑探针（老站基线）",
+            "bar_pct": max(8, min(100, int(round(min(100.0, visit_to_chk_pct * 5.0))))) if visit_to_chk_pct is not None else 12,
             "is_weakest": weakest_key == "checkouts",
-            "tip_cn": "当前最薄弱环节：进了网站但很少发起结账，建议强化透明阶梯价与质检背书" if weakest_key == "checkouts" else "进站转化健康",
+            "tip_cn": (
+                "老站基线按实付订单计，缺失探针不计入进站结账率分母"
+                if visit_to_chk_pct is None
+                else ("当前最薄弱环节：进了网站但很少发起结账，建议强化透明阶梯价与质检背书" if weakest_key == "checkouts" else "进站转化健康")
+            ),
         },
         {
             "step_key": "paid",
@@ -271,15 +294,20 @@ def build_buyer_cockpit(
         },
     ]
 
-    # Section 5: Active Running Campaigns Immediate Actions — 100% Unified on `horse_race_engine.evaluate_running_ads_unified`!
+    # Section 5: Active Running Campaigns Immediate Actions — STRICTLY Operable & Active (`is_operable == True` & `not is_already_stopped`)!
     ueval = evaluate_running_ads_unified(reg, site_ids=site_ids, viewer_role=viewer_role)
     blueprints_1600 = build_site_1600_battle_blueprints(reg, site_ids=site_ids, viewer_role=viewer_role, unified_eval=ueval)
 
     active_actions: list[dict[str, Any]] = []
-    for ad in ueval["ads"][:15]:
+    for ad in ueval["operable_ads"][:15]:
         active_actions.append(
             {
                 "ad_account_id": ad.get("ad_account_id") or "-",
+                "account_status": ad.get("account_status") or "ACTIVE",
+                "account_status_cn": ad.get("account_status_cn") or "正常在投可操作",
+                "site_status": ad.get("site_status") or "ACTIVE",
+                "is_operable": True,
+                "attribution_mode": ad.get("attribution_mode") or "BOUND_VERIFIED",
                 "ad_id": ad["ad_id"],
                 "ad_name": ad["ad_name"],
                 "campaign_name": ad["campaign_name"],
@@ -328,7 +356,10 @@ def build_buyer_cockpit(
             "points": trend_series,
         },
         "four_step_funnel": four_step_funnel,
+        "probe_funnel_averages": ueval["war_room"].get("probe_funnel_averages"),
+        "country_market_watermarks": ueval["war_room"].get("country_market_watermarks"),
         "active_campaign_actions": active_actions,
+        "dead_account_resurrections": ueval.get("dead_account_resurrections") or [],
         "battle_blueprints_1600": blueprints_1600,
         "periodic_reports": {
             "daily": r_daily,
@@ -354,10 +385,10 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
     ueval = evaluate_running_ads_unified(reg, viewer_role="ADMIN")
     lb = build_unified_leaderboard_view(reg, apply_state_transitions=False, viewer_role="ADMIN", war_room_cache=ueval["war_room"])
 
-    # Build Admin Homepage `top3_must_do` directly from `ueval["ads"]` + `lb["items"]` (0 custom forks!)
+    # Build Admin Homepage `top3_must_do` strictly from OPERABLE & ACTIVE `ueval["operable_ads"]` + `lb["items"]` (0 dead-account commands!)
     must_do_candidates: list[tuple[int, float, dict[str, Any]]] = []
     seen_targets: set[str] = set()
-    for ad in ueval["ads"]:
+    for ad in ueval["operable_ads"]:
         if ad["delivery_status"] in ("PAUSED", "ARCHIVED", "DELETED") and ad["verdict_code"] not in ("CHAMPION_PROMOTE", "MAIN_SERVING"):
             continue
         t_key = ad["global_cr_id"] or f"{ad['site_id']}:{ad['ad_id'] or ad['ad_name']}"
@@ -384,6 +415,9 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
                     "site_id": ad["site_id"],
                     "site_name": ad["site_name"],
                     "buyer_name": ad["buyer_name"],
+                    "ad_account_id": ad.get("ad_account_id") or "",
+                    "account_status": ad.get("account_status") or "ACTIVE",
+                    "is_operable": True,
                     "ad_id": ad["ad_id"],
                     "ad_name": ad["ad_name"],
                     "global_cr_id": ad["global_cr_id"],
@@ -401,8 +435,10 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
             )
         )
 
-    # Also ensure newly scored `CHAMPION_PROMOTE` creatives without active ad rows (if any) surface in Top-3
+    # Also ensure newly scored `CHAMPION_PROMOTE` creatives on operable sites/accounts surface in Top-3
     for cr in lb["items"]:
+        if not cr.get("is_operable", True):
+            continue
         cid = cr["global_cr_id"]
         if cid in seen_targets:
             continue
@@ -417,6 +453,9 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
                         "site_id": cr["site_id"],
                         "site_name": cr["site_display_name"],
                         "buyer_name": cr["creator_name"],
+                        "ad_account_id": cr.get("ad_account_id") or "",
+                        "account_status": cr.get("account_status") or "ACTIVE",
+                        "is_operable": True,
                         "ad_id": "",
                         "ad_name": cid,
                         "global_cr_id": cid,
@@ -506,8 +545,16 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
             }
         )
 
-    # Chart 3: Global 5-Step Funnel Waterfall (reading unified `whatsapp_inquiries_ledger`)
-    f_ad = con.execute("SELECT COALESCE(SUM(impressions),0) AS impr, COALESCE(SUM(link_clicks),0) AS clk, COALESCE(SUM(landing_page_views),0) AS lpv FROM v_ad_canonical_latest").fetchone()
+    # Chart 3: Global 5-Step Funnel Waterfall (`三不用 #2`: probe visit rate strictly excludes `LEGACY_UNBOUND` missing-probe rows!)
+    f_ad = con.execute(
+        """
+        SELECT COALESCE(SUM(impressions), 0) AS impr,
+               COALESCE(SUM(link_clicks), 0) AS clk,
+               COALESCE(SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR landing_page_views > 0 THEN link_clicks ELSE 0 END), 0) AS probe_clk,
+               COALESCE(SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR landing_page_views > 0 THEN landing_page_views ELSE 0 END), 0) AS lpv
+        FROM v_ad_canonical_latest
+        """
+    ).fetchone()
     f_ord = con.execute("SELECT COUNT(*) AS total_ord, COUNT(CASE WHEN payment_status='PAID' THEN 1 END) AS paid FROM unified_orders WHERE is_internal_test = 0").fetchone()
     f_wa = int(
         con.execute(
@@ -515,15 +562,15 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
         ).fetchone()["w"]
         or 0
     )
-    impr, clk, raw_lpv = int(f_ad["impr"] or 0), int(f_ad["clk"] or 0), int(f_ad["lpv"] or 0)
-    clean_lpv_tot = min(clk, raw_lpv) if clk > 0 else raw_lpv
+    impr, clk, probe_clk, raw_lpv = int(f_ad["impr"] or 0), int(f_ad["clk"] or 0), int(f_ad["probe_clk"] or 0), int(f_ad["lpv"] or 0)
+    clean_lpv_tot = min(probe_clk, raw_lpv) if probe_clk > 0 else raw_lpv
     paid_tot = int(f_ord["paid"] or 0)
     chk_and_wa = max(int(f_ord["total_ord"] or 0) + f_wa, paid_tot)
     chart3_funnel = [
         {"stage": "1. 广告展示", "count": impr, "rate_from_prev_pct": 100.0},
         {"stage": "2. 链接点击", "count": clk, "rate_from_prev_pct": round(clk * 100.0 / impr, 2) if impr else 0.0},
-        {"stage": "3. 洁净进站", "count": clean_lpv_tot, "rate_from_prev_pct": min(100.0, round(clean_lpv_tot * 100.0 / clk, 1)) if clk else 0.0},
-        {"stage": "4. 发起结账/询盘", "count": chk_and_wa, "rate_from_prev_pct": min(100.0, round(chk_and_wa * 100.0 / clean_lpv_tot, 1)) if clean_lpv_tot else 0.0},
+        {"stage": "3. 洁净进站", "count": clean_lpv_tot, "rate_from_prev_pct": min(100.0, round(clean_lpv_tot * 100.0 / probe_clk, 1)) if probe_clk else None},
+        {"stage": "4. 发起结账/询盘", "count": chk_and_wa, "rate_from_prev_pct": min(100.0, round(chk_and_wa * 100.0 / clean_lpv_tot, 1)) if clean_lpv_tot else None},
         {"stage": "5. 实际付款", "count": paid_tot, "rate_from_prev_pct": min(100.0, round(paid_tot * 100.0 / chk_and_wa, 1)) if chk_and_wa else 0.0},
     ]
 
@@ -571,6 +618,8 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
         "window_pt": f"{start_pt} ~ {clock['pt_date']}",
         "clock": clock,
         "dual_roi_ledger": dual_roi,
+        "country_market_watermarks": ueval["war_room"].get("country_market_watermarks"),
+        "dead_account_resurrections": ueval.get("dead_account_resurrections") or [],
         "breakeven_us_usd": be_us,
         "top3_must_do": top3_must_do,
         "chart1_daily_trend": chart1_daily_trend,

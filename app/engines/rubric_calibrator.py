@@ -24,12 +24,24 @@ def settle_mature_creatives(reg: DynamicRegistry, force_settle_all_for_admin: bo
     cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     now = utc_now_iso()
 
+    # Hard isolation (`三不用 #3`): `LEGACY_UNBOUND` creatives MUST NEVER settle into the T+3 dynamic calibration pool
+    reg.con.execute(
+        """
+        UPDATE creatives_vault
+        SET t3_settled_at = NULL
+        WHERE COALESCE(attribution_mode, 'BOUND_VERIFIED') <> 'BOUND_VERIFIED'
+          AND t3_settled_at IS NOT NULL
+        """
+    )
+
     rows = reg.con.execute(
         """
         SELECT c.global_cr_id, c.target_country, c.created_at, COALESCE(SUM(v.spend_usd), 0) AS sp
         FROM creatives_vault c
         JOIN v_ad_canonical_latest v ON v.global_cr_id = c.global_cr_id
         WHERE c.t3_settled_at IS NULL
+          AND COALESCE(c.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
+          AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
           AND COALESCE(c.cohort_mode, 'standard_abo') <> 'legacy_unverified'
           AND c.created_at <= ?
         GROUP BY c.global_cr_id
@@ -60,9 +72,12 @@ def get_enforcement_phase_status(reg: DynamicRegistry) -> dict[str, Any]:
         """
         SELECT c.global_cr_id, c.ai_pre_score, c.alpha_score, COALESCE(SUM(v.spend_usd), 0) AS sp
         FROM creatives_vault c
-        LEFT JOIN v_ad_canonical_latest v ON v.global_cr_id = c.global_cr_id
+        LEFT JOIN v_ad_canonical_latest v
+          ON v.global_cr_id = c.global_cr_id
+         AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
         WHERE c.t3_settled_at IS NOT NULL
           AND c.ai_pre_score IS NOT NULL
+          AND COALESCE(c.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
           AND COALESCE(c.cohort_mode, 'standard_abo') <> 'legacy_unverified'
         GROUP BY c.global_cr_id
         """
@@ -145,8 +160,11 @@ def run_weekly_rubric_calibration(reg: DynamicRegistry, force_settle: bool = Fal
             """
             SELECT c.*, COALESCE(SUM(v.spend_usd), 0) AS total_spend
             FROM creatives_vault c
-            LEFT JOIN v_ad_canonical_latest v ON v.global_cr_id = c.global_cr_id
+            LEFT JOIN v_ad_canonical_latest v
+              ON v.global_cr_id = c.global_cr_id
+             AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
             WHERE c.t3_settled_at IS NOT NULL
+              AND COALESCE(c.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
               AND COALESCE(c.cohort_mode, 'standard_abo') <> 'legacy_unverified'
             GROUP BY c.global_cr_id
             """

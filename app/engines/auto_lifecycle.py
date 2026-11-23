@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from datetime import date, timedelta
 from typing import Any
 
@@ -67,13 +68,27 @@ def auto_distill_sql_memories_and_rules(con: sqlite3.Connection) -> dict[str, in
 
         ad_stat = con.execute(
             f"""
-            SELECT COALESCE(SUM(spend_usd), 0) AS sp,
-                   COALESCE(SUM(link_clicks), 0) AS clk,
-                   COALESCE(SUM(landing_page_views), 0) AS lpv,
-                   SUM(CASE WHEN is_unregistered_wild = 1 THEN 1 ELSE 0 END) AS wild_n,
-                   SUM(CASE WHEN spend_usd >= ? AND checkouts_initiated = 0 AND fb_purchases = 0 THEN 1 ELSE 0 END) AS bleed_n
-            FROM v_ad_canonical_latest
-            WHERE user_id_at_time = ? OR site_id IN ({ph})
+            SELECT COALESCE(SUM(v.spend_usd), 0) AS sp,
+                   COALESCE(SUM(CASE WHEN COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR v.landing_page_views > 0 THEN v.link_clicks ELSE 0 END), 0) AS clk,
+                   COALESCE(SUM(CASE WHEN COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR v.landing_page_views > 0 THEN v.landing_page_views ELSE 0 END), 0) AS lpv,
+                   SUM(CASE
+                       WHEN v.is_unregistered_wild = 1
+                        AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
+                        AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
+                        AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
+                       THEN 1 ELSE 0 END) AS wild_n,
+                   SUM(CASE
+                       WHEN v.spend_usd >= ?
+                        AND v.checkouts_initiated = 0
+                        AND v.fb_purchases = 0
+                        AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
+                        AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
+                        AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
+                       THEN 1 ELSE 0 END) AS bleed_n
+            FROM v_ad_canonical_latest v
+            LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
+            LEFT JOIN sites s ON s.site_id = v.site_id
+            WHERE v.user_id_at_time = ? OR v.site_id IN ({ph})
             """,
             [stage1_spend, uid, *site_ids],
         ).fetchone()
@@ -116,12 +131,17 @@ def auto_distill_sql_memories_and_rules(con: sqlite3.Connection) -> dict[str, in
                 )
                 mem_upserts += 1
             elif paid_n > 0:
+                note_tail = (
+                    f"下一步需压降前端无效测试花费使混合成本回归保本线 ${be_cpa:.0f} 以内。"
+                    if spend > 0
+                    else "新方法论起跑后按 1-1-1 独立建组测试，并在每日下班前上传按日细分的广告层级 CSV 核算真实成本。"
+                )
                 upsert_auto_memory_dedup(
                     con,
                     user_id=uid,
                     memory_slot="STRENGTH_ZONE",
                     title_cn="站内已跑通成交闭环（自动提炼）",
-                    content_cn=f"所辖站点已累计实付 {paid_n} 单（实收 ${rev:.0f}），下一步需压降前端无效测试花费使混合 CPA 回归保本线 ${be_cpa:.0f} 以内。",
+                    content_cn=f"所辖站点已累计实付 {paid_n} 单（实收 ${rev:.0f}），{note_tail}",
                     source_type="AUTO_SQL",
                     source_ref_id="AUTO_SQL_STRENGTH",
                     confidence=0.86,
@@ -189,7 +209,7 @@ def ensure_buyer_reports_fast(settings: AppSettings, con: sqlite3.Connection, us
     if sids:
         ph = ",".join("?" * len(sids))
         r_day = con.execute(
-            f"SELECT MAX(COALESCE(settlement_date_pt, report_end_date)) AS d FROM v_ad_canonical_latest WHERE user_id_at_time = ? OR site_id IN ({ph})",
+            f"SELECT MAX(COALESCE(settlement_date_pt, report_end_date)) AS d FROM v_ad_canonical_latest WHERE COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' AND (user_id_at_time = ? OR site_id IN ({ph}))",
             [user_id, *sids],
         ).fetchone()
         if r_day and r_day["d"]:
@@ -297,7 +317,8 @@ def run_auto_settlement_pass(
                             f"""
                             SELECT DISTINCT COALESCE(settlement_date_pt, report_end_date) AS d
                             FROM v_ad_canonical_latest
-                            WHERE (user_id_at_time = ? OR site_id IN ({ph}))
+                            WHERE COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
+                              AND (user_id_at_time = ? OR site_id IN ({ph}))
                               AND COALESCE(settlement_date_pt, report_end_date) <= ?
                             ORDER BY d DESC LIMIT 5
                             """,
@@ -382,7 +403,21 @@ def run_auto_settlement_pass(
                     evaluate_buyer_growth_contextual(settings, con, user_id=uid, viewer_role="ADMIN")
                     evals_updated += 1
 
-            # 5. Auto-distill SQL Personal Memories & Global Domain Rules
+            # 5. Auto-refresh AI Chief Strategist Battle Plans when live LLM is active
+            battle_plans_updated = 0
+            if llm_active:
+                from ..ai.battle_planner import generate_ai_site_battle_plan
+
+                for s_act in reg.list_sites(active_only=True, operable_only=True):
+                    if s_act.get("active_clean_domain", "").endswith(".local"):
+                        continue
+                    try:
+                        generate_ai_site_battle_plan(settings, con, s_act["site_id"], force=False)
+                        battle_plans_updated += 1
+                    except Exception:
+                        pass
+
+            # 6. Auto-distill SQL Personal Memories & Global Domain Rules
             mem_res = auto_distill_sql_memories_and_rules(con)
 
             status_obj = {
@@ -402,6 +437,30 @@ def run_auto_settlement_pass(
         _LIFECYCLE_LOCK.release()
 
 
+def run_scheduled_store_bridge_sync(settings: AppSettings) -> dict[str, Any]:
+    """Pull live WP `peptide-core` `AdBrain_Bridge` truth for all active online sites (every 30~60 min)."""
+    from ..integrations.store_link_api import StoreBridgeError, StoreLinkAPIClient
+
+    con = connect_db(settings.db_path)
+    synced: list[str] = []
+    errors: list[dict[str, str]] = []
+    try:
+        reg = DynamicRegistry(con)
+        client = StoreLinkAPIClient(settings, con)
+        for s in reg.list_sites(active_only=True, operable_only=True):
+            if client._is_mock_for_site(s):
+                continue
+            sid = str(s["site_id"])
+            try:
+                client.pull_adbrain_bridge(sid, days=7, mode="last")
+                synced.append(sid)
+            except (StoreBridgeError, ValueError) as exc:
+                errors.append({"site_id": sid, "error": str(exc)[:200]})
+        return {"ok": True, "synced_sites": synced, "errors": errors}
+    finally:
+        con.close()
+
+
 class AutoLifecycleController:
     """Cleanly managed background scheduler + event worker pool tied to FastAPI `lifespan`."""
 
@@ -411,6 +470,7 @@ class AutoLifecycleController:
         self._daemon_thread: threading.Thread | None = None
         self._workers: list[threading.Thread] = []
         self._wlock = threading.Lock()
+        self._last_bridge_sync_ts: float = 0.0
 
     def start(self) -> None:
         if self.settings.seed_demo_records:
@@ -428,6 +488,11 @@ class AutoLifecycleController:
         while not self.stop_event.is_set():
             try:
                 cur_pt = today_pt_str()
+                # Periodic 30~60 min (default 45m) Store `AdBrain_Bridge` live pull for online sites
+                now_ts = time.time()
+                if now_ts - self._last_bridge_sync_ts >= 2700.0:
+                    self._last_bridge_sync_ts = now_ts
+                    run_scheduled_store_bridge_sync(self.settings)
                 # Run full AI-enabled pass on startup and whenever UTC-8 day rolls over at 16:00 BJT,
                 # plus lightweight signature-checked pass every 90s
                 run_auto_settlement_pass(self.settings, allow_llm=True)

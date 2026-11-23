@@ -36,6 +36,7 @@ from ..settings import AppSettings
 from ..utils.tz_clock import is_legacy_plus8_timezone, pt_date_range, today_pt_str
 from .llm_router import LLMRouter, scrub_pii_payload
 from .memory_vault import build_personal_memory_prompt_block
+from .periodic_reporter import LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN, compute_commitment_fulfillment_stats
 
 
 def _assemble_7d_buyer_dossier(reg: DynamicRegistry, user_id: str, viewer_role: str = "BUYER") -> dict[str, Any]:
@@ -60,10 +61,17 @@ def _assemble_7d_buyer_dossier(reg: DynamicRegistry, user_id: str, viewer_role: 
     tenure_snap = con.execute(
         """
         SELECT COUNT(*) AS rows_n,
-               SUM(CASE WHEN is_unregistered_wild = 1 THEN 1 ELSE 0 END) AS wild_n,
-               COALESCE(SUM(spend_usd), 0) AS sp
-        FROM v_ad_canonical_latest
-        WHERE user_id_at_time = ?
+               SUM(CASE
+                   WHEN v.is_unregistered_wild = 1
+                    AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
+                    AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
+                    AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
+                   THEN 1 ELSE 0 END) AS wild_n,
+               COALESCE(SUM(v.spend_usd), 0) AS sp
+        FROM v_ad_canonical_latest v
+        LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
+        LEFT JOIN sites s ON s.site_id = v.site_id
+        WHERE v.user_id_at_time = ?
         """,
         (user_id,),
     ).fetchone()
@@ -83,14 +91,23 @@ def _assemble_7d_buyer_dossier(reg: DynamicRegistry, user_id: str, viewer_role: 
         dict(r)
         for r in con.execute(
             """
-            SELECT global_cr_id, post_format, headline_text, lifecycle_state, alpha_score, ai_pre_score, hook_tag, selling_point_tag, created_at
-            FROM creatives_vault
-            WHERE created_by_user_id = ?
-            ORDER BY created_at DESC LIMIT 20
+            SELECT c.global_cr_id, c.site_id,
+                   COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) AS site_status,
+                   CASE WHEN COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING') THEN 1 ELSE 0 END AS is_operable,
+                   COALESCE(c.attribution_mode, 'BOUND_VERIFIED') AS attribution_mode,
+                   c.post_format, c.headline_text, c.lifecycle_state, c.alpha_score, c.ai_pre_score, c.hook_tag, c.selling_point_tag, c.created_at
+            FROM creatives_vault c
+            LEFT JOIN sites s ON s.site_id = c.site_id
+            WHERE c.created_by_user_id = ?
+              AND c.lifecycle_state NOT IN ('DRAFT', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')
+            ORDER BY c.created_at DESC LIMIT 20
             """,
             (user_id,),
         ).fetchall()
     ]
+    for c_it in cr_rows:
+        c_it["is_operable"] = bool(c_it.get("is_operable", 1))
+        c_it["account_status"] = "ACTIVE" if c_it["is_operable"] else "LEGACY_READONLY"
     winners_cnt = sum(1 for c in cr_rows if c["lifecycle_state"] == "TOP10_ACTIVE")
     hard_blocked_cnt = sum(1 for c in cr_rows if c["lifecycle_state"] == "HARD_BLOCKED")
     valid_meta_formats = {"SINGLE_IMAGE_VIDEO", "CAROUSEL", "FLEXIBLE", "EXISTING_POST", "LINK_CARD"}
@@ -111,15 +128,15 @@ def _assemble_7d_buyer_dossier(reg: DynamicRegistry, user_id: str, viewer_role: 
         """,
         (user_id, start_pt),
     ).fetchall()
-    act_total = 0
-    act_done = 0
+    all_rpt_acts: list[dict[str, Any]] = []
     for rr in rpt_rows:
         try:
-            acts = json.loads(rr["action_commitments_json"] or "[]")
+            all_rpt_acts.extend(a for a in json.loads(rr["action_commitments_json"] or "[]") if isinstance(a, dict))
         except ValueError:
-            acts = []
-        act_total += len(acts)
-        act_done += sum(1 for a in acts if isinstance(a, dict) and a.get("done"))
+            pass
+    c_stats = compute_commitment_fulfillment_stats(all_rpt_acts)
+    act_total = c_stats["evaluable_total_cnt"]
+    act_done = c_stats["done_cnt"]
     fulfillment_pct = round(act_done * 100.0 / act_total, 1) if act_total > 0 else None
 
     # 4. Site objective environment baseline (fairness calibration)
@@ -193,12 +210,27 @@ def _evaluate_five_dimensions_contextual(dossier: dict[str, Any], viewer_role: s
             if o["payment_status"] == "PAID":
                 paid_by_cr[cid] = paid_by_cr.get(cid, 0) + 1
 
-    overburn_ads = [a for a in ads if a["spend_usd"] >= 45.0 and chk_by_cr.get(a.get("global_cr_id") or "", 0) == 0 and a["fb_purchases"] == 0]
-    smart_hold_ads = [a for a in ads if 20.0 <= a["spend_usd"] <= 60.0 and chk_by_cr.get(a.get("global_cr_id") or "", 0) >= 1 and paid_by_cr.get(a.get("global_cr_id") or "", 0) == 0]
+    overburn_ads = [
+        a
+        for a in ads
+        if a.get("is_operable", True)
+        and a.get("attribution_mode", "BOUND_VERIFIED") == "BOUND_VERIFIED"
+        and a["spend_usd"] >= 45.0
+        and chk_by_cr.get(a.get("global_cr_id") or "", 0) == 0
+        and a["fb_purchases"] == 0
+    ]
+    smart_hold_ads = [
+        a
+        for a in ads
+        if a.get("is_operable", True)
+        and 20.0 <= a["spend_usd"] <= 60.0
+        and chk_by_cr.get(a.get("global_cr_id") or "", 0) >= 1
+        and paid_by_cr.get(a.get("global_cr_id") or "", 0) == 0
+    ]
     winning_ads = [a for a in ads if paid_by_cr.get(a.get("global_cr_id") or "", 0) > 0 or a["fb_purchases"] > 0]
     total_spend = sum(a["spend_usd"] for a in ads)
     paid_n = sum(1 for o in orders if o["payment_status"] == "PAID")
-    realized_cpa = round(total_spend / paid_n, 2) if paid_n > 0 else None
+    realized_cpa = round(total_spend / paid_n, 2) if (paid_n > 0 and total_spend > 0.0) else None
 
     # Dim 1: 止损与留观判断力 (Contextual: rewards smart hold when checkout/flagship is good!)
     s1 = 84.0 - len(overburn_ads) * 14.0 + len(smart_hold_ads) * 6.0 + (4.0 if len(overburn_ads) == 0 else 0.0)
@@ -247,7 +279,12 @@ def _evaluate_five_dimensions_contextual(dossier: dict[str, Any], viewer_role: s
     # Dim 3: 引流人群精准度
     flag_pct = float(vis.get("flagship_device_pct") or 0.0)
     deep_pct = float(vis.get("deep_browse_pct") or 0.0)
-    avg_visit_pct = round(sum(a["landing_page_views"] for a in ads) * 100.0 / max(1, sum(a["link_clicks"] for a in ads)), 1) if ads else 78.0
+    probed_ads = [a for a in ads if a.get("landing_page_views") is not None]
+    avg_visit_pct = (
+        round(sum(int(a["landing_page_views"] or 0) for a in probed_ads) * 100.0 / max(1, sum(int(a["link_clicks"] or 0) for a in probed_ads)), 1)
+        if probed_ads
+        else 78.0
+    )
     s3 = 68.0 + (16.0 if flag_pct >= 65 else (8.0 if flag_pct >= 45 else -6.0)) + (8.0 if avg_visit_pct >= 75 else -8.0)
     s3 = round(max(46.0, min(96.0, s3)), 1)
     d3_high = (
@@ -367,14 +404,15 @@ def evaluate_buyer_growth_contextual(
     router = LLMRouter(settings)
     if router.public_status()["active"]:
         prompt = (
-            "请作为资深跨境广告团队教练（全程零黑话大白话，严禁出现股市操盘词汇），基于以下 7 天 PT 客观实盘底稿与本地个人记忆，"
-            "为这位投手优化五个维度的打分与深度剖析（必须结合站点像素成熟度与进站人群客观校准，严禁机械误扣分）：\n"
+            "你是资深跨境独立站广告团队教练。请全程用干脆直白的大白话（绝对禁止出现 `is_operable`、`LEGACY_UNBOUND`、`BOUND_VERIFIED`、`CPQI`、股市操盘词或一长串 18 位广告 ID），"
+            "基于以下近 7 天真实实盘数据与投手历史记录，对这位投手五个维度进行客观打分与针对性点评（若已有站内实付订单但广告花费为 $0，代表尚未导入在投户 CSV 花费表，提醒按时导表即可，严禁写单均成本 $0.00）。\n"
+            f"{LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN}\n\n"
             f"{dossier['memory_block']}\n"
-            f"客观底稿 JSON: {json.dumps(scrub_pii_payload({k: v for k, v in dossier.items() if k != 'memory_block'}), ensure_ascii=False)[:6000]}\n"
+            f"实盘数据 JSON: {json.dumps(scrub_pii_payload({k: v for k, v in dossier.items() if k != 'memory_block'}), ensure_ascii=False)[:6000]}\n"
             f"基准初评: {json.dumps([{'dimension_key': d['dimension_key'], 'label_cn': d['label_cn'], 'score': d['score']} for d in dims], ensure_ascii=False)}\n"
             "请返回严格 JSON: {\"dimensions\": [{\"dimension_key\":..., \"score\": 0-100, \"why_high_analysis\":..., \"why_low_analysis\":..., \"actionable_next_steps\": [\"...\", \"...\"]}]}"
         )
-        ai_res = router.generate_json(prompt, use_pro=True)
+        ai_res = router.generate_json(prompt, use_pro=True, reasoning_effort="low")
         if ai_res and isinstance(ai_res.get("dimensions"), list):
             by_k = {x.get("dimension_key"): x for x in ai_res["dimensions"] if isinstance(x, dict) and x.get("dimension_key")}
             for d in dims:

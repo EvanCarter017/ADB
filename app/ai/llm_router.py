@@ -48,6 +48,26 @@ def _clean_gemini_model_name(model_name: str) -> str:
     return m[7:] if m.startswith("models/") else m
 
 
+def _build_gemini_thinking_config(model_name: str, effort: str) -> dict[str, Any] | None:
+    """Build first-try 200-OK `thinkingConfig` for Gemini 3/4 (`thinkingLevel`) vs Gemini 2.5 (`thinkingBudget`).
+    Never sends `thinkingBudget: 0` or unsupported `MINIMAL` to Gemini 3/4 models.
+    """
+    m = _clean_gemini_model_name(model_name).lower()
+    if not is_gemini_thinking_model(m):
+        return None
+    eff = (effort or "medium").strip().lower()
+    if any(tok in m for tok in ("gemini-4", "gemini-3")):
+        if eff in ("none", "zero", "0", "low"):
+            return {"thinkingLevel": "LOW"}
+        if eff == "medium":
+            return {"thinkingLevel": "MEDIUM"}
+        return {"thinkingLevel": "HIGH"}
+    if eff in ("none", "zero", "0") and "pro" not in m:
+        return {"thinkingBudget": 0}
+    budget_map = {"none": 1024, "low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384}
+    return {"thinkingBudget": budget_map.get(eff, 4096)}
+
+
 def mask_api_key(key: str) -> str:
     k = (key or "").strip()
     if not k:
@@ -152,11 +172,11 @@ class LLMRouter:
                 (default_provider == "openai_compatible" and is_openai_reasoning_model(default_model))
                 or (default_provider == "gemini_native" and is_gemini_thinking_model(default_model))
             ) else 0.2,
-            "reasoning_effort": "medium",       # low | medium | high | xhigh (daily multimodal & diagnostics)
-            "pro_reasoning_effort": "high",     # low | medium | high | xhigh (deep review, reports, rule mining)
+            "reasoning_effort": "low",          # low | medium | high | xhigh (daily multimodal & diagnostics)
+            "pro_reasoning_effort": "medium",   # low | medium | high | xhigh (deep review, reports, battle planner)
             "image_detail": "high",             # high | auto | low
             "max_completion_tokens": 8192,
-            "timeout_sec": 75,
+            "timeout_sec": 60,
             "updated_at": "",
         }
         p: Path = self.settings.ai_runtime_path
@@ -195,8 +215,8 @@ class LLMRouter:
             cfg["pro_reasoning_effort"] = "high"
         if cfg["image_detail"] not in ("low", "high", "auto"):
             cfg["image_detail"] = "high"
-        cfg["max_completion_tokens"] = max(512, min(32768, int(cfg.get("max_completion_tokens") or 8192)))
-        cfg["timeout_sec"] = max(15, min(180, int(cfg.get("timeout_sec") or 75)))
+        cfg["max_completion_tokens"] = max(512, min(32768, int(cfg.get("max_completion_tokens") or 16384)))
+        cfg["timeout_sec"] = max(15, min(240, int(cfg.get("timeout_sec") or 110)))
         return cfg
 
     def save_config(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -408,17 +428,19 @@ class LLMRouter:
         else:
             contents.append({"role": "user", "parts": [{"text": clean_user}]})
 
+        max_out_toks = (
+            max(2048, min(16384, int(cfg.get("max_completion_tokens") or 8192)))
+            if use_fast
+            else max(2048, min(32768, int(cfg.get("max_completion_tokens") or 8192)))
+        )
         gen_cfg: dict[str, Any] = {
             "temperature": 0.2 if use_fast else float(cfg.get("temperature", 1.0)),
-            "maxOutputTokens": max(2048, int(cfg.get("max_completion_tokens") or 8192)),
+            "maxOutputTokens": max_out_toks,
         }
-        if is_gemini_thinking_model(model_name):
-            if use_fast:
-                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-            else:
-                eff = str(cfg.get("pro_reasoning_effort") or cfg.get("reasoning_effort") or "medium").lower()
-                budget_map = {"low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384}
-                gen_cfg["thinkingConfig"] = {"thinkingBudget": budget_map.get(eff, 4096)}
+        eff = "low" if use_fast else str(cfg.get("pro_reasoning_effort") or cfg.get("reasoning_effort") or "high").lower()
+        t_cfg = _build_gemini_thinking_config(model_name, eff)
+        if t_cfg is not None:
+            gen_cfg["thinkingConfig"] = t_cfg
 
         payload: dict[str, Any] = {"contents": contents, "generationConfig": gen_cfg}
         if system_prompt:
@@ -454,17 +476,15 @@ class LLMRouter:
         if "api.openai.com" in base_url:
             base_url = "https://generativelanguage.googleapis.com"
         url = f"{base_url}/v1beta/models/{model_name}:generateContent"
+        max_out_toks = max(2048, min(32768, int(cfg.get("max_completion_tokens") or 8192)))
         gen_cfg: dict[str, Any] = {
             "temperature": float(temperature if temperature is not None else cfg.get("temperature", 1.0)),
-            "maxOutputTokens": max(2048, int(cfg.get("max_completion_tokens") or 8192)),
+            "maxOutputTokens": max_out_toks,
         }
         eff_effort = (reasoning_effort or (cfg["pro_reasoning_effort"] if use_pro else cfg["reasoning_effort"]) or "medium").lower()
-        if is_gemini_thinking_model(model_name):
-            if eff_effort in ("none", "zero", "0"):
-                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-            else:
-                budget_map = {"low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384}
-                gen_cfg["thinkingConfig"] = {"thinkingBudget": budget_map.get(eff_effort, 4096)}
+        t_cfg = _build_gemini_thinking_config(model_name, eff_effort)
+        if t_cfg is not None:
+            gen_cfg["thinkingConfig"] = t_cfg
         if expect_json:
             gen_cfg["responseMimeType"] = "application/json"
         payload: dict[str, Any] = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
@@ -638,9 +658,37 @@ class LLMRouter:
                     url,
                     params={"key": cfg["api_key"], "alt": "sse"},
                     json=payload,
-                    timeout=float(cfg.get("timeout_sec") or 75.0),
+                    timeout=float(cfg.get("timeout_sec") or 110.0),
                 ) as r:
-                    if r.status_code == 200:
+                    if r.status_code != 200 and "thinkingConfig" in payload.get("generationConfig", {}):
+                        fb_payload = {
+                            **payload,
+                            "generationConfig": {k: v for k, v in payload["generationConfig"].items() if k != "thinkingConfig"},
+                        }
+                        with httpx.stream(
+                            "POST",
+                            url,
+                            params={"key": cfg["api_key"], "alt": "sse"},
+                            json=fb_payload,
+                            timeout=float(cfg.get("timeout_sec") or 110.0),
+                        ) as r2:
+                            if r2.status_code == 200:
+                                for line in r2.iter_lines():
+                                    if not line or not line.startswith("data: "):
+                                        continue
+                                    data_str = line[6:].strip()
+                                    if not data_str or data_str == "[DONE]":
+                                        continue
+                                    try:
+                                        chunk = json.loads(data_str)
+                                        parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                                        for part in parts:
+                                            if isinstance(part, dict) and part.get("text") and not part.get("thought"):
+                                                yielded = True
+                                                yield str(part["text"])
+                                    except ValueError:
+                                        continue
+                    elif r.status_code == 200:
                         for line in r.iter_lines():
                             if not line or not line.startswith("data: "):
                                 continue
@@ -663,7 +711,7 @@ class LLMRouter:
                     prompt,
                     system_prompt=system_prompt,
                     use_pro=not use_fast,
-                    reasoning_effort="none" if use_fast else "medium",
+                    reasoning_effort="low" if use_fast else None,
                     temperature=0.2 if use_fast else None,
                 )
                 if full:
@@ -688,11 +736,11 @@ class LLMRouter:
             "stream": True,
         }
         if is_reasoning:
-            payload["reasoning_effort"] = "low" if use_fast else "medium"
-            payload["max_completion_tokens"] = int(cfg.get("max_completion_tokens") or 4096)
+            payload["reasoning_effort"] = "low" if use_fast else str(cfg.get("pro_reasoning_effort") or "high")
+            payload["max_completion_tokens"] = max(4096, int(cfg.get("max_completion_tokens") or 8192))
         else:
             payload["temperature"] = 0.2
-            payload["max_tokens"] = min(int(cfg.get("max_completion_tokens") or 3072), 4096)
+            payload["max_tokens"] = min(int(cfg.get("max_completion_tokens") or 8192), 8192)
 
         url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}
@@ -813,11 +861,11 @@ class LLMRouter:
             "stream": True,
         }
         if is_reasoning:
-            payload["reasoning_effort"] = "low" if use_fast else "medium"
-            payload["max_completion_tokens"] = int(cfg.get("max_completion_tokens") or 4096)
+            payload["reasoning_effort"] = "low" if use_fast else str(cfg.get("pro_reasoning_effort") or "high")
+            payload["max_completion_tokens"] = max(4096, int(cfg.get("max_completion_tokens") or 8192))
         else:
             payload["temperature"] = 0.2
-            payload["max_tokens"] = min(int(cfg.get("max_completion_tokens") or 3072), 4096)
+            payload["max_tokens"] = min(int(cfg.get("max_completion_tokens") or 8192), 8192)
 
         url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}

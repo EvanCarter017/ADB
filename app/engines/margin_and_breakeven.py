@@ -9,11 +9,19 @@ Implements V3.1 Module 10 + Iron Law #4:
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from typing import Any
 
-from ..config.dynamic_registry import DynamicRegistry
+from ..config.dynamic_registry import (
+    NON_OPERABLE_ACCOUNT_STATUSES,
+    OPERABLE_ACCOUNT_STATUSES,
+    DynamicRegistry,
+    is_asset_operable,
+    normalize_account_status,
+    normalize_site_status,
+)
 from ..utils.tz_clock import pt_date_range
 
 STANDARD_COST_KEY_LABELS: dict[str, str] = {
@@ -214,7 +222,7 @@ def compute_order_profits(
 def average_site_topup_fee_rate(con: sqlite3.Connection, site_id: str | None = None) -> float:
     if site_id:
         row = con.execute(
-            "SELECT AVG(topup_fee_rate) AS r FROM ad_accounts_ledger WHERE site_id = ? AND account_status = 'ACTIVE'",
+            "SELECT AVG(topup_fee_rate) AS r FROM ad_accounts_ledger WHERE site_id = ? AND account_status IN ('ACTIVE', 'PAUSED_OPERABLE')",
             (site_id,),
         ).fetchone()
         if row and row["r"] is not None:
@@ -419,14 +427,25 @@ def compute_dual_roi_ledger(reg: DynamicRegistry, site_ids: list[str] | None = N
             v.ad_account_id,
             SUM(v.spend_usd) AS csv_spend_usd,
             COALESCE(l.topup_fee_rate, 0.05) AS topup_fee_rate,
-            COALESCE(l.account_status, 'ACTIVE') AS account_status
+            COALESCE(l.account_status, 'ACTIVE') AS account_status,
+            COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) AS site_status
         FROM v_ad_canonical_latest v
         LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
+        LEFT JOIN sites s ON s.site_id = v.site_id
         {"WHERE v.site_id IN (" + ",".join("?" * len(site_ids)) + ")" if site_ids is not None else ""}
         GROUP BY v.site_id, v.ad_account_id
     """
     exp_rows = reg.con.execute(exp_sql, params).fetchall()
-    active_csv_spend = sum(float(r["csv_spend_usd"] or 0.0) for r in exp_rows if r["account_status"] == "ACTIVE")
+    active_csv_spend = sum(
+        float(r["csv_spend_usd"] or 0.0)
+        for r in exp_rows
+        if is_asset_operable(r["account_status"], r["site_status"])
+    )
+    dead_csv_spend = sum(
+        float(r["csv_spend_usd"] or 0.0)
+        for r in exp_rows
+        if not is_asset_operable(r["account_status"], r["site_status"])
+    )
     all_csv_spend_with_fee = sum(
         float(r["csv_spend_usd"] or 0.0) * (1.0 + float(r["topup_fee_rate"] or 0.05))
         for r in exp_rows
@@ -439,8 +458,9 @@ def compute_dual_roi_ledger(reg: DynamicRegistry, site_ids: list[str] | None = N
         for r in led_rows
     )
     refundable_bal = sum(float(r["refundable_bal_usd"] or 0.0) for r in led_rows)
-    banned_cnt = sum(1 for r in led_rows if r["account_status"] == "BANNED")
-    active_acc_cnt = sum(1 for r in led_rows if r["account_status"] == "ACTIVE")
+    banned_cnt = sum(1 for r in led_rows if normalize_account_status(r["account_status"]) == "BANNED")
+    non_operable_cnt = sum(1 for r in led_rows if normalize_account_status(r["account_status"]) in NON_OPERABLE_ACCOUNT_STATUSES)
+    active_acc_cnt = sum(1 for r in led_rows if normalize_account_status(r["account_status"]) in OPERABLE_ACCOUNT_STATUSES)
 
     total_paid = float(orow["total_paid_usd"] or 0.0)
     store_paid = float(orow["store_paid_usd"] or 0.0)
@@ -462,11 +482,13 @@ def compute_dual_roi_ledger(reg: DynamicRegistry, site_ids: list[str] | None = N
         "unpaid_checkout_cnt": int(orow["unpaid_checkout_cnt"] or 0),
         "unpaid_checkout_usd": round(float(orow["unpaid_checkout_usd"] or 0.0), 2),
         "active_csv_spend_usd": round(active_csv_spend, 2),
+        "dead_csv_spend_usd": round(dead_csv_spend, 2),
         "unexported_dead_burn_usd": round(unexported_burn_raw, 2),
         "true_full_ad_burn_usd": true_full_ad_burn,
         "refundable_dead_bal_usd": round(refundable_bal, 2),
         "active_accounts_cnt": active_acc_cnt,
         "banned_accounts_cnt": banned_cnt,
+        "non_operable_accounts_cnt": non_operable_cnt,
         "partial_active_roi": partial_active_roi,
         "true_global_roi": true_global_roi,
         "target_roi_benchmark": 4.0,
@@ -474,6 +496,53 @@ def compute_dual_roi_ledger(reg: DynamicRegistry, site_ids: list[str] | None = N
         "net_desk_profit_usd": net_desk_profit,
         "net_desk_cashflow_usd": net_desk_cashflow,
     }
+
+
+def compute_payment_gateway_baselines(reg: DynamicRegistry, site_ids: list[str] | None = None) -> list[dict[str, Any]]:
+    """Aggregate payment-channel success & card-decline baselines across BOTH `BOUND_VERIFIED` and `LEGACY_UNBOUND` orders (`三用 #3`)."""
+    where_sql = "WHERE is_internal_test = 0"
+    params: list[Any] = []
+    if site_ids is not None:
+        if not site_ids:
+            return []
+        where_sql += f" AND site_id IN ({','.join('?' * len(site_ids))})"
+        params.extend(site_ids)
+
+    rows = reg.con.execute(
+        f"""
+        SELECT COALESCE(payment_channel, 'REPAY_CARD') AS channel_code,
+               COUNT(*) AS total_attempts,
+               SUM(CASE WHEN payment_status = 'PAID' THEN 1 ELSE 0 END) AS paid_cnt,
+               SUM(CASE WHEN payment_status <> 'PAID' THEN 1 ELSE 0 END) AS declined_cnt,
+               COALESCE(SUM(CASE WHEN payment_status = 'PAID' THEN gross_paid_usd ELSE 0 END), 0) AS paid_usd,
+               SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'LEGACY_UNBOUND' THEN 1 ELSE 0 END) AS legacy_orders_cnt
+        FROM unified_orders
+        {where_sql}
+        GROUP BY COALESCE(payment_channel, 'REPAY_CARD')
+        ORDER BY total_attempts DESC
+        """,
+        params,
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        tot = int(r["total_attempts"] or 0)
+        paid = int(r["paid_cnt"] or 0)
+        dec = int(r["declined_cnt"] or 0)
+        ch_meta = reg.get_payment_channel(str(r["channel_code"]))
+        out.append(
+            {
+                "channel_code": r["channel_code"],
+                "channel_name_cn": ch_meta.get("channel_name_cn") or r["channel_code"],
+                "total_attempts": tot,
+                "paid_cnt": paid,
+                "declined_cnt": dec,
+                "success_rate_pct": round(paid * 100.0 / tot, 1) if tot > 0 else 0.0,
+                "decline_rate_pct": round(dec * 100.0 / tot, 1) if tot > 0 else 0.0,
+                "paid_usd": round(float(r["paid_usd"] or 0.0), 2),
+                "legacy_orders_cnt": int(r["legacy_orders_cnt"] or 0),
+            }
+        )
+    return out
 
 
 _SKU_PREFIX_NUM = re.compile(r"^([A-Z]+)(\d+)$")
@@ -593,3 +662,201 @@ def inspect_sku_catalog_anomalies(
         tag = " | ".join(r["detected_warnings"]) if r["detected_warnings"] else r.get("pricing_warning_tag") or ""
         r["pricing_warning_tag"] = tag
     return enriched
+
+
+def compute_company_scaling_roas_sandbox(
+    reg: DynamicRegistry,
+    *,
+    monthly_fixed_cost_usd: float | None = None,
+    monthly_ad_spend_usd: float | None = None,
+    current_roas: float | None = None,
+    new_hire_monthly_cny: float | None = None,
+    aov_override_usd: float | None = None,
+    country_code: str = "US",
+    site_ids: list[str] | None = None,
+    basis_key_override: str | None = None,
+) -> dict[str, Any]:
+    """Company-Level Overhead Breakeven ROAS, 1.5x–5x Budget Scaling Floor Table, Hiring Seat ROI Translator
+    & 12-Month New-Site Cold-Start Capital Reserve Simulator (grounded in real Ad Brain SKU COGS & payment fees).
+    """
+    fx = max(0.1, reg.get_float("fx_usd_cny", 6.67))
+    be = dynamic_breakeven_cpa(reg, country_code=country_code, basis_key_override=basis_key_override)
+    dual = compute_dual_roi_ledger(reg, site_ids)
+
+    aov_usd = round(float(aov_override_usd), 2) if (aov_override_usd and aov_override_usd > 0) else round(float(be["avg_aov_usd"] or 330.0), 2)
+    panel_be_cpa = max(10.0, float(be["breakeven_cpa_usd"] or 110.0))
+    roas_be = round(max(1.05, aov_usd / panel_be_cpa), 2)
+    effective_gm_pct = round(1.0 / roas_be, 4)
+
+    persisted_fixed = max(0.0, reg.get_float("executive_monthly_fixed_cost_usd", 4500.0))
+    fixed_usd = round(max(0.0, float(monthly_fixed_cost_usd)) if monthly_fixed_cost_usd is not None else persisted_fixed, 2)
+
+    persisted_seat_cny = max(1000.0, reg.get_float("executive_seat_monthly_cost_cny", 15000.0))
+    seat_cny = round(max(1000.0, float(new_hire_monthly_cny)) if new_hire_monthly_cny is not None else persisted_seat_cny, 2)
+    seat_usd = round(seat_cny / fx, 2)
+
+    # Derive live 30d operable spend & ROAS when not explicitly overridden
+    start_30d, _ = pt_date_range(30)
+    sp_30d_row = reg.con.execute(
+        """
+        SELECT COALESCE(SUM(v.spend_usd), 0) AS sp
+        FROM v_ad_canonical_latest v
+        LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
+        LEFT JOIN sites s ON s.site_id = v.site_id
+        WHERE COALESCE(v.settlement_date_pt, v.report_end_date) >= ?
+          AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
+          AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
+        """,
+        (start_30d,),
+    ).fetchone()
+    emp_30d_spend = float(sp_30d_row["sp"] or 0.0) if sp_30d_row else 0.0
+    if monthly_ad_spend_usd is not None and float(monthly_ad_spend_usd) > 0:
+        spend_m = round(float(monthly_ad_spend_usd), 2)
+        spend_source = "MANUAL_SIMULATION"
+    elif emp_30d_spend >= 1500.0:
+        spend_m = round(emp_30d_spend, 2)
+        spend_source = "EMPIRICAL_30D_OPERABLE"
+    else:
+        active_sites = reg.list_sites(active_only=True)
+        cap_sum = sum(float(s.get("daily_budget_cap_usd") or 250.0) for s in active_sites if is_asset_operable("ACTIVE", s.get("site_status") or "ACTIVE"))
+        spend_m = round(max(6000.0, cap_sum * 30.0 * 0.65), 2)
+        spend_source = "SITE_CAP_PROJECTION"
+
+    emp_roas = dual.get("partial_active_roi") if isinstance(dual, dict) else None
+    if current_roas is not None and float(current_roas) > 0:
+        cur_r = round(float(current_roas), 2)
+        roas_source = "MANUAL_SIMULATION"
+    elif emp_roas and float(emp_roas) > 0:
+        cur_r = round(float(emp_roas), 2)
+        roas_source = "LIVE_ACTIVE_LEDGER"
+    else:
+        cur_r = round(max(2.5, roas_be * 1.35), 2)
+        roas_source = "BENCHMARK_DEFAULT"
+
+    # 1. Company Full-Cost Breakeven ROAS: ROAS_CoBE(S) = ROAS_BE * (1 + Fixed_USD / S)
+    company_be_roas = round(roas_be * (1.0 + (fixed_usd / max(1.0, spend_m))), 2)
+    ad_contribution_usd = round(spend_m * ((cur_r / roas_be) - 1.0), 2)
+    company_net_profit_usd = round(ad_contribution_usd - fixed_usd, 2)
+
+    # 2. 1.5x / 2x / 3x / 5x Scaling Floor Table
+    scaling_table: list[dict[str, Any]] = []
+    for mult in (1.5, 2.0, 3.0, 5.0):
+        scaled_s = round(spend_m * mult, 2)
+        zero_loss_roas = round(roas_be * (1.0 + (fixed_usd / max(1.0, scaled_s))), 2)
+        if cur_r > roas_be:
+            keep_profit_roas = round(roas_be * (1.0 + ((cur_r / roas_be) - 1.0) / mult), 2)
+            allowed_drop_pct = round(max(0.0, (cur_r - keep_profit_roas) * 100.0 / cur_r), 1)
+        else:
+            keep_profit_roas = zero_loss_roas
+            allowed_drop_pct = 0.0
+        proj_profit_hold_r = round(scaled_s * ((cur_r / roas_be) - 1.0) - fixed_usd, 2)
+        scaling_table.append(
+            {
+                "multiplier": mult,
+                "label": f"{mult:g}x 扩量",
+                "scaled_monthly_spend_usd": scaled_s,
+                "scaled_daily_spend_usd": round(scaled_s / 30.0, 2),
+                "keep_current_profit_min_roas": keep_profit_roas,
+                "company_zero_loss_min_roas": zero_loss_roas,
+                "allowed_roas_drop_pct": allowed_drop_pct,
+                "projected_net_profit_if_roas_holds_usd": proj_profit_hold_r,
+            }
+        )
+
+    # 3. Hiring / Fixed-Seat ROI Translator
+    pre_hire_cov = round(ad_contribution_usd / max(1.0, fixed_usd), 2) if fixed_usd > 0 else 99.0
+    post_hire_cov = round(ad_contribution_usd / max(1.0, fixed_usd + seat_usd), 2)
+    if cur_r > roas_be:
+        inc_monthly_spend = round(seat_usd / ((cur_r / roas_be) - 1.0), 2)
+        inc_daily_spend = round(inc_monthly_spend / 30.0, 2)
+        inc_orders = int(math.ceil((inc_monthly_spend * cur_r) / max(1.0, aov_usd)))
+        can_hire = pre_hire_cov >= 1.5 and post_hire_cov >= 1.2
+        hire_verdict_cn = (
+            f"🟢 财务安全垫充足（加人前广告毛利覆盖固定开支 {pre_hire_cov:.2f}x >= 1.5x，加人后 {post_hire_cov:.2f}x >= 1.2x）："
+            f"按当前 ROAS {cur_r:.2f}，新投手每月只需跑出 ${inc_monthly_spend:,.0f} 达标消耗（日均 ${inc_daily_spend:,.0f} · 约 {inc_orders} 单）即可完全养活工位。"
+            if can_hire
+            else f"🟡 建议先提效再扩编（当前广告毛利覆盖比 {pre_hire_cov:.2f}x，加人后降至 {post_hire_cov:.2f}x < 1.2x 安全线）："
+            f"若强行扩招 ¥{seat_cny:,.0f}/月工位，需额外净增 ${inc_monthly_spend:,.0f}/月有效消耗（约 {inc_orders} 单）才不摊薄公司净利。"
+        )
+    else:
+        inc_monthly_spend = None
+        inc_daily_spend = None
+        inc_orders = None
+        can_hire = False
+        hire_verdict_cn = f"🔴 当前 ROAS ({cur_r:.2f}) 尚未跑过单品盈亏平衡点 ({roas_be:.2f})，每多烧 1 美元都在亏毛利，严禁在跑通正毛利赢家前盲目加人！"
+
+    # 4. 12-Month New-Site Cold-Start Capital Reserve Simulator (探测 -> 调优 -> 放量)
+    cum_cash = 0.0
+    min_cum_cash = 0.0
+    payback_month: int | None = None
+    monthly_curve: list[dict[str, Any]] = []
+    site_fixed_share = round(min(1200.0, fixed_usd * 0.20), 2)
+    for m_idx in range(1, 13):
+        if m_idx <= 2:
+            stage_cn, d_sp, m_roas = "探测测图期", 80.0, round(roas_be * 0.72, 2)
+        elif m_idx <= 4:
+            stage_cn, d_sp, m_roas = "赢家验证期", 165.0, round(roas_be * 1.08, 2)
+        else:
+            stage_cn, d_sp, m_roas = "CBO稳产放量期", 320.0, round(max(cur_r, roas_be * 1.35), 2)
+        m_sp = round(d_sp * 30.0, 2)
+        m_net = round(m_sp * ((m_roas / roas_be) - 1.0) - site_fixed_share, 2)
+        prev_cum = cum_cash
+        cum_cash = round(cum_cash + m_net, 2)
+        min_cum_cash = min(min_cum_cash, cum_cash)
+        if payback_month is None and m_idx > 2 and prev_cum < 0 and cum_cash >= 0:
+            payback_month = m_idx
+        monthly_curve.append(
+            {
+                "month": m_idx,
+                "stage_cn": stage_cn,
+                "monthly_spend_usd": m_sp,
+                "assumed_roas": m_roas,
+                "monthly_net_usd": m_net,
+                "cumulative_net_usd": cum_cash,
+            }
+        )
+    max_drawdown_usd = round(abs(min_cum_cash), 2)
+    working_cap_buffer_usd = round(80.0 * 30.0 * 1.5, 2)
+    recommended_capital_usd = round(max_drawdown_usd + working_cap_buffer_usd, 2)
+
+    return {
+        "country_code": country_code,
+        "fx_usd_cny": round(fx, 4),
+        "active_cogs_basis_key": be["active_cogs_basis_key"],
+        "active_cogs_basis_label": be["active_cogs_basis_label"],
+        "aov_usd": aov_usd,
+        "breakeven_cpa_usd": round(panel_be_cpa, 2),
+        "effective_contribution_margin_pct": round(effective_gm_pct * 100.0, 1),
+        "product_breakeven_roas": roas_be,
+        "monthly_fixed_cost_usd": fixed_usd,
+        "monthly_fixed_cost_cny": round(fixed_usd * fx, 0),
+        "monthly_ad_spend_usd": spend_m,
+        "daily_ad_spend_usd": round(spend_m / 30.0, 2),
+        "spend_source": spend_source,
+        "current_roas": cur_r,
+        "roas_source": roas_source,
+        "company_breakeven_roas": company_be_roas,
+        "ad_gross_contribution_monthly_usd": ad_contribution_usd,
+        "company_net_profit_monthly_usd": company_net_profit_usd,
+        "company_net_profit_monthly_cny": round(company_net_profit_usd * fx, 0),
+        "scaling_table": scaling_table,
+        "hiring_translator": {
+            "new_hire_monthly_cny": seat_cny,
+            "new_hire_monthly_usd": seat_usd,
+            "pre_hire_coverage_ratio": pre_hire_cov,
+            "post_hire_coverage_ratio": post_hire_cov,
+            "incremental_monthly_spend_usd": inc_monthly_spend,
+            "incremental_daily_spend_usd": inc_daily_spend,
+            "incremental_monthly_orders_needed": inc_orders,
+            "ready_to_hire": can_hire,
+            "verdict_cn": hire_verdict_cn,
+        },
+        "cold_start_reserve": {
+            "max_cumulative_drawdown_usd": max_drawdown_usd,
+            "working_capital_buffer_usd": working_cap_buffer_usd,
+            "recommended_startup_capital_usd": recommended_capital_usd,
+            "recommended_startup_capital_cny": round(recommended_capital_usd * fx, 0),
+            "estimated_payback_month": payback_month,
+            "monthly_curve": monthly_curve,
+        },
+    }

@@ -273,24 +273,143 @@ def _three_copy_prescriptions(brand: str, domain: str, skus: list[str], lang_tag
         ]
     return [
         {
-            "angle": "角度 1：多瓶实拍 + 质检直购（高转化主力款）",
-            "primary_text": f"[{brand}] Fresh batch of {sku_txt} 10-Vial Lyophilized Kits in cold storage — >=99% HPLC COA verified. View transparent tiered pricing & order directly on our website ({domain}).",
-            "headline_text": f"{brand} · {sku_txt} 10-Vial Kits · Shop Direct Online",
+            "angle": "角度 A：去中间商源头直供 + 阶梯价筛客（BOF卖点前置至TOF）",
+            "primary_text": (
+                f"Still overpaying middleman markups for research kits?\n\n"
+                f"[{brand}] supplies {sku_txt} 10-Vial Lyophilized Kits at direct tiered wholesale pricing with reliable US dispatch.\n\n"
+                f"Every batch includes downloadable >=99% HPLC COA verification and thermal-safe blister packaging.\n\n"
+                f"Tap below to view live multi-kit pricing & restock directly at {domain}."
+            ),
+            "headline_text": f"{brand} · {sku_txt} 10-Vial Kits · Direct Tiered Pricing",
             "description_text": ">=99% Batch COA · 5-8 Days Tracked US Delivery · Apple Pay & Klarna",
         },
         {
-            "angle": "角度 2：美仓极速时效 + 省心直达",
-            "primary_text": f"Need reliable 5-8 day delivery on {sku_txt}? Every 10-vial blister kit ships discreetly with batch purity testing. Check live stock & multi-box savings on {domain}.",
-            "headline_text": f"Fast 5-8 Day Dispatch · {sku_txt} In Stock",
-            "description_text": "Cold-Storage Verified · Discreet Packaging · Easy Online Checkout",
+            "angle": "角度 B：>=99% HPLC 纯度权威背书 + 诊所实验室复购",
+            "primary_text": (
+                f"Inconsistent batch purity ruins research timelines.\n\n"
+                f"{brand} delivers cold-stored {sku_txt} 10-vial kits engineered for clinics, labs & repeat wholesale buyers.\n\n"
+                f"Independent >=99% HPLC purity reports match every lot number, backed by discreet 5-8 day tracked shipping.\n\n"
+                f"Click 'Shop Now' to inspect batch COAs and lock in volume tiers on {domain}."
+            ),
+            "headline_text": f">=99% HPLC Verified · {sku_txt} 10-Vial Kits In Stock",
+            "description_text": "Cold-Storage Verified · Batch COA Included · Easy Online Checkout",
         },
         {
-            "angle": "角度 3：科研直采 + 透明阶梯价筛高意向客",
-            "primary_text": f"Skip middleman markups. Direct online restock for {sku_txt} 10-vial research kits with downloadable batch COA on {domain}. Multi-kit tiers apply automatically at checkout.",
-            "headline_text": f"Direct Online Pricing · {brand} >=99% COA Kits",
+            "angle": "角度 C：美仓极速履约 + 免清关焦虑现货直发",
+            "primary_text": (
+                f"Tired of 3-week customs delays and unverified suppliers?\n\n"
+                f"Fresh {sku_txt} 10-vial blister kits are stocked and ready for fast 5-8 day tracked US delivery from {brand}.\n\n"
+                f"Full >=99% purity documentation + automatic multi-box discounts applied right at checkout.\n\n"
+                f"Order your kit bundle online today at {domain}."
+            ),
+            "headline_text": f"Fast 5-8 Day US Delivery · {brand} 10-Vial Kits",
             "description_text": "Tiered Multi-Kit Savings · Apple Pay / Klarna 4-Pay Supported",
         },
     ]
+
+
+def _build_default_20dim_and_strategy_pack(
+    *,
+    brand: str,
+    domain: str,
+    top_sku_codes: list[str],
+    has_coa: bool,
+    has_direct_buy: bool,
+    combined_text: str,
+    peer_benchmarks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build deterministic 20-dimension qualitative teardown + 3 transferable creative formulas + TOF/MOF/BOF matrix."""
+    sku_txt = ", ".join(top_sku_codes[:3]) if top_sku_codes else "RT40, TR30, NAD100"
+    has_cta = bool(re.search(r"(click|tap|shop|order|get quote|catalog|website|点击|下单)", combined_text, re.I))
+    has_problem = bool(re.search(r"(stop|tired|overpay|delay|middleman|inconsistent|痛点|中间商)", combined_text, re.I))
+    ppr_status = (
+        "完整（痛点引入 + COA证明 + 交付结果齐全）"
+        if (has_problem and has_coa and has_direct_buy)
+        else ("部分（缺少：痛点问题引入段）" if (has_coa and not has_problem) else "部分（缺少：第三方COA证明段与明确结果承诺）")
+    )
+    twenty_dims: dict[str, str] = {
+        "素材编号": "素材01",
+        "素材类型": "静态单图 / 信息图",
+        "素材形式": "10支吸塑盒实物陈列 + 信任背书卡",
+        "素材时长": "0s（静态图）",
+        "Hook类型": "利益锚定 + 权威纯度背书型" if has_coa else "产品直展型",
+        "Hook具体表达方式": f"主视觉聚焦 {sku_txt} 10支装冻干瓶矩阵，配合去中间商直供/纯度标签快速锁定买盘视线。",
+        "Hook抗划走原因": "利用『整盒批发价格锚定 + 实验室级高纯度背书』双重心理刺激，0.8秒内降低B端与高净值买家的信任防线。",
+        "Hook对应Persona": "28-55岁诊所采购主管、科研实验室负责人、小B批发商及高频复购直购客户。",
+        "投放意图": "BOF强转化卖点前置至TOF冷启动筛客",
+        "核心信息主张": f"{brand} 源头直供 >=99% 纯度 {sku_txt} 10支装套盒，支持官网透明阶梯价与 5-8 天极速达。",
+        "主张类型": "品质背书 + 阶梯直购型",
+        "本质卖点": "砍掉中间商溢价的同时零品质妥协（批次COA可查 + 履约确定性）。",
+        "主要Persona": "痛点为中间商加价高、纯度不稳缺COA、跨国清关慢的专业买家；核心动机是寻找长期稳定合规货源。",
+        "是否具备问题证明结果结构": ppr_status,
+        "是否包含社会证明": "是（第三方 HPLC/COA 纯度检测背书）" if has_coa else "否（建议补齐 >=99% COA 质检角标）",
+        "是否排除某类人群": "是（通过 10 支整盒规格与透明起步价，前置排除只问不买的低预算零散围观党）" if has_direct_buy else "否（未标整盒规格易招来低意向散客白点广告费）",
+        "是否前三秒出现产品": "是（首眼直出西林瓶与套盒主体）",
+        "广告感判断": "清晰商业直购信息图（对B端与复购客转化效率高于泛娱乐原生图）",
+        "CTA类型": "明确行动指引" if has_cta else "无明显视觉CTA（建议底部补 'Shop Tiered Kits Online' 按钮条）",
+        "适合投放阶段": "TOF 冷启动精准筛客 + BOF 再营销收割双栖",
+    }
+    formulas = [
+        {
+            "title": "公式 1：BOF 批发信任前置筛客法（去中间商流程图 + 10支盒实拍）",
+            "structure_formula": "顶部去中间商粗体大字 Hook + 中部『源头实验室 ➔ 你的诊所/仓库』极简路径 + 10支盒微距与 >=99% COA 角标 + 底部明确报价/直购 CTA",
+            "funnel_stage": "TOF 冷启动拉新（前置过滤低净值散客）",
+            "why_it_works": "直接用整盒批发与纯度硬指标帮像素做前置人群筛选，虽然千展略高但点击进站全是高客单精准买盘。",
+            "our_script_example": f"顶部大字『DIRECT 10-VIAL KIT SUPPLY』，中部摆放 {brand} {sku_txt} 吸塑盒与 HPLC 谱图卡，底部亮色条『View Tiered Pricing at {domain}』。",
+        },
+        {
+            "title": "公式 2：痛点对比 + 批次 COA 铁证拆解法",
+            "structure_formula": "左栏行业乱象（溢价高/无质检/慢清关） vs 右栏我方标准（直供阶梯价 / >=99% 批次 COA / 5-8天追踪达）",
+            "funnel_stage": "MOF 信任强化与高加购人群转化",
+            "why_it_works": "正面击穿 `$295+` 高客单买家在填卡前的品质与履约顾虑，显著抬升加购→填卡→实付转化率。",
+            "our_script_example": f"双栏冷白实验台对比卡，右侧突出 {brand} 同批次遮敏检测报告与美仓打包实景。",
+        },
+        {
+            "title": "公式 3：合规门面替身瓶 + 全目录阶梯返点收割法",
+            "structure_formula": "前台展示 NAD+ / GHK-Cu / LIPO-C 合规科研瓶组合 + 阶梯多盒立减标签 + 官网全系目录承接",
+            "funnel_stage": "TOF 稳过审扩量 + BOF 多盒连带提客单",
+            "why_it_works": "规避敏感词拒审风险，账号存活周期拉长至 60-100+ 天，靠多盒阶梯折扣把客单价拉升至 `$300+`。",
+            "our_script_example": f"45° 俯拍 NAD100 + GHK50 彩盖套盒，角标『Multi-Kit Tiered Savings · Ships in 5-8 Days』。",
+        },
+    ]
+    matrix = [
+        {"stage": "TOF 顶层拉新", "goal": "前置筛选B端与高净值整盒买家", "format": "去中间商对比单图 / 合规门面套盒实拍", "messaging": f"源头直供 {sku_txt} 10支装 + 5-8天稳定达", "cta": "Learn More / View Catalog"},
+        {"stage": "MOF 中层建信", "goal": "打消纯度与跨境履约顾虑", "format": "HPLC/COA 批次报告微距图 / 冷链打包实拍", "messaging": ">=99% 第三方纯度核验 + 损坏包赔保障", "cta": "Check Batch COA / Shop Now"},
+        {"stage": "BOF 底层收割", "goal": "临门一脚促成多盒首单与大额复购", "format": "阶梯批发价目卡 / 限时多盒免邮海报", "messaging": "3盒/5盒/10盒自动阶梯立减 + 对公/快捷支付", "cta": "Shop Tiered Pricing Now"},
+    ]
+    pitfalls = [
+        "切忌缺少明确视觉 CTA：信息图哪怕产品拍得再好，底部不放『Shop Direct / Get Tiered Pricing』按钮条也会损失 20%+ 有效点击。",
+        "切忌用夸张低价噱头吸引零散白嫖客：不标『10-Vial Kit』整盒门槛会把像素训练向买不起高客单的低质围观池，导致高 CTR 零成交。",
+        "切忌背景出现大卡车/粗糙厂房外景或针管元素：粗糙厂房易招纯询价不付钱的外贸散客，针管/注射器/人体皮肤必触发拒审封户。",
+    ]
+    lead_peer_txt = (
+        f"对标存活 `{peer_benchmarks[0]['max_running_days']}` 天的长寿同行『{peer_benchmarks[0]['page_name']}』，"
+        if peer_benchmarks
+        else "结合跨境多肽百天长寿广告共性，"
+    )
+    strategy_md = (
+        f"### 一、整体策略与漏斗前置洞察\n"
+        f"- **核心打法判断**：{lead_peer_txt}高胜率多肽广告普遍采用 **「BOF 强转化批发与纯度卖点前置至 TOF」** 策略——在首屏直接亮出 `10-Vial Kit` 整盒规格、`>=99% COA` 证书与源头直供定位，主动过滤个人低预算散客，让广告算法从第 1 天就围绕高客单精准买盘建模。\n"
+        f"- **结构完整度诊断**：当前素材「问题-证明-结果」结构为 **{ppr_status}**；受众过滤能力：**{twenty_dims['是否排除某类人群']}**。\n\n"
+        f"### 二、3 套可直接迁移的创意公式\n"
+        + "\n".join(
+            f"- **{f['title']}**（适用：{f['funnel_stage']}）\n  - 📐 结构：`{f['structure_formula']}`\n  - ✅ 有效原因：{f['why_it_works']}\n  - 💬 本站拍法：{f['our_script_example']}"
+            for f in formulas
+        )
+        + "\n\n### 三、TOF / MOF / BOF 分阶段落地矩阵与避坑指南\n"
+        "| 阶段 | 核心目标 | 推荐素材形式 | 核心卖点主张 | CTA 建议 |\n"
+        "| :--- | :--- | :--- | :--- | :--- |\n"
+        + "\n".join(f"| {r['stage']} | {r['goal']} | {r['format']} | {r['messaging']} | {r['cta']} |" for r in matrix)
+        + "\n\n**必避三大创意误区：**\n"
+        + "\n".join(f"- ⚠️ {p}" for p in pitfalls)
+    )
+    return {
+        "twenty_dim_teardown": twenty_dims,
+        "transferable_formulas": formulas,
+        "tof_mof_bof_matrix": matrix,
+        "pitfalls_to_avoid": pitfalls,
+        "strategy_report_md": strategy_md,
+    }
 
 
 def analyze_creative_standalone(
@@ -312,7 +431,7 @@ def analyze_creative_standalone(
     """Run zero-quota creative diagnosis with Top-3 `intel_creatives` peer side-by-side verification and persist to `creative_lab_analyses`."""
     reg = DynamicRegistry(con)
     mode = str(scene_mode or "PRE_LAUNCH_DRAFT").strip().upper()
-    if mode not in ("PRE_LAUNCH_DRAFT", "LIVE_CREATIVE_DIAGNOSIS"):
+    if mode not in ("PRE_LAUNCH_DRAFT", "LIVE_CREATIVE_DIAGNOSIS", "COMPETITOR_TEARDOWN"):
         mode = "PRE_LAUNCH_DRAFT"
 
     analysis_id = f"LAB_{uuid.uuid4().hex[:10]}"
@@ -557,7 +676,23 @@ def analyze_creative_standalone(
             },
         }
 
-    # Deep Multimodal + SearchAPI Peer Benchmark Side-by-Side Audit (Zero Academic Jargon!)
+    # Attach deterministic 20-Dimension Qualitative Teardown + 3 Transferable Formulas + Strategy Report baseline
+    _combined_all = "\n".join(filter(None, [primary_text, headline_text, description_text, embedded_txt]))
+    _has_coa_any = bool(re.search(r"(coa|99%|hplc|purity|cold\s*storage|纯度|冷链)", _combined_all, re.I))
+    _has_direct_any = bool(re.search(r"(shop|buy|order|restock|pricing|website|stock|5-8\s*day|kit|10-vial)", _combined_all, re.I))
+    result_obj.update(
+        _build_default_20dim_and_strategy_pack(
+            brand=brand,
+            domain=domain,
+            top_sku_codes=top_sku_codes,
+            has_coa=_has_coa_any,
+            has_direct_buy=_has_direct_any,
+            combined_text=_combined_all,
+            peer_benchmarks=peer_benchmarks,
+        )
+    )
+
+    # Two-Stage Deep Multimodal 20-Dimension Extraction + Strategy Synthesis
     router = LLMRouter(settings)
     if router.public_status()["active"]:
         sku_brief = [
@@ -575,7 +710,7 @@ def analyze_creative_standalone(
                 "funnel": p["funnel_badge"],
                 "hook_angle": p.get("hook_angle", ""),
                 "headline": p["headline"],
-                "ad_text": p["ad_text"][:180],
+                "ad_text": p["ad_text"][:220],
             }
             for p in peer_benchmarks[:3]
         ]
@@ -583,44 +718,60 @@ def analyze_creative_standalone(
             "ads_rows": len(cited_ads),
             "spend_usd": round(sum(a["spend_usd"] for a in cited_ads), 2),
             "link_clicks": sum(a["link_clicks"] for a in cited_ads),
-            "landing_page_views": sum(a["landing_page_views"] for a in cited_ads),
+            "landing_page_views": sum((a["landing_page_views"] or 0) for a in cited_ads),
+            "adds_to_cart": sum(int(a.get("adds_to_cart") or 0) for a in cited_ads),
+            "adds_of_payment_info": sum(int(a.get("adds_of_payment_info") or 0) for a in cited_ads),
             "checkout_orders": len(cited_orders),
             "paid_orders": sum(1 for o in cited_orders if o["payment_status"] == "PAID"),
         }
         sys_prompt = (
-            "你是一线跨境多肽独立站实盘创意总监。你的受众是一线投手，他们不想看任何算法名词（严禁出现 Andromeda、GenRecs、词元簇、多模态分流、0.8s动线 等黑话！）。\n"
-            "投手只关心 4 件最实在的事：\n"
-            "1. 仔细看这张图里的瓶贴、背景、文字和文案，结合本站在售真实 SKU 货盘与右侧存活百天的 SearchAPI 同行真图，指出【🟢 什么元素是对的（保留别动）】；\n"
-            "2. 明确指出【🔴 什么元素是错的 & 具体怎么改】（必须按『【问题】... → 【改法】...』格式写清，比如瓶贴写了站内没卖的型号、背景画了大卡车工厂招来不买单的外贸询价客、缺 10 支装规格或起售价、字太碎等）；\n"
-            "3. 给出一段投手可直接复制喂给 AI 改图工具的『ai_image_edit_prompt』（同时包含：① 传原图给 ChatGPT/Gemini 局部修改的中文指令；② 发给 Midjourney/Flux 重新生成底图的英文 Prompt，严禁出现针头、注射器或人体皮肤）；\n"
-            "4. 给出 3 套可直接复制投放的广告文案。"
+            "你是拥有15年跨境独立站实战经验的多肽品牌创意策略总监。\n"
+            "请结合上传素材原图、三槽位文案、本站在售真实 SKU 货盘以及右侧存活百天的同行真图，完成【Stage 1：20维心理与结构深度拆解 + 改图与四段式高转化文案处方】：\n"
+            "1. 精准核验画面瓶贴、规格、背景与文字，给出【🟢 保留优势项】与【🔴 必改项（按『【问题】... → 【改法】...』写透）】；\n"
+            "2. 深度填满 `twenty_dim_teardown` 关键维度：重点剖析『Hook抗划走心理学原因（价格锚定/去中间商让利/实验权威）』、『本质卖点 vs 表面主张』、『问题-证明-结果结构缺失哪一段』、『是否前置排除了低预算零散围观客以精准筛选B端/高客单买家』、『适合漏斗阶段（如 BOF 卖点前置至 TOF 筛客）』；\n"
+            "3. 提炼 3 套 `transferable_formulas`（可迁移创意公式：含结构公式、适用阶段、有效原因、贴合我方品牌的画面脚本）与 3 条 `pitfalls_to_avoid`；\n"
+            "4. 给出 3 套 `copy_prescriptions`，每套 `primary_text` 必须严格采用高转化四段式结构（段落间空行）：\n"
+            "   ① 痛点/利益 Hook → ② 我方品牌核心价值与真实在售规格 → ③ >=99% HPLC COA 与冷链极速达信任背书 → ④ 明确行动 CTA；\n"
+            "5. 给出可直接复制的 `ai_image_edit_prompt`（含 ChatGPT/Gemini 中文局部改图指令 + Midjourney/Flux 英文重绘 Prompt，严禁针头、注射器或人体皮肤）。"
+        )
+        exclusive_brand_on = bool(int((site or {}).get("enforce_exclusive_brand") or 0))
+        brand_ctx_line = (
+            f"投放站点：{eff_site_id} · 专属蓝V对客品牌：{brand}（注意：链接域名 {domain} 仅作为给 Meta 审核看的轮换域名，切勿拿域名核对画面 Logo；本站已开启独占蓝V模式，瓶贴/Logo/COA 必须使用 {brand}，若出现其他品牌名或旧共牌名请在 must_fix_points 提示更换为 {brand}）\n"
+            if exclusive_brand_on
+            else f"投放站点：{eff_site_id} · 对客展示品牌：{brand}（注意：链接域名 {domain} 仅作为给 Meta 审核看的轮换域名，给客户展示的瓶贴/Logo/COA 使用 {brand}，切勿误判域名与品牌不符！）\n"
         )
         prompt = (
             f"当前诊断模式：{mode} | 目标市场：{target_country}（语言：{c_rule.get('default_lang_tag') or '英文'}）\n"
-            f"投放站点：{eff_site_id} · 品牌：{brand} · 官网域名：{domain}\n"
-            f"本站真实在售全部 SKU 与售价（核对画面瓶贴是否写错型号/价格）：{json.dumps(sku_brief, ensure_ascii=False)}\n"
-            f"SearchAPI 抓到的同品类长寿同行真图参考（学习人家跑百天的元素）：{json.dumps(peer_brief, ensure_ascii=False)}\n"
-            f"投手当前输入文案：主文案={primary_text} | 标题={headline_text} | 副标题={description_text}\n"
-            f"历史实盘花费与转化（若为老素材复诊）：{json.dumps(scrub_pii_payload(live_funnel_ctx), ensure_ascii=False)}\n"
+            f"{brand_ctx_line}"
+            f"本站真实在售全部 SKU 与售价（核对瓶贴型号/价格，严禁编造不存在的赠品）：{json.dumps(sku_brief, ensure_ascii=False)}\n"
+            f"同品类长寿同行真图参考：{json.dumps(peer_brief, ensure_ascii=False)}\n"
+            f"当前输入文案：主文案={primary_text} | 标题={headline_text} | 副标题={description_text}\n"
+            f"历史实盘花费与转化漏斗：{json.dumps(scrub_pii_payload(live_funnel_ctx), ensure_ascii=False)}\n"
             f"本地合规与防撞图扫描结果：{summary_reason}\n"
             f"{mem_block}\n{domain_block}\n\n"
-            "请严格返回以下精简 JSON（严禁任何专业黑话，每条直奔重点）：\n"
+            "请严格返回以下 JSON：\n"
             "{\n"
-            '  "headline_verdict_cn": "一句话结论：这张图能不能直接投？最关键要先改哪1~2处？",\n'
-            '  "detected_elements_summary_cn": "一句话说出从图中识别到的核心内容（如瓶贴型号、支数、背景元素、大字内容）",\n'
-            '  "keep_good_points": [\n'
-            '    "做对了保留的元素1（说明为什么好）",\n'
-            '    "做对了保留的元素2"\n'
-            "  ],\n"
-            '  "must_fix_points": [\n'
-            '    "【错在哪】具体错误元素 → 【怎么改】具体可执行的修改动作",\n'
-            '    "【错在哪】具体错误元素 → 【怎么改】具体可执行的修改动作"\n'
-            "  ],\n"
+            '  "headline_verdict_cn": "一句话核心结论：能否直投或头号策略亮点/必改点",\n'
+            '  "detected_elements_summary_cn": "一句话识别出的画面核心视觉与文字元素",\n'
+            '  "keep_good_points": ["做对了保留的元素1（讲明心理学/转化原因）", "做对了保留的元素2"],\n'
+            '  "must_fix_points": ["【错在哪】... → 【怎么改】...", "【错在哪】... → 【怎么改】..."],\n'
+            '  "twenty_dim_teardown": {\n'
+            '    "素材形式": "...", "Hook类型": "...", "Hook具体表达方式": "...", "Hook抗划走原因": "...",\n'
+            '    "Hook对应Persona": "...", "投放意图": "...", "核心信息主张": "...", "主张类型": "...",\n'
+            '    "本质卖点": "...", "主要Persona": "...", "是否具备问题证明结果结构": "完整 或 部分（缺少：...）",\n'
+            '    "是否包含社会证明": "...", "是否排除某类人群": "是（排除了...） 或 否（...）",\n'
+            '    "是否前三秒出现产品": "...", "广告感判断": "...", "CTA类型": "...", "适合投放阶段": "..."\n'
+            '  },\n'
+            '  "transferable_formulas": [\n'
+            '    {"title": "公式1：...", "structure_formula": "...", "funnel_stage": "...", "why_it_works": "...", "our_script_example": "..."},\n'
+            '    {"title": "公式2：...", "structure_formula": "...", "funnel_stage": "...", "why_it_works": "...", "our_script_example": "..."}\n'
+            '  ],\n'
+            '  "pitfalls_to_avoid": ["必避误区1", "必避误区2", "必避误区3"],\n'
             '  "ai_image_edit_prompt": "【方式A：传原图给 ChatGPT/Gemini 改图】...\\n\\n【方式B：Midjourney/Flux 英文重绘 Prompt】...",\n'
             '  "copy_prescriptions": [\n'
-            '    {"angle": "套路 1：...", "primary_text": "...", "headline_text": "...", "description_text": "..."},\n'
-            '    {"angle": "套路 2：...", "primary_text": "...", "headline_text": "...", "description_text": "..."},\n'
-            '    {"angle": "套路 3：...", "primary_text": "...", "headline_text": "...", "description_text": "..."}\n'
+            '    {"angle": "角度 A：...", "primary_text": "四段式正文...", "headline_text": "...", "description_text": "..."},\n'
+            '    {"angle": "角度 B：...", "primary_text": "四段式正文...", "headline_text": "...", "description_text": "..."},\n'
+            '    {"angle": "角度 C：...", "primary_text": "四段式正文...", "headline_text": "...", "description_text": "..."}\n'
             "  ]\n"
             "}"
         )
@@ -628,12 +779,12 @@ def analyze_creative_standalone(
             prompt,
             system_prompt=sys_prompt,
             image_bytes=image_bytes,
-            use_pro=False,
-            reasoning_effort="low",
+            use_pro=(mode == "COMPETITOR_TEARDOWN"),
+            reasoning_effort=None,
         )
         if ai_out:
             result_obj["ai_live_powered"] = True
-            result_obj["ai_model_used"] = router.public_status()["model"]
+            result_obj["ai_model_used"] = router.public_status()["pro_model" if mode == "COMPETITOR_TEARDOWN" else "model"]
             det_hard_fixes = [f for f in result_obj["must_fix_points"] if f.startswith("【违规必改】") or f.startswith("【撞图必改】")]
             if ai_out.get("headline_verdict_cn"):
                 ai_verdict = str(ai_out["headline_verdict_cn"]).replace("体检通过", "存在必改项" if hard_cnt > 0 else "体检通过")
@@ -652,6 +803,28 @@ def analyze_creative_standalone(
                         merged_fixes.append(sx)
                 result_obj["must_fix_points"] = merged_fixes[:6]
                 result_obj["visual_tweak_instructions"] = result_obj["must_fix_points"][:3]
+            if isinstance(ai_out.get("twenty_dim_teardown"), dict) and ai_out["twenty_dim_teardown"]:
+                merged_20 = dict(result_obj["twenty_dim_teardown"])
+                for dk, dv in ai_out["twenty_dim_teardown"].items():
+                    if dv is not None and str(dv).strip():
+                        merged_20[str(dk)] = str(dv).strip()
+                result_obj["twenty_dim_teardown"] = merged_20
+            if isinstance(ai_out.get("transferable_formulas"), list) and ai_out["transferable_formulas"]:
+                valid_f = [
+                    {
+                        "title": str(f.get("title") or "可迁移创意公式"),
+                        "structure_formula": str(f.get("structure_formula") or ""),
+                        "funnel_stage": str(f.get("funnel_stage") or "TOF / MOF"),
+                        "why_it_works": str(f.get("why_it_works") or ""),
+                        "our_script_example": str(f.get("our_script_example") or ""),
+                    }
+                    for f in ai_out["transferable_formulas"][:3]
+                    if isinstance(f, dict) and f.get("structure_formula")
+                ]
+                if valid_f:
+                    result_obj["transferable_formulas"] = valid_f
+            if isinstance(ai_out.get("pitfalls_to_avoid"), list) and ai_out["pitfalls_to_avoid"]:
+                result_obj["pitfalls_to_avoid"] = [str(p) for p in ai_out["pitfalls_to_avoid"][:4] if str(p).strip()]
             if ai_out.get("ai_image_edit_prompt"):
                 result_obj["ai_image_edit_prompt"] = str(ai_out["ai_image_edit_prompt"])
             if isinstance(ai_out.get("copy_prescriptions"), list) and ai_out["copy_prescriptions"]:
@@ -674,6 +847,40 @@ def analyze_creative_standalone(
                             "description_text": valid_copies[0]["description_text"],
                         }
                     )
+
+            # Stage 2: Unrestricted Strategy Report synthesis (full LLM prose on COMPETITOR_TEARDOWN, instant structured assembly otherwise)
+            td = result_obj["twenty_dim_teardown"]
+            if mode == "COMPETITOR_TEARDOWN":
+                stage2_sys = (
+                    "你是跨境多肽品牌首席创意策略官。请基于 Stage 1 提取的 20 维拆解结果与我方真实在售货盘，撰写一份深度《竞品素材综合策略与可迁移落地报告》（纯正 Markdown，约 1500~2500 字）：\n"
+                    "包含三章：\n"
+                    "## 一、竞品广告整体策略洞察（Hook心理、本质卖点、人群筛选与排除机制、BOF卖点前置至TOF漏斗逻辑、结构缺失点）\n"
+                    "## 二、3套可迁移创意公式（每套含 📐结构公式、🎯适用阶段、✅有效原因、💬贴合我方品牌的实拍/设计脚本）\n"
+                    "## 三、针对我方品牌的落地建议（TOP3优先测试形式、Angle A/B/C中英双语Hook库、TOF/MOF/BOF五列打法矩阵表、3大必避误区）"
+                )
+                stage2_usr = (
+                    f"我方品牌：{brand}（{domain}）| 在售核心SKU：{json.dumps(sku_brief, ensure_ascii=False)}\n"
+                    f"Stage 1 20维定性提取：{json.dumps(td, ensure_ascii=False)}\n"
+                    f"同品类百天同行参考：{json.dumps(peer_brief, ensure_ascii=False)}"
+                )
+                s2_md = router.generate_text(stage2_usr, system_prompt=stage2_sys, use_pro=True, reasoning_effort=None)
+                if s2_md and len(s2_md.strip()) >= 80:
+                    result_obj["strategy_report_md"] = s2_md.strip()
+            else:
+                result_obj["strategy_report_md"] = (
+                    "### 一、20维策略与漏斗筛客洞察\n"
+                    f"- **抗划走心理机制**：{td.get('Hook抗划走原因', '-')}\n"
+                    f"- **本质卖点与主张**：{td.get('本质卖点', '-')}（表面主张：{td.get('核心信息主张', '-')}）\n"
+                    f"- **人群前置筛选**：{td.get('是否排除某类人群', '-')} | **结构完整度**：{td.get('是否具备问题证明结果结构', '-')}\n"
+                    f"- **建议漏斗阶段**：{td.get('适合投放阶段', '-')}\n\n"
+                    "### 二、可迁移创意公式\n"
+                    + "\n".join(
+                        f"- **{f['title']}**（{f['funnel_stage']}）：`{f['structure_formula']}` → {f['our_script_example']}"
+                        for f in result_obj["transferable_formulas"]
+                    )
+                    + "\n\n### 三、必避创意误区\n"
+                    + "\n".join(f"- ⚠️ {p}" for p in result_obj["pitfalls_to_avoid"])
+                )
 
     evidence = make_evidence_trace(
         summary_reason_cn=summary_reason,

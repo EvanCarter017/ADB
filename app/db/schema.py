@@ -9,6 +9,11 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..config.dynamic_registry import (
+    OPERABLE_ACCOUNT_STATUSES,
+    OPERABLE_SITE_STATUSES,
+    is_asset_operable,
+)
 from ..utils.tz_clock import to_settlement_date_pt
 
 SCHEMA_V3_SQL = """
@@ -17,6 +22,7 @@ CREATE TABLE IF NOT EXISTS sites (
     site_id                  TEXT PRIMARY KEY,
     site_display_name        TEXT NOT NULL,
     current_brand_name       TEXT NOT NULL,
+    enforce_exclusive_brand  INTEGER NOT NULL DEFAULT 0,
     active_clean_domain      TEXT NOT NULL,
     has_cloak_enabled        INTEGER NOT NULL DEFAULT 1,
     allowed_devices_json     TEXT NOT NULL DEFAULT '["mobile"]',
@@ -24,10 +30,20 @@ CREATE TABLE IF NOT EXISTS sites (
     default_age_range        TEXT NOT NULL DEFAULT '30-65+',
     store_api_base_url       TEXT NOT NULL,
     store_api_hmac_secret    TEXT NOT NULL,
+    bridge_site_key          TEXT,
+    store_timezone           TEXT,
     capi_primary_slot        TEXT,
     daily_budget_cap_usd     REAL NOT NULL DEFAULT 250.0,
     secondary_geo_cap_usd    REAL NOT NULL DEFAULT 40.0,
     active_promos_json       TEXT,
+    site_status              TEXT NOT NULL DEFAULT 'ACTIVE',
+    status_note              TEXT,
+    retired_at               TEXT,
+    bridge_last_sync_at      TEXT,
+    bridge_last_status       TEXT,
+    bridge_last_latency_ms   INTEGER,
+    bridge_last_error        TEXT,
+    bridge_alerts_json       TEXT,
     is_active                INTEGER NOT NULL DEFAULT 1,
     updated_at               TEXT NOT NULL
 );
@@ -131,6 +147,8 @@ CREATE TABLE IF NOT EXISTS ad_accounts_ledger (
     topup_fee_rate           REAL NOT NULL DEFAULT 0.05,
     account_timezone         TEXT NOT NULL DEFAULT 'America/Los_Angeles',
     account_status           TEXT NOT NULL DEFAULT 'ACTIVE',
+    status_reason            TEXT,
+    disabled_at              TEXT,
     total_topup_usd          REAL NOT NULL DEFAULT 0.0,
     unexported_burn_usd      REAL NOT NULL DEFAULT 0.0,
     refundable_bal_usd       REAL NOT NULL DEFAULT 0.0,
@@ -185,7 +203,27 @@ CREATE TABLE IF NOT EXISTS creatives_vault (
     store_remark             TEXT,
     suggested_ad_name        TEXT,
     tracking_url             TEXT,
+    lp_ver                   TEXT,
+    thumb_url                TEXT,
     url_needs_meta_sync      INTEGER NOT NULL DEFAULT 0,
+    store_truth_updated_at   TEXT,
+    store_truth_from_date    TEXT,
+    store_truth_to_date      TEXT,
+    store_visitors_cnt       INTEGER,
+    store_valid_visitors_cnt INTEGER,
+    store_clicks_cnt         INTEGER,
+    store_intent_high        INTEGER,
+    store_intent_mid         INTEGER,
+    store_intent_low         INTEGER,
+    store_intent_invalid     INTEGER,
+    store_add_to_cart_cnt    INTEGER,
+    store_checkout_cnt       INTEGER,
+    store_cashier_cnt        INTEGER,
+    store_orders_cnt         INTEGER,
+    store_sales_usd          REAL,
+    store_spend_usd          REAL,
+    store_profiles_json      TEXT,
+    store_daily_truth_json   TEXT,
     visual_motif             TEXT,
     featured_skus_json       TEXT,
     trust_badges_json        TEXT,
@@ -197,6 +235,7 @@ CREATE TABLE IF NOT EXISTS creatives_vault (
     wa_high_intent_leads     INTEGER NOT NULL DEFAULT 0,
     alpha_score              REAL DEFAULT 0.0,
     t3_settled_at            TEXT,
+    attribution_mode         TEXT NOT NULL DEFAULT 'BOUND_VERIFIED',
     lifecycle_state          TEXT NOT NULL DEFAULT 'DRAFT',
     created_at               TEXT NOT NULL,
     UNIQUE(site_id, store_cr_code)
@@ -204,7 +243,7 @@ CREATE TABLE IF NOT EXISTS creatives_vault (
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_cv_site_md5_landing
 ON creatives_vault(site_id, file_md5, landing_type, landing_value)
-WHERE lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED');
+WHERE lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED');
 
 CREATE INDEX IF NOT EXISTS ix_cv_site_state
 ON creatives_vault(site_id, lifecycle_state);
@@ -263,19 +302,32 @@ CREATE TABLE IF NOT EXISTS ad_insights_snapshots (
     delivery_status          TEXT,
     daily_budget_usd         REAL,
     budget_type              TEXT,
+    campaign_budget_usd      REAL,
+    adset_budget_usd         REAL,
     spend_usd                REAL NOT NULL DEFAULT 0.0,
     impressions              INTEGER NOT NULL DEFAULT 0,
+    reach                    INTEGER NOT NULL DEFAULT 0,
+    frequency                REAL NOT NULL DEFAULT 0.0,
     cpm_usd                  REAL,
     link_clicks              INTEGER NOT NULL DEFAULT 0,
     cpc_link_usd             REAL,
     ctr_link_pct             REAL,
+    hook_rate_pct            REAL,
+    video_3s_views           INTEGER NOT NULL DEFAULT 0,
+    post_engagements         INTEGER NOT NULL DEFAULT 0,
     landing_page_views       INTEGER NOT NULL DEFAULT 0,
+    has_lpv_metric           INTEGER NOT NULL DEFAULT 1,
     adds_to_cart             INTEGER NOT NULL DEFAULT 0,
     checkouts_initiated      INTEGER NOT NULL DEFAULT 0,
+    adds_of_payment_info     INTEGER NOT NULL DEFAULT 0,
+    payment_to_purchase_pct  REAL,
     fb_purchases             INTEGER NOT NULL DEFAULT 0,
     fb_purchase_value_usd    REAL NOT NULL DEFAULT 0.0,
     messaging_conversations  INTEGER NOT NULL DEFAULT 0,
-    ad_objective_kind        TEXT NOT NULL DEFAULT 'WEBSITE_CONVERSION'
+    ad_objective_kind        TEXT NOT NULL DEFAULT 'WEBSITE_CONVERSION',
+    creative_media_hint      TEXT,
+    attribution_mode         TEXT NOT NULL DEFAULT 'BOUND_VERIFIED',
+    ad_is_operable_hint      INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE INDEX IF NOT EXISTS ix_ais_site_country_date
@@ -327,6 +379,7 @@ CREATE TABLE IF NOT EXISTS unified_orders (
     attributed_cr_id         TEXT,
     attributed_ad_id         TEXT,
     attribution_method       TEXT,
+    attribution_mode         TEXT NOT NULL DEFAULT 'BOUND_VERIFIED',
     customer_hash            TEXT NOT NULL,
     customer_name            TEXT,
     customer_email           TEXT,
@@ -381,6 +434,8 @@ CREATE TABLE IF NOT EXISTS buyer_periodic_reports (
     digest_json              TEXT NOT NULL DEFAULT '{}',
     action_commitments_json  TEXT NOT NULL DEFAULT '[]',
     fulfillment_rate         REAL,
+    resolution_status        TEXT NOT NULL DEFAULT 'ACTIVE',
+    exempt_reason            TEXT,
     evidence_trace_json      TEXT NOT NULL DEFAULT '{}',
     created_at               TEXT NOT NULL,
     updated_at               TEXT NOT NULL,
@@ -745,6 +800,15 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
     _ensure_column(con, "ad_insights_snapshots", "frequency", "REAL NOT NULL DEFAULT 0.0")
     _ensure_column(con, "ad_insights_snapshots", "messaging_conversations", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(con, "ad_insights_snapshots", "ad_objective_kind", "TEXT NOT NULL DEFAULT 'WEBSITE_CONVERSION'")
+    _ensure_column(con, "ad_insights_snapshots", "campaign_budget_usd", "REAL")
+    _ensure_column(con, "ad_insights_snapshots", "adset_budget_usd", "REAL")
+    _ensure_column(con, "ad_insights_snapshots", "hook_rate_pct", "REAL")
+    _ensure_column(con, "ad_insights_snapshots", "video_3s_views", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(con, "ad_insights_snapshots", "post_engagements", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(con, "ad_insights_snapshots", "adds_of_payment_info", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(con, "ad_insights_snapshots", "payment_to_purchase_pct", "REAL")
+    _ensure_column(con, "ad_insights_snapshots", "creative_media_hint", "TEXT")
+    _ensure_column(con, "ad_insights_snapshots", "has_lpv_metric", "INTEGER NOT NULL DEFAULT 1")
 
     _ensure_column(con, "visitor_profiles_14d", "click_session_id", "TEXT")
     _ensure_column(con, "visitor_profiles_14d", "dwell_seconds", "INTEGER DEFAULT 25")
@@ -759,6 +823,91 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
     _ensure_column(con, "intel_creatives", "funnel_summary", "TEXT DEFAULT ''")
     _ensure_column(con, "intel_creatives", "sku_match_plan", "TEXT DEFAULT ''")
     _ensure_column(con, "intel_creatives", "funnel_intel_json", "TEXT DEFAULT '{}'")
+
+    # Asset Operability Circuit-Breaker & `LEGACY_UNBOUND` Baseline Isolation Columns
+    _ensure_column(con, "sites", "site_status", "TEXT NOT NULL DEFAULT 'ACTIVE'")
+    _ensure_column(con, "sites", "status_note", "TEXT")
+    _ensure_column(con, "sites", "retired_at", "TEXT")
+    _ensure_column(con, "ad_accounts_ledger", "status_reason", "TEXT")
+    _ensure_column(con, "ad_accounts_ledger", "disabled_at", "TEXT")
+    _ensure_column(con, "creatives_vault", "attribution_mode", "TEXT NOT NULL DEFAULT 'BOUND_VERIFIED'")
+    _ensure_column(con, "ad_insights_snapshots", "attribution_mode", "TEXT NOT NULL DEFAULT 'BOUND_VERIFIED'")
+    _ensure_column(con, "ad_insights_snapshots", "ad_is_operable_hint", "INTEGER NOT NULL DEFAULT 1")
+    _ensure_column(con, "unified_orders", "attribution_mode", "TEXT NOT NULL DEFAULT 'BOUND_VERIFIED'")
+    _ensure_column(con, "buyer_periodic_reports", "resolution_status", "TEXT NOT NULL DEFAULT 'ACTIVE'")
+    _ensure_column(con, "buyer_periodic_reports", "exempt_reason", "TEXT")
+
+    # WordPress `peptide-core` AdBrain_Bridge Truth, Funnel & 15-Dim Profiles Columns
+    _ensure_column(con, "sites", "enforce_exclusive_brand", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(con, "sites", "bridge_site_key", "TEXT")
+    _ensure_column(con, "sites", "store_timezone", "TEXT")
+    _ensure_column(con, "sites", "bridge_last_sync_at", "TEXT")
+    _ensure_column(con, "sites", "bridge_last_status", "TEXT")
+    _ensure_column(con, "sites", "bridge_last_latency_ms", "INTEGER")
+    _ensure_column(con, "sites", "bridge_last_error", "TEXT")
+    _ensure_column(con, "sites", "bridge_alerts_json", "TEXT")
+    _ensure_column(con, "creatives_vault", "lp_ver", "TEXT")
+    _ensure_column(con, "creatives_vault", "thumb_url", "TEXT")
+    _ensure_column(con, "creatives_vault", "store_truth_updated_at", "TEXT")
+    _ensure_column(con, "creatives_vault", "store_truth_from_date", "TEXT")
+    _ensure_column(con, "creatives_vault", "store_truth_to_date", "TEXT")
+    _ensure_column(con, "creatives_vault", "store_visitors_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_valid_visitors_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_clicks_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_intent_high", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_intent_mid", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_intent_low", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_intent_invalid", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_add_to_cart_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_checkout_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_cashier_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_orders_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_sales_usd", "REAL")
+    _ensure_column(con, "creatives_vault", "store_spend_usd", "REAL")
+    _ensure_column(con, "creatives_vault", "store_profiles_json", "TEXT")
+    _ensure_column(con, "creatives_vault", "store_daily_truth_json", "TEXT")
+
+    # Safe idempotent backfill of operability & attribution defaults
+    con.execute(
+        """
+        UPDATE sites
+        SET site_status = CASE WHEN COALESCE(is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END
+        WHERE site_status IS NULL OR TRIM(site_status) = ''
+        """
+    )
+    con.execute(
+        """
+        UPDATE ad_accounts_ledger
+        SET account_status = CASE
+            WHEN UPPER(TRIM(COALESCE(account_status, ''))) IN ('ACTIVE', 'PAUSED_OPERABLE', 'BANNED', 'RETIRED', 'LEGACY_READONLY')
+                THEN UPPER(TRIM(account_status))
+            WHEN UPPER(TRIM(COALESCE(account_status, ''))) IN ('DISABLED', 'SUSPENDED', 'CLOSED')
+                THEN 'BANNED'
+            WHEN UPPER(TRIM(COALESCE(account_status, ''))) IN ('ARCHIVED', 'READONLY')
+                THEN 'LEGACY_READONLY'
+            ELSE 'ACTIVE'
+        END
+        """
+    )
+    con.execute(
+        "UPDATE creatives_vault SET attribution_mode = 'BOUND_VERIFIED' WHERE attribution_mode IS NULL OR TRIM(attribution_mode) = ''"
+    )
+    con.execute(
+        "UPDATE ad_insights_snapshots SET attribution_mode = 'BOUND_VERIFIED' WHERE attribution_mode IS NULL OR TRIM(attribution_mode) = ''"
+    )
+    con.execute(
+        "UPDATE unified_orders SET attribution_mode = 'BOUND_VERIFIED' WHERE attribution_mode IS NULL OR TRIM(attribution_mode) = ''"
+    )
+    con.execute(
+        """
+        UPDATE ad_insights_snapshots
+        SET ad_is_operable_hint = CASE
+            WHEN COALESCE((SELECT account_status FROM ad_accounts_ledger l WHERE l.ad_account_id = ad_insights_snapshots.ad_account_id), 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
+             AND COALESCE((SELECT site_status FROM sites s WHERE s.site_id = ad_insights_snapshots.site_id), 'ACTIVE') IN ('ACTIVE', 'WARMING')
+            THEN 1 ELSE 0
+        END
+        """
+    )
 
     # Ensure useful indexes on newly added columns
     con.execute(
@@ -845,6 +994,8 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
         ("creative_prior_tau_usd", "50.0", "单图经验贝叶斯收缩权重 τ（美元）"),
         ("clean_visit_sentinel_min_pct", "75.0", "S级洁净进站率斗篷/测速哨兵门禁下限（%）"),
         ("early_low_ctr_fuse_pct", "0.8", "24h 极低外链点击率熔断阈值（%）"),
+        ("executive_monthly_fixed_cost_usd", "4500.0", "公司级盈亏与扩量沙盘默认月固定运营开支（人力/服务器/养户固定杂费 USD）"),
+        ("executive_seat_monthly_cost_cny", "15000.0", "扩招单名投手综合人力月成本（CNY，用于测算养活新工位所需增量消耗）"),
     ]
     for k, raw_json, desc in v31_hyperparams:
         con.execute(
@@ -886,6 +1037,29 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
 
     # Refresh canonical deduplicated view so newly added columns appear in SELECT s.*
     con.executescript(VIEW_CANONICAL_SQL)
+
+    # Upgrade ux_cv_site_md5_landing partial index to allow ARCHIVED_DUP & LEGACY_ARCHIVED deduplicated history codes
+    con.executescript(
+        """
+        DROP INDEX IF EXISTS ux_cv_site_md5_landing;
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_cv_site_md5_landing
+        ON creatives_vault(site_id, file_md5, landing_type, landing_value)
+        WHERE lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED');
+
+        CREATE TABLE IF NOT EXISTS site_ai_battle_plans (
+            site_id             TEXT NOT NULL,
+            settlement_date_pt  TEXT NOT NULL,
+            data_signature      TEXT NOT NULL,
+            model_used          TEXT NOT NULL,
+            engine_mode         TEXT NOT NULL,
+            executive_brief_md  TEXT NOT NULL,
+            plan_json           TEXT NOT NULL,
+            created_at          TEXT NOT NULL,
+            updated_at          TEXT NOT NULL,
+            PRIMARY KEY (site_id, settlement_date_pt)
+        );
+        """
+    )
 
     # Ensure WhatsApp inquiry ledger and creatives_vault scalar stay 100% aligned
     _sync_wa_ledger_from_legacy_scalar(con)

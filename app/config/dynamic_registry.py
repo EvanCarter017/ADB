@@ -15,6 +15,84 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+OPERABLE_ACCOUNT_STATUSES: set[str] = {"ACTIVE", "PAUSED_OPERABLE"}
+NON_OPERABLE_ACCOUNT_STATUSES: set[str] = {"BANNED", "RETIRED", "LEGACY_READONLY"}
+ALL_ACCOUNT_STATUSES: set[str] = OPERABLE_ACCOUNT_STATUSES | NON_OPERABLE_ACCOUNT_STATUSES
+
+OPERABLE_SITE_STATUSES: set[str] = {"ACTIVE", "WARMING"}
+NON_OPERABLE_SITE_STATUSES: set[str] = {"RETIRED_LEGACY"}
+ALL_SITE_STATUSES: set[str] = OPERABLE_SITE_STATUSES | NON_OPERABLE_SITE_STATUSES
+
+ATTRIBUTION_MODES: set[str] = {"BOUND_VERIFIED", "LEGACY_UNBOUND"}
+
+ACCOUNT_STATUS_LABELS_CN: dict[str, str] = {
+    "ACTIVE": "正常在投可操作",
+    "PAUSED_OPERABLE": "暂停待命可操作",
+    "BANNED": "已封禁死户",
+    "RETIRED": "已停用退租户",
+    "LEGACY_READONLY": "历史只读死户",
+}
+
+SITE_STATUS_LABELS_CN: dict[str, str] = {
+    "ACTIVE": "正常在投",
+    "WARMING": "养站预热中",
+    "RETIRED_LEGACY": "历史停用老站（仅作基线复盘）",
+}
+
+ATTRIBUTION_MODE_LABELS_CN: dict[str, str] = {
+    "BOUND_VERIFIED": "新站探针闭环数据（已绑 ?cr=Cxxxx）",
+    "LEGACY_UNBOUND": "老站未绑码历史基线数据",
+}
+
+
+def normalize_account_status(raw: str | None, default: str = "ACTIVE") -> str:
+    s = str(raw or "").strip().upper()
+    if s in ALL_ACCOUNT_STATUSES:
+        return s
+    if s in {"DISABLED", "SUSPENDED", "CLOSED"}:
+        return "BANNED"
+    if s in {"ARCHIVED", "READONLY", "LEGACY"}:
+        return "LEGACY_READONLY"
+    if s in {"PAUSED"}:
+        return "PAUSED_OPERABLE"
+    return default
+
+
+def normalize_site_status(raw: str | None, *, is_active: int | bool | None = 1, default: str = "ACTIVE") -> str:
+    s = str(raw or "").strip().upper()
+    if s in ALL_SITE_STATUSES:
+        return s
+    if is_active is not None and not bool(int(is_active)):
+        return "RETIRED_LEGACY"
+    return default
+
+
+def normalize_attribution_mode(raw: str | None, default: str = "BOUND_VERIFIED") -> str:
+    s = str(raw or "").strip().upper()
+    if s in ATTRIBUTION_MODES:
+        return s
+    return default
+
+
+def is_account_operable(account_status: str | None) -> bool:
+    if not isinstance(account_status, str) or not account_status.strip():
+        return False
+    return account_status.strip().upper() in OPERABLE_ACCOUNT_STATUSES
+
+
+def is_site_operable(site_status: str | None) -> bool:
+    if not isinstance(site_status, str) or not site_status.strip():
+        return False
+    return site_status.strip().upper() in OPERABLE_SITE_STATUSES
+
+
+def is_asset_operable(account_status: str | None, site_status: str | None) -> bool:
+    """Centralized circuit-breaker gate: True ONLY when both ad account and storefront are operable."""
+    acc = account_status.strip().upper() if isinstance(account_status, str) and account_status.strip() else None
+    st = site_status.strip().upper() if isinstance(site_status, str) and site_status.strip() else None
+    return (acc in OPERABLE_ACCOUNT_STATUSES) and (st in OPERABLE_SITE_STATUSES)
+
+
 class DynamicRegistry:
     def __init__(self, con: sqlite3.Connection):
         self.con = con
@@ -291,7 +369,7 @@ class DynamicRegistry:
         self.con.commit()
 
     # ---- Sites & M:N Time-Sliced Buyer Assignments (Tables 1, 2, 3) ----
-    def list_sites(self, active_only: bool = False) -> list[dict[str, Any]]:
+    def list_sites(self, active_only: bool = False, *, operable_only: bool = False) -> list[dict[str, Any]]:
         where = "WHERE s.is_active = 1" if active_only else ""
         rows = self.con.execute(
             f"""
@@ -318,6 +396,12 @@ class DynamicRegistry:
                     d[jcol.replace("_json", "")] = json.loads(d.get(jcol) or "null")
                 except ValueError:
                     d[jcol.replace("_json", "")] = None
+            st_norm = normalize_site_status(d.get("site_status"), is_active=d.get("is_active", 1))
+            d["site_status"] = st_norm
+            d["site_status_cn"] = SITE_STATUS_LABELS_CN.get(st_norm, st_norm)
+            d["site_is_operable"] = bool(int(d.get("is_active", 1))) and is_site_operable(st_norm)
+            if operable_only and not d["site_is_operable"]:
+                continue
             out.append(d)
         return out
 
@@ -325,20 +409,27 @@ class DynamicRegistry:
         sites = [s for s in self.list_sites(active_only=False) if s["site_id"] == site_id]
         return sites[0] if sites else None
 
-    def get_user_active_site_ids(self, user_id: str, role: str) -> list[str]:
+    def get_user_active_site_ids(self, user_id: str, role: str, *, operable_only: bool = False) -> list[str]:
         if role == "ADMIN":
-            return [r["site_id"] for r in self.con.execute("SELECT site_id FROM sites WHERE is_active = 1 ORDER BY site_id")]
-        rows = self.con.execute(
-            """
-            SELECT DISTINCT a.site_id
-            FROM site_buyer_assignments a
-            JOIN sites s ON s.site_id = a.site_id
-            WHERE a.user_id = ? AND a.effective_to_gmt IS NULL AND s.is_active = 1
-            ORDER BY a.site_id
-            """,
-            (user_id,),
-        ).fetchall()
-        return [r["site_id"] for r in rows]
+            rows = self.con.execute("SELECT site_id, is_active, site_status FROM sites WHERE is_active = 1 ORDER BY site_id").fetchall()
+        else:
+            rows = self.con.execute(
+                """
+                SELECT DISTINCT a.site_id, s.is_active, s.site_status
+                FROM site_buyer_assignments a
+                JOIN sites s ON s.site_id = a.site_id
+                WHERE a.user_id = ? AND a.effective_to_gmt IS NULL AND s.is_active = 1
+                ORDER BY a.site_id
+                """,
+                (user_id,),
+            ).fetchall()
+        out_ids: list[str] = []
+        for r in rows:
+            st = normalize_site_status(r["site_status"] if "site_status" in r.keys() else "ACTIVE", is_active=r["is_active"])
+            if operable_only and not is_site_operable(st):
+                continue
+            out_ids.append(str(r["site_id"]))
+        return out_ids
 
     def resolve_buyer_at_time(self, site_id: str, event_time_gmt: str | None = None) -> str | None:
         """Resolve who was the responsible PRIMARY_BUYER on `site_id` at `event_time_gmt` (preserves handover history!)."""

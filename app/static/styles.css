@@ -1,7 +1,35 @@
-/* Peptides Ad Brain V3.1 — Clean Local-First Design System (Zero External CDN) */
+/* Peptides Ad Brain V3.1 — Clean Local-First Design System (Zero External CDN · HarmonyOS Sans SC) */
+@font-face {
+  font-family: "HarmonyOS Sans SC";
+  src: local("HarmonyOS Sans SC Regular"), local("HarmonyOS Sans SC"),
+       local("HarmonyOS_Sans_SC_Regular"), local("HarmonyOS_Sans_SC"),
+       url("/static/fonts/HarmonyOS_Sans_SC_Regular.woff2") format("woff2");
+  font-weight: 100 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "HarmonyOS Sans SC";
+  src: local("HarmonyOS Sans SC Medium"), local("HarmonyOS_Sans_SC_Medium"),
+       url("/static/fonts/HarmonyOS_Sans_SC_Medium.woff2") format("woff2");
+  font-weight: 500 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "HarmonyOS Sans SC";
+  src: local("HarmonyOS Sans SC Bold"), local("HarmonyOS_Sans_SC_Bold"),
+       url("/static/fonts/HarmonyOS_Sans_SC_Bold.woff2") format("woff2");
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
-  --ff-sans: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --ff-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ff-sans: "HarmonyOS Sans SC", "HarmonyOS Sans", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --ff-mono: "HarmonyOS Sans SC", "HarmonyOS Sans", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --surface-bg: #f3f6fa;
   --surface-bright: #ffffff;
@@ -43,7 +71,8 @@ html, body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
-button, input, select, textarea { font-family: var(--ff-sans); font-size: 13px; }
+button, input, select, textarea, code, pre, kbd, samp, svg text { font-family: var(--ff-sans); }
+button, input, select, textarea { font-size: 13px; }
 a { color: var(--primary); text-decoration: none; }
 .is-hidden { display: none !important; }
 .mono { font-family: var(--ff-mono); font-variant-numeric: tabular-nums; }

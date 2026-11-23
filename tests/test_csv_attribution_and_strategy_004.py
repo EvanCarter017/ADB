@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -29,7 +29,7 @@ from app.ingestors.fb_csv_parser import ingest_meta_csv_bytes
 from app.ingestors.store_sync import compute_customer_hash, compute_prob_fingerprint
 from app.main import create_app
 from app.utils.table_reader import TableParseError, parse_float
-from app.utils.tz_clock import parse_iso_to_utc
+from app.utils.tz_clock import parse_iso_to_utc, today_pt_str
 
 
 @pytest.fixture()
@@ -132,17 +132,20 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
     finally:
         con.close()
 
+    d2_pt = today_pt_str()
+    d1_pt = (date.fromisoformat(d2_pt) - timedelta(days=1)).isoformat()
+
     # Day 1: Ad `ad_react_01` is `已关闭` (normalized to `PAUSED`), plus another status check (`archived`, `campaign_off`)
     day1_csv = (
         "报告开始日期,报告结束日期,广告系列名称,广告编号,广告名称,投放状态,已花费金额 (USD),展示次数,链接点击量,落地页浏览量\n"
-        "2026-11-20,2026-11-20,GH_React_Camp,ad_react_01,GH_React_C0410,已关闭,18.00,500,15,14\n"
-        "2026-11-20,2026-11-20,GH_Arch_Camp,ad_arch_02,GH_Arch_Ad,not_delivering:archived,12.00,300,8,7\n"
-        "2026-11-20,2026-11-20,GH_Off_Camp,ad_off_03,GH_Off_Ad,adset_off,10.00,250,6,5\n"
+        f"{d1_pt},{d1_pt},GH_React_Camp,ad_react_01,GH_React_C0410,已关闭,18.00,500,15,14\n"
+        f"{d1_pt},{d1_pt},GH_Arch_Camp,ad_arch_02,GH_Arch_Ad,not_delivering:archived,12.00,300,8,7\n"
+        f"{d1_pt},{d1_pt},GH_Off_Camp,ad_off_03,GH_Off_Ad,adset_off,10.00,250,6,5\n"
     )
     r_d1 = gh.post(
         "/api/csv/upload",
         data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
-        files={"file": ("GH_ACC_B_2026-11-20.csv", day1_csv.encode("utf-8"), "text/csv")},
+        files={"file": (f"GH_ACC_B_{d1_pt}.csv", day1_csv.encode("utf-8"), "text/csv")},
     )
     assert r_d1.status_code == 200, r_d1.text
 
@@ -167,12 +170,12 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
     # Day 2: `ad_react_01` is re-enabled (`active`) -> unified evaluation MUST resolve `delivery_status == 'ACTIVE'`!
     day2_csv = (
         "报告开始日期,报告结束日期,广告系列名称,广告编号,广告名称,投放状态,已花费金额 (USD),展示次数,链接点击量,落地页浏览量\n"
-        "2026-11-21,2026-11-21,GH_React_Camp,ad_react_01,GH_React_C0410,active,22.00,600,18,16\n"
+        f"{d2_pt},{d2_pt},GH_React_Camp,ad_react_01,GH_React_C0410,active,22.00,600,18,16\n"
     )
     assert gh.post(
         "/api/csv/upload",
         data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
-        files={"file": ("GH_ACC_B_2026-11-21.csv", day2_csv.encode("utf-8"), "text/csv")},
+        files={"file": (f"GH_ACC_B_{d2_pt}.csv", day2_csv.encode("utf-8"), "text/csv")},
     ).status_code == 200
 
     con = connect_db(app.state.settings.db_path)
@@ -191,8 +194,8 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
     # Ad-Set-level CSV with 2 ad sets under 1 campaign (`Campaign ID` + `Ad set ID`, NO `Ad ID` / `Ad name`)
     adset_csv = (
         "Reporting starts,Reporting ends,Campaign ID,Campaign name,Ad set ID,Ad set name,Delivery,Amount spent (USD),Impressions,Link clicks,Landing page views\n"
-        "2026-11-21,2026-11-21,camp_9001,GH_MultiSet_Camp,set_101,Set_Alpha_C0411,active,24.00,700,20,18\n"
-        "2026-11-21,2026-11-21,camp_9001,GH_MultiSet_Camp,set_102,Set_Beta_C0412,active,26.00,750,22,20\n"
+        f"{d2_pt},{d2_pt},camp_9001,GH_MultiSet_Camp,set_101,Set_Alpha_C0411,active,24.00,700,20,18\n"
+        f"{d2_pt},{d2_pt},camp_9001,GH_MultiSet_Camp,set_102,Set_Beta_C0412,active,26.00,750,22,20\n"
     )
     r_as = gh.post(
         "/api/csv/upload",
@@ -218,8 +221,8 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
     # and `pause_immediately_ads` preserves `ad_account_id`, `campaign_name_raw`, and `adset_name`!
     same_name_two_accs = (
         "Reporting starts,Reporting ends,Account ID,Campaign name,Ad set name,Ad ID,Ad name,Delivery,Amount spent (USD),Impressions,Link clicks,Landing page views\n"
-        "2026-11-21,2026-11-21,GH_ACC_A,Camp_Dead_A,Set_Dead_A,ad_da_1,Shared_Dead_Name,active,55.00,900,25,23\n"
-        "2026-11-21,2026-11-21,GH_ACC_B,Camp_Dead_B,Set_Dead_B,ad_db_1,Shared_Dead_Name,active,58.00,950,27,24\n"
+        f"{d2_pt},{d2_pt},GH_ACC_A,Camp_Dead_A,Set_Dead_A,ad_da_1,Shared_Dead_Name,active,55.00,900,25,23\n"
+        f"{d2_pt},{d2_pt},GH_ACC_B,Camp_Dead_B,Set_Dead_B,ad_db_1,Shared_Dead_Name,active,58.00,950,27,24\n"
     )
     assert gh.post(
         "/api/csv/upload",

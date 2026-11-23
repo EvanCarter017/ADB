@@ -28,8 +28,8 @@
     activeSession: null,
     reviewMountedSelection: null,
     playbookDraft: null,
-    // Dual-Leaderboard 4-Tab War Room state (Default Tab 1, strictly sorted by score, NEVER by visit rate!)
-    hrActiveTab: "tab1",
+    // Unified Horse-Race Creative Table state (single 5-column table + status pills)
+    hrActiveTab: "all_running",
     hrSiteFilter: "",
     hrCountryFilter: "",
     hrSearch: "",
@@ -129,8 +129,13 @@
       }
       if (/^#{1,4}\s+/.test(trimmed)) {
         out.push(`<div class="md-h3">${formatInlineMd(trimmed.replace(/^#{1,4}\s+/, ""))}</div>`);
+      } else if (/^(?:---|\*\*\*|___)\s*$/.test(trimmed)) {
+        out.push(`<hr style="border:none;border-top:1px solid rgba(148,163,184,0.35);margin:10px 0;">`);
       } else if (/^[-*]\s+/.test(trimmed)) {
         out.push(`<div style="padding-left:10px;">• ${formatInlineMd(trimmed.replace(/^[-*]\s+/, ""))}</div>`);
+      } else if (/^\d+[.、．]\s+/.test(trimmed)) {
+        const mNum = trimmed.match(/^(\d+[.、．])\s+(.*)$/);
+        out.push(`<div style="padding-left:8px;margin-top:2px;"><strong>${esc(mNum[1])}</strong> ${formatInlineMd(mNum[2])}</div>`);
       } else if (trimmed === "") {
         out.push(`<div style="height:4px;"></div>`);
       } else {
@@ -417,6 +422,8 @@
 
     const guideBtn = document.getElementById("btn-open-onboarding");
     if (guideBtn) guideBtn.classList.toggle("is-hidden", STATE.user.role === "TECH");
+    const syncTruthBtn = document.getElementById("btn-sync-site-truth");
+    if (syncTruthBtn) syncTruthBtn.classList.toggle("is-hidden", STATE.user.role === "TECH");
 
     if (STATE.user.role === "TECH") {
       document.getElementById("admin-preview-select")?.classList.add("is-hidden");
@@ -583,13 +590,17 @@
     const fSteps = c.chart3_funnel_waterfall || [];
     const maxF = Math.max(1, fSteps[0]?.count || 1);
     const funnelHtml = fSteps.map((st, idx) => {
-      const pctBar = idx === 0 ? 100 : Math.max(6, Math.min(100, Math.round(Math.log10(st.count + 1) / Math.log10(maxF + 1) * 100)));
-      const warn = idx === 2 && st.rate_from_prev_pct < 60 || idx === 3 && st.rate_from_prev_pct < 5;
+      const cntNum = st.count != null ? Number(st.count) : 0;
+      const pctBar = idx === 0 ? 100 : Math.max(6, Math.min(100, Math.round(Math.log10(cntNum + 1) / Math.log10(maxF + 1) * 100)));
+      const warn = st.rate_from_prev_pct != null && ((idx === 2 && st.rate_from_prev_pct < 60) || (idx === 3 && st.rate_from_prev_pct < 5));
+      const rateSuffix = idx > 0
+        ? (st.rate_from_prev_pct != null ? `（上步转化 ${st.rate_from_prev_pct}%）` : "（未绑探针·老站基线）")
+        : "";
       return `
         <div class="funnel-row">
           <div class="row-between small">
             <span>${esc(st.stage)}</span>
-            <span class="num"><strong>${st.count.toLocaleString()}</strong> ${idx > 0 ? `（上步转化 ${st.rate_from_prev_pct}%）` : ""}</span>
+            <span class="num"><strong>${cntNum.toLocaleString()}</strong> ${esc(rateSuffix)}</span>
           </div>
           <div class="funnel-track"><div class="funnel-fill ${warn ? "warn" : ""}" style="width:${pctBar}%;"></div></div>
         </div>
@@ -649,12 +660,13 @@
               <div class="recessed-box small" style="display:flex; flex-direction:column; gap:6px;">
                 <div class="row-between">
                   <span class="${pCls}">${esc(m.verdict_badge_cn || m.verdict_code)}</span>
-                  <span class="mono muted">${esc(m.buyer_name || "")} · ${esc(m.site_name || "")}</span>
+                  <span class="mono muted">${esc(m.buyer_name || "")} · ${esc(m.site_name || "")}${m.ad_account_id ? " · " + esc(m.ad_account_id) : ""}</span>
                 </div>
                 <div><strong>${esc(m.ad_name || m.global_cr_id)}</strong></div>
                 <div class="muted">${esc(m.reason_cn || "")}</div>
-                <div style="margin-top:auto;">
+                <div class="chip-row" style="margin-top:auto;">
                   <button type="button" class="lumi-btn lumi-btn--small" data-admin-jump="${esc(jumpTab)}">${esc(m.action_label_cn || "去处理 →")}</button>
+                  ${m.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-mark-acct-dead="${esc(m.ad_account_id)}" data-site-id="${esc(m.site_id || "")}">标记该户已封/停用</button>` : ""}
                 </div>
               </div>
             `;
@@ -662,6 +674,7 @@
         </div>
       </div>
     ` : "";
+    const adminResurrectHtml = renderDeadAccountResurrectionsHtml(c.dead_account_resurrections || [], true);
 
     main.innerHTML = `
       <div class="row-between">
@@ -675,6 +688,7 @@
       </div>
 
       ${mustDoHtml}
+      ${adminResurrectHtml}
 
       <div class="kpi-grid">
         <div class="summary-card">
@@ -775,7 +789,81 @@
     main.querySelectorAll("[data-admin-jump]").forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.adminJump));
     });
+    bindMarkAccountDeadButtons(main);
     bindEvidenceClicks(main);
+  }
+
+  function renderDeadAccountResurrectionsHtml(resList, isAdminView = false) {
+    const list = Array.isArray(resList) ? resList : [];
+    if (!list.length) return "";
+    const jumpAttr = isAdminView ? 'data-admin-jump="creatives_sku"' : 'data-go-tab="creative_lab"';
+    const jumpLabel = isAdminView ? "去双榜赛马库查看原图 →" : "去【素材解析与改优】改底色重拍 →";
+    return `
+      <details class="proposal-box small" style="margin-top:8px;">
+        <summary style="cursor:pointer; font-weight:700; display:flex; align-items:center; justify-content:space-between;">
+          <span>🧬 死户遗珠翻拍提取建议（检出 ${list.length} 枚不可操作账户历史真赢家 · 严禁登录原死户操作）</span>
+          <span class="pill-ok">仅提取视觉文案 · 新户绑 Cxxxx 重测</span>
+        </summary>
+        <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+          ${list.map(it => `
+            <div class="recessed-box" style="display:flex; flex-direction:column; gap:5px;">
+              <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                <div>
+                  <span class="pill-tag">死户遗珠</span>
+                  <strong>${esc(it.ad_name || it.global_cr_id || it.campaign_name)}</strong>
+                  ${it.global_cr_id ? `<span class="mono muted">(${esc(it.global_cr_id)})</span>` : ""}
+                </div>
+                <span class="mono muted">原户 ${esc(it.ad_account_id)} (${esc(it.account_status_cn || it.account_status)}) · 历史 $${Number(it.realized_cpa_usd || 0).toFixed(2)} CPA / ${it.paid_orders_cnt} 单</span>
+              </div>
+              <div style="line-height:1.6;">${esc(it.resurrection_copy_cn)}</div>
+              <div>
+                <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" ${jumpAttr}>${jumpLabel}</button>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </details>
+    `;
+  }
+
+  function bindMarkAccountDeadButtons(container) {
+    container.querySelectorAll("[data-mark-acct-dead]").forEach(btn => {
+      btn.addEventListener("click", async e => {
+        e.stopPropagation();
+        const rawAcc = String(btn.dataset.markAcctDead || "").split("/")[0].trim();
+        if (!rawAcc || rawAcc === "-") return;
+        const targetSt = btn.dataset.nextStatus || "BANNED";
+        const markLeg = btn.dataset.markLegacy === "1";
+        const sidHint = btn.dataset.siteId || "";
+        btn.disabled = true;
+        try {
+          const res = await api(`/api/ad-accounts/${encodeURIComponent(rawAcc)}/status`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              account_status: targetSt,
+              site_id: sidHint || undefined,
+              mark_legacy_unbound: markLeg,
+              status_reason: targetSt === "ACTIVE" ? "恢复正常在投可操作状态" : "一键标记封户/历史停用死户",
+            }),
+          });
+          await refreshWorkbenchData();
+          if (STATE.user?.role === "BUYER" || STATE.previewUserId) {
+            const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+            STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange || "7d_pt"}${q}`);
+          }
+          if (STATE.user?.role === "ADMIN" && STATE.activeTab === "overview") {
+            STATE.adminCharts = await api(`/api/admin/overview-charts?days=${STATE.adminChartDays || 14}`);
+          }
+          const exMsg = res.exempted_commitments_count > 0 ? `，并自动豁免 ${res.exempted_commitments_count} 项关联待办考核` : "";
+          toast(`账户【${rawAcc}】已更新为「${res.account_status_cn}」${exMsg}`);
+          renderActiveTab();
+        } catch (err) {
+          btn.disabled = false;
+          toast("更新账户状态失败：" + err.message);
+        }
+      });
+    });
   }
 
   // =========================================================================
@@ -808,12 +896,12 @@
     const xLbls = validPts.filter((_, i) => i === 0 || i === validPts.length - 1 || i === Math.floor(validPts.length / 2))
       .map(p => `<text x="${p.x.toFixed(1)}" y="131" text-anchor="middle" font-size="11" fill="#5c6a7c">${esc(p.label)}${p.cpa_usd != null ? ` ($${Math.round(p.cpa_usd)})` : ""}</text>`).join("");
 
-    // 4-step Funnel Bars
+    // 4-step Funnel Bars (`count == null` -> `未绑探针（老站基线）`)
     const funnelHtml = (cp.four_step_funnel || []).map(f => `
       <div class="funnel-row">
         <div class="row-between small">
           <span style="${f.is_weakest ? "color:var(--error);font-weight:600;" : ""}">${esc(f.title_cn)}${f.is_weakest ? "（当前薄弱点）" : ""}</span>
-          <span class="num" style="${f.is_weakest ? "color:var(--error);" : ""}">${f.count} ${esc(f.unit_cn)}（${esc(f.rate_label_cn)}）</span>
+          <span class="num" style="${f.is_weakest ? "color:var(--error);" : ""}">${f.count != null ? `${f.count} ${esc(f.unit_cn)}（${esc(f.rate_label_cn)}）` : esc(f.rate_label_cn || "未绑探针（老站基线）")}</span>
         </div>
         <div class="funnel-track"><div class="funnel-fill ${f.is_weakest ? "warn" : ""}" style="width:${f.bar_pct}%;"></div></div>
       </div>
@@ -822,31 +910,39 @@
     // Bottom 4-subtab body
     let subBody = "";
     if (STATE.cockpitSubtab === "actions") {
-      const rows = (cp.active_campaign_actions || []).map(a => `
+      const rows = (cp.active_campaign_actions || []).map(a => {
+        const visitSub = a.clean_visit_rate_pct == null ? "未绑探针（老站基线）" : `进站 ${a.clean_visit_rate_pct}%`;
+        return `
         <tr>
           <td><input type="checkbox" class="chk-review-ad" value="${esc(a.ad_id)}" ${STATE.selectedAdsForReview.has(a.ad_id) ? "checked" : ""}></td>
-          <td class="mono small">${esc(a.ad_account_id || "-")}</td>
+          <td class="mono small">
+            <div>${esc(a.ad_account_id || "-")}</div>
+            ${a.ad_account_id && a.ad_account_id !== "-" ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(a.ad_account_id)}" data-site-id="${esc(a.site_id || "")}">标记该户已封/停用</button>` : ""}
+          </td>
           <td>
             <div><strong>${esc(a.ad_name)}</strong> ${a.is_legacy_plus8 ? '<span class="pill-warn">存量+8时区户</span>' : ""}</div>
-            <div class="small muted">${esc(a.global_cr_id || "未绑定追踪码")} · ${esc(a.country_code)}</div>
+            <div class="small muted">${esc(a.global_cr_id || "未绑定追踪码")} · ${esc(a.country_code)} · ${esc(visitSub)}</div>
           </td>
           <td class="mono">$${a.spend_usd.toFixed(1)} / ${a.checkout_users}人 / ${a.paid_orders}单</td>
           <td><span class="pill-${a.pill_style}">${esc(a.action_label_cn)}</span></td>
           <td class="small">${esc(a.reason_cn)}</td>
           <td>${evidenceBtnHtml(a.evidence_trace)}</td>
         </tr>
-      `).join("");
+      `;
+      }).join("");
+      const cockpitResurrectHtml = renderDeadAccountResurrectionsHtml(cp.dead_account_resurrections || [], false);
       subBody = `
         <div class="row-between" style="margin-bottom:8px;">
-          <span class="small muted">勾选任意 1–5 条异常计划，可直接带入【个人复盘】向 AI 提问</span>
+          <span class="small muted">仅展示当前可操作在投活户计划（封户/死户已自动熔断免操作）；勾选 1–5 条可带入【个人复盘】提问</span>
           <button type="button" id="btn-send-selected-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">带选中项去复盘分析 →</button>
         </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th style="width:30px;"></th><th>广告账户</th><th>计划与绑定素材</th><th>花费 / 结账 / 付款</th><th>系统诊断建议</th><th>判断说明</th><th>源数据</th></tr></thead>
-            <tbody>${rows || '<tr><td colspan="7" class="muted">当前时间范围内暂无消耗计划，可切换至「近 7 天汇总」或先上传每日结算表</td></tr>'}</tbody>
+            <tbody>${rows || '<tr><td colspan="7" class="muted">当前无在投活户待操作计划（已封禁/停用死户指令已自动熔断清空）</td></tr>'}</tbody>
           </table>
         </div>
+        ${cockpitResurrectHtml}
       `;
     } else {
       const typeMap = { daily: "DAILY", weekly: "WEEKLY", monthly: "MONTHLY" };
@@ -862,13 +958,25 @@
         const acts = latest.action_commitments || [];
         const actsHtml = acts.length ? `
           <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
-            <div class="small" style="font-weight:600;">待办承诺打卡（勾选后周报自动核算兑现率）：</div>
-            ${acts.map((a, aIdx) => `
-              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px;">
-                <input type="checkbox" data-rpt-id="${esc(latest.report_id)}" data-act-idx="${aIdx}" ${a.done ? "checked" : ""}>
-                <span style="${a.done ? "text-decoration:line-through;color:var(--on-surface-variant);" : ""}">${esc(a.text)}</span>
-              </label>
-            `).join("")}
+            <div class="small" style="font-weight:600;">待办承诺打卡（死户封停自动豁免，不计入周报扣分）：</div>
+            ${acts.map((a, aIdx) => {
+              const isExempt = String(a.resolution_status || "").toUpperCase() === "EXEMPT_ASSET_DEAD";
+              if (isExempt) {
+                return `
+                  <div class="small muted" style="display:flex; align-items:center; gap:8px;">
+                    <span class="pill-muted">⚪ 已豁免考核</span>
+                    <span style="text-decoration:line-through;">${esc(a.text)}</span>
+                    <span class="muted">（${esc(a.exempt_reason || "账户已封停/归档，自动豁免执行考核")}）</span>
+                  </div>
+                `;
+              }
+              return `
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px;">
+                  <input type="checkbox" data-rpt-id="${esc(latest.report_id)}" data-act-idx="${aIdx}" ${a.done ? "checked" : ""}>
+                  <span style="${a.done ? "text-decoration:line-through;color:var(--on-surface-variant);" : ""}">${esc(a.text)}</span>
+                </label>
+              `;
+            }).join("")}
           </div>
         ` : "";
         const badgeText = rtype === "WEEKLY"
@@ -1034,6 +1142,11 @@
         } catch (err) { toast(err.message); }
       });
     });
+    main.querySelectorAll("[data-go-tab]").forEach(btn => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.goTab));
+    });
+    bindBattlePlanRegenButtons(main);
+    bindMarkAccountDeadButtons(main);
     bindEvidenceClicks(main);
   }
 
@@ -1070,24 +1183,54 @@
     };
   }
 
+  function bindBattlePlanRegenButtons(container) {
+    if (!container) return;
+    container.querySelectorAll("[data-regen-battle-plan]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.regenBattlePlan;
+        if (!sid || btn.disabled) return;
+        const origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = "⏳ AI 深度推演中（约15~30秒）…";
+        try {
+          await api("/api/battle-plan/generate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ site_id: sid, force: true }),
+          });
+          await refreshWorkbenchData();
+          toast("AI 首席操盘官已完成今日预算与图文作战方案拍板");
+          renderActiveTab();
+        } catch (err) {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+          toast("重算失败：" + err.message);
+        }
+      });
+    });
+  }
+
   // =========================================================================
-  // BUYER TAB 2: 今日上传与任务指引（16:00 传表 → 存量开关调预算 → 今日上新系列/组/预算方案）
+  // BUYER TAB 2: 今日上传与任务指引（16:00 传表 → AI 首席操盘官预算与图文作战表 → 2026.11 四步防坑填法）
   // =========================================================================
   function renderBuyerTodayTasks() {
     const main = document.getElementById("app-main");
     const sites = STATE.wb.sites || [];
     const allAccounts = STATE.wb.ad_accounts || [];
+    const allAccountsFull = STATE.wb.ad_accounts_all || allAccounts;
     const clock = STATE.wb.clock || {};
     const blueprints = STATE.wb.battle_blueprints_1600 || [];
     const r = STATE.csvReceipt;
     const selectedUploadSiteId = (STATE.csvUploadSiteId && sites.some(s => s.site_id === STATE.csvUploadSiteId))
       ? STATE.csvUploadSiteId
       : ((sites[0] && sites[0].site_id) || "");
+    const selSiteObj = sites.find(s => s.site_id === selectedUploadSiteId) || {};
+    const defaultAttrMode = String(selSiteObj.site_status || "").toUpperCase() === "RETIRED_LEGACY" ? "LEGACY_UNBOUND" : "BOUND_VERIFIED";
 
     const renderAcctOpts = sid => {
-      const list = allAccounts.filter(a => a.site_id === sid);
-      return `<option value="">自动按表内/文件名识别${list.length ? `（本站共 ${list.length} 个活跃户）` : ""}</option>` +
-        list.map(a => `<option value="${esc(a.ad_account_id)}">${esc(a.ad_account_id)} (${esc(a.account_timezone || "UTC-8")})</option>`).join("");
+      const list = allAccountsFull.filter(a => a.site_id === sid);
+      return `<option value="">自动按表内/文件名识别${list.length ? `（本站已登记 ${list.length} 个账户）` : ""}</option>` +
+        list.map(a => `<option value="${esc(a.ad_account_id)}" data-operable="${a.account_is_operable === false ? "0" : "1"}">${esc(a.ad_account_id)} · ${esc(a.account_status_cn || a.account_status || "ACTIVE")} (${esc(a.account_timezone || "UTC-8")})</option>`).join("");
     };
 
     const renderSiteActionPlan = bp => {
@@ -1099,78 +1242,81 @@
       const unboundList = bp.unbound_reclaim_ads || [];
       const hasAnyOld = pauseList.length || scaleList.length || overCapList.length || holdTechList.length || protectedList.length || unboundList.length;
       const rules = formatSiteMetaRules(bp);
-      const prPart = Number(bp.feeder_pr_abo_usd || 0) > 0 ? ` + PR副仓 <strong>$${bp.feeder_pr_abo_usd}</strong>` : "";
+      const aiPlan = bp.ai_battle_plan || {};
+      const adsetRows = aiPlan.adset_rows || [];
+      const fourStepSop = aiPlan.four_step_meta_sop || [];
+      const isLiveAiPlan = aiPlan.engine_mode === "GEMINI_PRO_CHIEF_STRATEGIST";
+      const prPart = Number(bp.feeder_pr_abo_usd || 0) > 0 ? ` + 波多黎各副仓 <strong>$${bp.feeder_pr_abo_usd}</strong>` : "";
 
       return `
         <div class="stage-box" style="gap:14px;">
           <div class="row-between" style="flex-wrap:wrap; gap:8px;">
             <div>
-              <h2 class="section-title">第 2 步：${esc(bp.site_display_name)} (${esc(bp.site_id)}) 今日上新与预算方案</h2>
+              <h2 class="section-title">第 2 步：${esc(bp.site_display_name)} (${esc(bp.site_id)}) 今日预算排布与建组作战表</h2>
               <div class="small">
-                <strong>预算分项严格对齐：</strong>主力销量系列[赋能型广告系列预算=开] <strong>$${bp.main_cbo_70pct_usd ?? 0}</strong> + 在跑保护期组 <strong>$${bp.protected_abo_running_usd ?? 0}</strong> + 今日新建 1-1-1 测款系列 <strong>${bp.new_abo_adsets_to_create}</strong> 个 × <strong>$${bp.per_abo_adset_budget_usd}</strong> = <strong>$${bp.new_abo_total_usd ?? 0}</strong>${prPart} == 今日建议总在跑预算 <strong>$${bp.recommended_total_usd}</strong>（站点日总上限 $${bp.daily_budget_cap_usd} · 实算保本线 $${bp.breakeven_cpa_usd ?? "-"}）
+                <strong>今日预算总账（严守上限）：</strong>主力销量仓 <strong>$${bp.main_cbo_70pct_usd ?? 0}</strong> + 在跑保护期组 <strong>$${bp.protected_abo_running_usd ?? 0}</strong> + 美区新建 ABO 测图 <strong>$${bp.new_abo_total_usd ?? 0}</strong>${prPart} = 今日建议总投入 <strong>$${bp.recommended_total_usd}</strong>（站点日硬上限 <strong>$${bp.daily_budget_cap_usd}</strong> · 机动余量 $${bp.unallocated_buffer_usd ?? 0}）
               </div>
-              <div class="small muted" style="margin-top:2px;">🧭 系统结构裁决原因：${esc(bp.structure_decision_reason_cn || bp.cbo_vs_abo_answer_cn || "")}</div>
             </div>
-            <span class="${bp.has_proven_winner ? "pill-ok" : "pill-tag"}">${bp.has_proven_winner ? "已有达标赢家 · 赢家主力系列 + 1-1-1 测款系列" : "尚无达标赢家 · 仅跑 1-1-1 独立测款系列（主力系列 $0）"}</span>
-          </div>
-
-          <!-- 核心决策 3 卡 -->
-          <div class="grid-3">
-            <div class="recessed-box">
-              <div class="small muted">① 层级结构（系统自动裁决）</div>
-              <div style="font-size:15px; font-weight:700; margin:4px 0;">共跑 ${bp.campaigns_total_cnt ?? (bp.has_proven_winner ? 2 : 1)} 个【销量】系列</div>
-              <div class="small">${esc(bp.cbo_vs_abo_answer_cn || bp.structure_mode_cn || "")}</div>
-            </div>
-
-            <div class="recessed-box">
-              <div class="small muted">② 今日新建 1-1-1 独立测款系列数量</div>
-              <div style="font-size:15px; font-weight:700; margin:4px 0; color:var(--primary);">
-                点「+ 创建」建 ${bp.new_abo_adsets_to_create} 个系列（${bp.new_abo_adsets_to_create} 组 = ${bp.new_ads_to_create} 条新广告）
-              </div>
-              <div class="small">严格执行 <strong>1-1-1 一刀流（1系列 = 1广告组 = 1条广告 · 赋能型广告系列预算=关 Off）</strong>（保护期占用 ${bp.occupied_abo_slots}/${bp.max_abo_slots} 组，空出 ${bp.freed_abo_slots} 组）</div>
-            </div>
-
-            <div class="recessed-box">
-              <div class="small muted">③ 广告组单日预算填多少？</div>
-              <div style="font-size:15px; font-weight:700; margin:4px 0;">
-                网站购物 $${bp.per_abo_adset_budget_usd}/组/天 · 互动/WA $${bp.per_abo_messaging_budget_usd ?? 8}/组/天
-              </div>
-              <div class="small">${esc(bp.abo_distribution_rule_cn || "")}</div>
-              <div class="small muted" style="margin-top:4px;">📊 数据依据：${esc(bp.abo_budget_basis_cn || "")}</div>
+            <div class="chip-row">
+              <span class="${isLiveAiPlan ? "pill-ok" : "pill-tag"}">${isLiveAiPlan ? `🤖 AI 首席操盘官拍板 (${esc(aiPlan.model_used || "gemini-4-carbon")})` : "📐 动态 CPA 比例基准方案"}</span>
+              <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-regen-battle-plan="${esc(bp.site_id)}">🔄 让 AI 重算今日方案</button>
             </div>
           </div>
 
-          <!-- Facebook 广告管理工具 (+ 创建) 1:1 三层填表标准 -->
-          <div class="proposal-box small" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="recessed-box" style="line-height:1.65;">
+            <div style="font-weight:700; font-size:14px; margin-bottom:4px;">🎯 今日拍板总纲：${esc(aiPlan.headline_summary_cn || bp.structure_mode_cn || "")}</div>
+            <div class="small muted" style="white-space:pre-line;">${esc(aiPlan.dual_layer_rationale_cn || bp.structure_decision_reason_cn || "")}</div>
+          </div>
+
+          ${adsetRows.length ? `
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:185px;">所属系列与预算类型</th>
+                    <th style="width:190px;">广告组标准名称</th>
+                    <th style="width:92px;">单组日预算</th>
+                    <th style="width:105px;">定向国家</th>
+                    <th style="width:220px;">挂载素材与探针编号</th>
+                    <th>素材画面与文案核心要求（1 组只放 1 条广告）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${adsetRows.map(row => `
+                    <tr>
+                      <td><strong>${esc(row.series_and_budget_type)}</strong></td>
+                      <td class="mono small">${esc(row.adset_standard_name)}</td>
+                      <td class="mono"><strong>$${Number(row.daily_budget_usd || 0).toFixed(2)}</strong></td>
+                      <td><span class="${row.country_code === "PR" ? "pill-tag" : "pill-ok"}">${esc(row.target_geo_cn)}</span></td>
+                      <td><strong>${esc(row.creative_and_probe_cn)}</strong></td>
+                      <td class="small" style="line-height:1.6;">${renderSimpleMd(row.visual_and_copy_mandate_cn || "")}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : ""}
+
+          <!-- 2026年11月最新 Meta 广告后台三层参数逐项填法（含默认暗坑排雷） -->
+          <div class="proposal-box small" style="display:flex; flex-direction:column; gap:10px;">
             <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-              <strong>📋 《Facebook 广告管理工具（+ 创建）1:1 三层填表标准》</strong>
+              <strong>🛡️ 《2026年11月最新 Meta 广告后台三层参数逐项填法（含默认暗坑排雷）》</strong>
               ${rules.placementBadgeHtml}
             </div>
-            <div class="grid-3">
-              <div class="recessed-box">
-                <div style="font-weight:700; margin-bottom:4px;">第一层【广告系列 Campaign】</div>
-                <div>• 购买类型：<strong>竞拍</strong> → 广告系列目标：<strong>销量 (Sales)</strong>（展开选「<strong>手动销量广告系列</strong>」）</div>
-                <div>• 特殊广告类别：<strong>留空（未声明类别）</strong> · A/B 测试：<strong>关 (Off)</strong></div>
-                <div>• <strong>赋能型广告系列预算</strong>：测新图选 <strong>关 (Off)</strong>［1-1-1 一刀流］；&gt;=2 条赢家合入 1 个主力系列选 <strong>开 (On)</strong> · 竞价策略 <strong>最高数量</strong>（私域另建【互动】系列，严禁同系列混建）</div>
-              </div>
-              <div class="recessed-box">
-                <div style="font-weight:700; margin-bottom:4px;">第二层【广告组 Ad Set】</div>
-                <div>• <strong>转化发生的位置</strong>：<strong>网站 (Website)</strong> → <strong>成效目标</strong>：<strong>最大化转化量</strong></div>
-                <div>• 数据集：本站绑定 Pixel + 转化事件：<strong>购物 (Purchase)</strong> · 归因：点击后 7 天内或浏览后 1 天内</div>
-                <div>• 单日预算：<strong>$${bp.per_abo_adset_budget_usd}/天</strong> · 开始日期：美西(-8) <strong>${esc(bp.scheduled_start_time_pt || "04:00 PT")}</strong>（${esc(clock.recommended_schedule_bjt || "北京 20:00")}）· 结束日期：不勾选（长期）</div>
-                <div>• 受众：地区 <strong>美国 (United States)</strong>，点底部「<strong>切换到原始受众选项</strong>」锁年龄 <strong>${esc(rules.ageRange)} 宽放</strong>（细分定位留空）</div>
-                <div style="${rules.hasCloak ? "color:var(--error); font-weight:600;" : ""}">• 版位：${esc(rules.placementInlineCn)}</div>
-              </div>
-              <div class="recessed-box">
-                <div style="font-weight:700; margin-bottom:4px;">第三层【广告 Ad】</div>
-                <div>• 身份：本站公共主页 → 广告设置：<strong>创建广告 (Create ad)</strong> → 创意来源：<strong>手动上传 (Manual upload)</strong></div>
-                <div>• 格式：<strong>单图片或视频 (Single image or video)</strong> → 取消勾选「<strong>多广告主广告</strong>」</div>
-                <div>• 目的地（网站网址）：粘贴签发的 <code>Cxxxx</code> 追踪链接 · 粘贴 正文 / 标题 / 描述 → 行动号召选「<strong>去逛逛 (Shop Now)</strong>」</div>
-                <div style="color:var(--error); font-weight:600;">• 「进阶赋能型创意 (Advantage+ creative)」全部 AI 增强项手动关掉 (Off)（防 AI 扩图/改字篡改瓶贴触发拒登）· 网址参数留空</div>
-              </div>
+            <div class="small muted">新建销量（Sales）广告时，请逐项核对「赋能型广告系列预算」、「转化发生的位置」、「成效目标」、「切换到原始受众选项 / 受众控制」、「手动版位」、取消「多广告主广告」、行动号召「去逛逛」，并进右上角高级预览关掉「进阶赋能型创意」下的「网站精选」（防爬斗篷白页穿帮）：</div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:10px;">
+              ${fourStepSop.map(st => `
+                <div class="recessed-box" style="line-height:1.65;">
+                  <div class="row-between" style="gap:6px; margin-bottom:4px;">
+                    <div style="font-weight:700;">${esc(st.step_no)} ${esc(st.title_cn)}</div>
+                  </div>
+                  ${st.sub_badge_cn ? `<div class="small" style="color:var(--error); font-weight:600; margin-bottom:4px;">${esc(st.sub_badge_cn)}</div>` : ""}
+                  <div class="small">${renderSimpleMd(st.body_cn || "")}</div>
+                </div>
+              `).join("")}
             </div>
-            <div class="row-between" style="flex-wrap:wrap; gap:8px; padding-top:4px; border-top:1px dashed var(--stroke-default);">
-              <div>推荐命名：<code class="mono">${esc((bp.naming_template_cn || "ABO_US_Cxxxx").split("（")[0])}</code>（把领到的 <code>Cxxxx</code> 写进广告名或系列名即自动归因）</div>
+            <div class="row-between" style="flex-wrap:wrap; gap:8px; padding-top:6px; border-top:1px dashed var(--stroke-default);">
+              <div class="small muted">操作顺序：先在【素材解析与改优】验图拿三槽位文案 → 去【生成投放链接】签发 <code>?cr=C000x</code> 专属链接 → 按上表进 Meta 后台建组</div>
               <div class="chip-row">
                 <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-go-tab="creative_lab">1. 去【素材解析与改优】验图改图 →</button>
                 <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-go-tab="issue_link">2. 去【生成投放链接】领 Cxxxx →</button>
@@ -1189,7 +1335,10 @@
                     ${pauseList.map(x => `
                       <tr>
                         <td><span class="pill-err">🛑 立即关停止损</span></td>
-                        <td class="mono small">${esc(x.ad_account_id || "-")}</td>
+                        <td class="mono small">
+                          <div>${esc(x.ad_account_id || "-")}</div>
+                          ${x.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(x.ad_account_id)}" data-site-id="${esc(bp.site_id)}">标记该户已封/停用</button>` : ""}
+                        </td>
                         <td><strong>${esc(x.ad_name)}</strong>${x.global_cr_id ? ` <span class="muted mono">(${esc(x.global_cr_id)})</span>` : ""}</td>
                         <td class="mono">$${Number(x.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">${esc(x.verdict_badge_cn)} — 立即在对应广告账户后台关停，腾出预算槽位</td>
@@ -1198,7 +1347,10 @@
                     ${scaleList.map(w => `
                       <tr>
                         <td><span class="pill-ok">🚀 盈利稳产/扩量</span></td>
-                        <td class="mono small">${esc(w.ad_account_id || "-")}</td>
+                        <td class="mono small">
+                          <div>${esc(w.ad_account_id || "-")}</div>
+                          ${w.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(w.ad_account_id)}" data-site-id="${esc(bp.site_id)}">标记该户已封/停用</button>` : ""}
+                        </td>
                         <td><strong>${esc(w.global_cr_id)}</strong></td>
                         <td class="mono">$${Number(w.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">${w.paid_orders_cnt > 0 ? `已成交 ${w.paid_orders_cnt} 单（单均 $${w.realized_cpa_usd ?? "-"} <= 保本线 $${w.breakeven_cpa_usd ?? "-"}）` : `单次高意向成本 $${w.cpqi_usd ?? "-"} 达标`} — 主力销量系列预算设为 <strong>$${bp.main_cbo_70pct_usd}/天</strong></td>
@@ -1207,7 +1359,10 @@
                     ${overCapList.map(c => `
                       <tr>
                         <td><span class="pill-warn">⚠️ 禁加预算·降本</span></td>
-                        <td class="mono small">${esc(c.ad_account_id || "-")}</td>
+                        <td class="mono small">
+                          <div>${esc(c.ad_account_id || "-")}</div>
+                          ${c.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(c.ad_account_id)}" data-site-id="${esc(bp.site_id)}">标记该户已封/停用</button>` : ""}
+                        </td>
                         <td><strong>${esc(c.global_cr_id)}</strong></td>
                         <td class="mono">$${Number(c.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">${esc(c.verdict_badge_cn)} — 获客成本已高于保本线，严禁继续加预算，建议下调预算并用新图接替</td>
@@ -1216,7 +1371,10 @@
                     ${holdTechList.map(h => `
                       <tr>
                         <td><span class="pill-warn">⚡ 别关·先查网站</span></td>
-                        <td class="mono small">${esc(h.ad_account_id || "-")}</td>
+                        <td class="mono small">
+                          <div>${esc(h.ad_account_id || "-")}</div>
+                          ${h.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(h.ad_account_id)}" data-site-id="${esc(bp.site_id)}">标记该户已封/停用</button>` : ""}
+                        </td>
                         <td><strong>${esc(h.ad_name)}</strong></td>
                         <td class="mono">$${Number(h.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">点击进站率仅 ${h.clean_visit_rate_pct}%（&lt;75%），疑似落地页加载慢或斗篷误拦，先找技术排查</td>
@@ -1234,7 +1392,10 @@
                     ${unboundList.slice(0, 5).map(u => `
                       <tr>
                         <td><span class="pill-muted">🔗 补绑 Cxxxx 码</span></td>
-                        <td class="mono small">${esc(u.ad_account_id || "-")}</td>
+                        <td class="mono small">
+                          <div>${esc(u.ad_account_id || "-")}</div>
+                          ${u.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(u.ad_account_id)}" data-site-id="${esc(bp.site_id)}">标记该户已封/停用</button>` : ""}
+                        </td>
                         <td><strong>${esc(u.ad_name)}</strong></td>
                         <td class="mono">$${Number(u.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">名称中未包含 Cxxxx 追踪码，请去【生成投放链接】页底部归位或把编码补进名称</td>
@@ -1243,7 +1404,8 @@
                   </tbody>
                 </table>
               </div>
-            ` : `<div class="recessed-box small muted">当前暂无在跑计划记录；上传上方昨日 Meta CSV 后，这里会自动列出每条在跑计划所属账户及该关、该留还是加预算。</div>`}
+            ` : `<div class="recessed-box small muted">当前无在投活户待执行计划（已封禁/停用死户已自动熔断免操作）。</div>`}
+            ${renderDeadAccountResurrectionsHtml(bp.dead_account_resurrections || [], false)}
           </div>
         </div>
       `;
@@ -1260,10 +1422,10 @@
           <span class="pill-tag">${esc(clock.pt_display || "")} · ${esc(clock.bjt_display || "")}</span>
         </div>
 
-        <form id="form-csv-upload" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px; align-items:end;">
+        <form id="form-csv-upload" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:10px; align-items:end;">
           <div class="field">
             <label>所属站点</label>
-            <select class="input" name="site_id" id="sel-task-site-id">${sites.map(s => `<option value="${esc(s.site_id)}" ${s.site_id === selectedUploadSiteId ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}</select>
+            <select class="input" name="site_id" id="sel-task-site-id">${sites.map(s => `<option value="${esc(s.site_id)}" data-site-status="${esc(s.site_status || "ACTIVE")}" ${s.site_id === selectedUploadSiteId ? "selected" : ""}>${esc(s.site_display_name)}${s.site_status === "RETIRED_LEGACY" ? " (老站基线)" : ""}</option>`).join("")}</select>
           </div>
           <div class="field">
             <label>所属广告账户（可选）</label>
@@ -1277,20 +1439,61 @@
             </select>
           </div>
           <div class="field">
+            <label>数据归因模式</label>
+            <select class="input" name="attribution_mode" id="sel-task-attr-mode">
+              <option value="BOUND_VERIFIED" ${defaultAttrMode === "BOUND_VERIFIED" ? "selected" : ""}>新站探针闭环数据（已绑 ?cr=Cxxxx）</option>
+              <option value="LEGACY_UNBOUND" ${defaultAttrMode === "LEGACY_UNBOUND" ? "selected" : ""}>老站未绑码历史基线数据（无 Cxxxx 探针，仅算水位与正向赢家）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>所属广告账户当前状态</label>
+            <select class="input" name="account_status" id="sel-task-acct-status">
+              <option value="AUTO" selected>智能识别（已封户或&gt;5天旧表自动归为只读死户）</option>
+              <option value="ACTIVE">正常在投可操作（ACTIVE）</option>
+              <option value="LEGACY_READONLY">已封户 / 历史停用死户（BANNED / LEGACY_READONLY — 仅作数据复盘，禁出调户建议）</option>
+              <option value="BANNED">明确标记为封禁死户（BANNED — 自动豁免待办考核）</option>
+            </select>
+          </div>
+          <div class="field">
             <label>选择 Meta CSV / XLSX 原文件</label>
-            <input class="input" type="file" name="file" accept=".csv,.xlsx,.tsv" required>
+            <input class="input" type="file" name="file" id="inp-task-csv-file" accept=".csv,.xlsx,.tsv" required>
           </div>
           <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:38px;">上传 CSV 并生成今日方案</button>
         </form>
 
         <details class="small" style="margin-top:4px;">
-          <summary style="cursor:pointer; color:var(--text-secondary); font-weight:500;">可选：同步独立站访客与订单（只读桥拉取 / 离线包导入）</summary>
-          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px;">
-            <button type="button" id="btn-pull-store-bridge" class="lumi-btn lumi-btn--tonal lumi-btn--small">一键拉取当前站点访客与订单</button>
-            <form id="form-store-export" style="display:flex; gap:6px; align-items:center;">
-              <input class="input" type="file" name="file" accept=".json,.csv" required style="width:220px; font-size:12px; padding:4px;">
-              <button type="submit" class="lumi-btn lumi-btn--small">导入离线包</button>
-            </form>
+          <summary style="cursor:pointer; color:var(--text-secondary); font-weight:500;">可选：同步独立站访客与订单 / 批量归档本站历史死户</summary>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <button type="button" id="btn-pull-store-bridge" class="lumi-btn lumi-btn--tonal lumi-btn--small">一键拉取当前站点访客与订单</button>
+              <form id="form-store-export" style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <select class="input" name="attribution_mode" style="width:auto; font-size:12px; padding:4px 8px;">
+                  <option value="BOUND_VERIFIED" ${defaultAttrMode === "BOUND_VERIFIED" ? "selected" : ""}>新站探针闭环订单</option>
+                  <option value="LEGACY_UNBOUND" ${defaultAttrMode === "LEGACY_UNBOUND" ? "selected" : ""}>老站历史基线订单（仅算热销SKU/AOV/通道率）</option>
+                </select>
+                <input class="input" type="file" name="file" accept=".json,.csv" required style="width:210px; font-size:12px; padding:4px;">
+                <button type="submit" class="lumi-btn lumi-btn--small">导入离线包</button>
+              </form>
+            </div>
+            ${allAccountsFull.length ? `
+              <div class="recessed-box" style="gap:6px;">
+                <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                  <strong>⚡ 批量归档本站历史死户 / 老站（勾选后 5 秒熔断全部关停建议）：</strong>
+                  <div class="chip-row">
+                    <label><input type="checkbox" id="chk-buyer-batch-legacy" checked> 同步标为老站未绑码基线 (LEGACY_UNBOUND)</label>
+                    <button type="button" id="btn-buyer-batch-archive" class="lumi-btn lumi-btn--danger lumi-btn--small">批量归档勾选死户</button>
+                  </div>
+                </div>
+                <div class="chip-row">
+                  ${allAccountsFull.map(a => `
+                    <label class="pill-tag mono" style="cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                      <input type="checkbox" class="chk-buyer-acct-batch" value="${esc(a.ad_account_id)}" ${a.account_is_operable === false ? "" : ""}>
+                      ${esc(a.ad_account_id)} (${esc(a.account_status_cn || a.account_status)})
+                    </label>
+                  `).join("")}
+                </div>
+              </div>
+            ` : ""}
           </div>
         </details>
 
@@ -1311,11 +1514,67 @@
       STATE.csvUploadSiteId = e.target.value;
       const acctSel = document.getElementById("sel-task-ad-account-id");
       if (acctSel) acctSel.innerHTML = renderAcctOpts(e.target.value);
+      const sObj = sites.find(s => s.site_id === e.target.value);
+      const attrSel = document.getElementById("sel-task-attr-mode");
+      if (attrSel && String(sObj?.site_status || "").toUpperCase() === "RETIRED_LEGACY") {
+        attrSel.value = "LEGACY_UNBOUND";
+      }
+    });
+
+    document.getElementById("sel-task-ad-account-id")?.addEventListener("change", e => {
+      const opt = e.target.selectedOptions?.[0];
+      const stSel = document.getElementById("sel-task-acct-status");
+      if (opt && opt.dataset.operable === "0" && stSel) {
+        stSel.value = "LEGACY_READONLY";
+      }
+    });
+
+    document.getElementById("inp-task-csv-file")?.addEventListener("change", e => {
+      const file = e.target.files?.[0];
+      if (!file || !/\.csv$/i.test(file.name)) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const txt = String(reader.result || "");
+        const dates = txt.match(/20\d{2}-\d{2}-\d{2}/g) || [];
+        if (!dates.length) return;
+        const maxD = dates.sort().slice(-1)[0];
+        const ageDays = (Date.now() - Date.parse(maxD + "T12:00:00Z")) / 86400000;
+        const chosenAcc = document.getElementById("sel-task-ad-account-id")?.value || "";
+        const knownActive = allAccountsFull.some(a => a.ad_account_id === chosenAcc && a.account_is_operable !== false);
+        const stSel = document.getElementById("sel-task-acct-status");
+        if (ageDays > 5 && !knownActive && stSel) {
+          stSel.value = "LEGACY_READONLY";
+        }
+      };
+      reader.readAsText(file.slice(0, 8192));
+    });
+
+    document.getElementById("btn-buyer-batch-archive")?.addEventListener("click", async () => {
+      const ids = Array.from(main.querySelectorAll(".chk-buyer-acct-batch:checked")).map(c => c.value);
+      if (!ids.length) { toast("请先勾选要归档的历史死户"); return; }
+      const markLeg = Boolean(document.getElementById("chk-buyer-batch-legacy")?.checked);
+      try {
+        const res = await api("/api/ad-accounts/batch-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ad_account_ids: ids,
+            account_status: "LEGACY_READONLY",
+            mark_legacy_unbound: markLeg,
+            status_reason: "批量归档历史停用死户",
+          }),
+        });
+        await refreshWorkbenchData();
+        toast(`已批量归档 ${res.updated_count} 个历史死户，已熔断全部无效关停建议`);
+        renderBuyerTodayTasks();
+      } catch (err) { toast(err.message); }
     });
 
     main.querySelectorAll("[data-go-tab]").forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.goTab));
     });
+    bindBattlePlanRegenButtons(main);
+    bindMarkAccountDeadButtons(main);
 
     document.getElementById("form-csv-upload").addEventListener("submit", async e => {
       e.preventDefault();
@@ -1365,7 +1624,11 @@
   function renderCreativeLab() {
     const main = document.getElementById("app-main");
     const sites = STATE.wb.sites || [];
-    const crs = STATE.wb.creatives_vault || [];
+    const crs = (STATE.wb.creatives_vault || []).filter(c => {
+      const am = String(c.attribution_mode || "").toUpperCase();
+      const lc = String(c.lifecycle_state || "").toUpperCase();
+      return am !== "LEGACY_UNBOUND" && lc !== "LEGACY_ARCHIVED";
+    });
     const res = STATE.labLastResult;
 
     main.innerHTML = `
@@ -1381,6 +1644,7 @@
         ${[
           ["PRE_LAUNCH_DRAFT", "传图核验 & 获取 AI 改图指令（对比同行爆款）"],
           ["LIVE_CREATIVE_DIAGNOSIS", "在投老素材复诊（结合实盘花费与转化找问题）"],
+          ["COMPETITOR_TEARDOWN", "🔬 竞品素材 20 维深度拆解 & 策略合成"],
         ].map(([k, lbl]) => `<button type="button" class="lumi-segmented-btn ${STATE.labMode === k ? "is-active" : ""}" data-lab-mode="${k}">${lbl}</button>`).join("")}
       </div>
 
@@ -1412,8 +1676,8 @@
           ` : ""}
 
           <div class="field">
-            <label>${STATE.labMode === "LIVE_CREATIVE_DIAGNOSIS" ? "上传新改对比图（可选，不传则读取该素材原图）" : "上传待审图片"}</label>
-            <input class="input" type="file" name="file" accept="image/*" ${STATE.labMode === "PRE_LAUNCH_DRAFT" ? "required" : ""}>
+            <label>${STATE.labMode === "LIVE_CREATIVE_DIAGNOSIS" ? "上传新改对比图（可选，不传则读取该素材原图）" : (STATE.labMode === "COMPETITOR_TEARDOWN" ? "上传同行广告原图 / 截图" : "上传待审图片")}</label>
+            <input class="input" type="file" name="file" accept="image/*" ${STATE.labMode !== "LIVE_CREATIVE_DIAGNOSIS" ? "required" : ""}>
           </div>
           <div class="field">
             <label>草稿主文案（可选，留空则自动生成 3 套现成文案）</label>
@@ -1592,11 +1856,46 @@
             <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-pick-copy-idx="${idx}">用这套文案去生成投放链接 →</button>
           </div>
         </div>
-        <div class="small"><strong>主文案：</strong>${esc(c.primary_text)}</div>
-        <div class="small"><strong>标题：</strong>${esc(c.headline_text)}</div>
+        <div class="small" style="white-space:pre-wrap; line-height:1.55; margin-top:4px;"><strong>四段式主文案：</strong>\n${esc(c.primary_text)}</div>
+        <div class="small" style="margin-top:4px;"><strong>标题：</strong>${esc(c.headline_text)}</div>
         <div class="small muted"><strong>副标题：</strong>${esc(c.description_text)}</div>
       </div>
     `).join("");
+
+    const td20 = r.twenty_dim_teardown || {};
+    const tdEntries = Object.entries(td20);
+    const twentyDimHtml = tdEntries.length ? `
+      <div class="recessed-box" style="border:1px solid #cbd5e1; gap:6px;">
+        <div class="row-between">
+          <strong>🔬 20 维抗划走心理与漏斗定位拆解</strong>
+          <span class="pill-tag">${esc(td20["适合投放阶段"] || "TOF / BOF")}</span>
+        </div>
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:6px;">
+          ${["Hook类型", "Hook抗划走原因", "本质卖点", "是否排除某类人群", "是否具备问题证明结果结构", "CTA类型"].filter(k => td20[k]).map(k => `
+            <div class="mem-item small" style="padding:6px 8px;">
+              <div class="muted" style="font-size:11px;">${esc(k)}</div>
+              <div style="font-weight:600; margin-top:2px;">${esc(td20[k])}</div>
+            </div>
+          `).join("")}
+        </div>
+        <details class="small" style="margin-top:4px;">
+          <summary style="cursor:pointer; color:var(--primary); font-weight:600;">展开查看完整 20 维定性拆解表 (${tdEntries.length} 项)</summary>
+          <div class="table-wrap" style="margin-top:6px;">
+            <table class="data-table">
+              <thead><tr><th style="width:170px;">拆解维度</th><th>深度定性判断</th></tr></thead>
+              <tbody>${tdEntries.map(([k, v]) => `<tr><td><strong>${esc(k)}</strong></td><td>${esc(String(v))}</td></tr>`).join("")}</tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    ` : "";
+
+    const strategyMdHtml = r.strategy_report_md ? `
+      <details class="recessed-box" ${r.scene_mode === "COMPETITOR_TEARDOWN" ? "open" : ""} style="border:1px solid #bfdbfe;">
+        <summary style="cursor:pointer; font-weight:700; color:var(--primary);">📑 查看可迁移创意公式与 TOF / MOF / BOF 策略报告</summary>
+        <div class="small" style="margin-top:8px; line-height:1.65;">${renderSimpleMd(r.strategy_report_md)}</div>
+      </details>
+    ` : "";
 
     return `
       <!-- 1. 一句话重点结论 -->
@@ -1623,6 +1922,9 @@
             : `<div class="small muted">• 未发现明显硬伤，可直接选用下方文案投放</div>`}
         </div>
       </div>
+
+      ${twentyDimHtml}
+      ${strategyMdHtml}
 
       <!-- 3. 同行长寿真图与原文案并排比对 -->
       ${peers.length ? `
@@ -1676,103 +1978,232 @@
   }
 
   // =========================================================================
-  // BUYER TAB 4: 生成投放链接（最终合规检查 + 独立站签发 + 04:00 PT 排期）
+  // BUYER TAB 4: 生成投放链接（1:1 对齐独立站 pc-buyer-ads + 3秒防封红线 + 我的素材链接 + 线上未登记广告归位）
   // =========================================================================
+  function decodeHtmlEntities(str) {
+    return String(str || "")
+      .replace(/&amp;/gi, "&")
+      .replace(/&#038;/g, "&")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#039;/g, "'")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">");
+  }
+
+  function buildGroupedLandingSelectOptions(landingPages, selectedUrl, keywordFilter = "") {
+    const kw = String(keywordFilter || "").trim().toLowerCase();
+    const list = (landingPages || []).filter(lp => {
+      if (!lp || !lp.url) return false;
+      if (!kw) return true;
+      const hay = `${decodeHtmlEntities(lp.label)} ${lp.url} ${lp.value || ""}`.toLowerCase();
+      return hay.includes(kw);
+    });
+    if (!list.length) {
+      return `<option value="">未匹配到包含 "${esc(keywordFilter)}" 的落地页（请清空搜索词）</option>`;
+    }
+
+    let effSelected = String(selectedUrl || "").trim();
+    if (!effSelected || !list.some(lp => lp.url === effSelected)) {
+      const bestHit = list.find(lp => String(lp.type || "").toUpperCase() === "CATEGORY" && (String(lp.value || "").toLowerCase() === "bestselling" || String(lp.url || "").toLowerCase().includes("bestselling")));
+      const catHit = list.find(lp => String(lp.type || "").toUpperCase() === "CATEGORY");
+      effSelected = (bestHit && bestHit.url) || (catHit && catHit.url) || list[0].url;
+    }
+
+    const homes = list.filter(lp => String(lp.type || "").toUpperCase() === "HOME");
+    const cats = list.filter(lp => String(lp.type || "").toUpperCase() === "CATEGORY");
+    const prods = list.filter(lp => String(lp.type || "").toUpperCase() === "PRODUCT");
+    const others = list.filter(lp => !["HOME", "CATEGORY", "PRODUCT"].includes(String(lp.type || "").toUpperCase()));
+
+    const renderOpt = lp => {
+      const lbl = decodeHtmlEntities(lp.label || lp.url);
+      return `<option value="${esc(lp.url)}" ${lp.url === effSelected ? "selected" : ""}>${esc(lbl)}</option>`;
+    };
+
+    let html = homes.map(renderOpt).join("");
+    if (cats.length) {
+      html += `<optgroup label="专辑页 (${cats.length})">${cats.map(renderOpt).join("")}</optgroup>`;
+    }
+    if (prods.length) {
+      html += `<optgroup label="商品页 (${prods.length})">${prods.map(renderOpt).join("")}</optgroup>`;
+    }
+    if (others.length) {
+      html += `<optgroup label="其他页面 (${others.length})">${others.map(renderOpt).join("")}</optgroup>`;
+    }
+    return html;
+  }
+
   function renderIssueLinkPage() {
     const main = document.getElementById("app-main");
     const sites = STATE.wb.sites || [];
+    STATE.siteOptionsCache = STATE.siteOptionsCache || {};
+    if (STATE.wb.selected_site_id && STATE.wb.store_link_options) {
+      STATE.siteOptionsCache[STATE.wb.selected_site_id] = STATE.wb.store_link_options;
+    }
+
     const pre = STATE.linkPrefill || {};
     const audit = STATE.linkDraftAudit;
     const issued = STATE.linkIssuedResult;
-    const wilds = STATE.wb.leaderboard?.wild_ads || [];
-    const crs = STATE.wb.creatives_vault || [];
+    const crs = (STATE.wb.creatives_vault || []).filter(c => {
+      const am = String(c.attribution_mode || "").toUpperCase();
+      const lc = String(c.lifecycle_state || "").toUpperCase();
+      return am !== "LEGACY_UNBOUND" && lc !== "LEGACY_ARCHIVED";
+    });
     const clock = STATE.wb.clock || {};
     const hr = STATE.wb.horse_race || {};
     const enums = hr.feature_enums || {};
     const prodLines = enums.l1_product_lines || ["多肽工厂全目录", "冻干瓶组合套盒", "高纯度定制批发", "代谢与修复专项"];
     const offerStructs = enums.l1_offer_structures || ["阶梯批发报价", "首单试样包", "免邮/包清关门槛", "纯工厂实力背书"];
     const targetTiers = enums.l1_target_tiers || ["诊所/实验室 B2B", "批发二道经销商", "C端零售自用"];
-    const activeSiteId = (issued && issued.meta_ads_setup_card?.site_id) || (audit && audit.site_id) || pre.site_id || (sites[0] && sites[0].site_id) || "";
-    const activeSiteObj = (issued && issued.meta_ads_setup_card) || (audit && audit.meta_ads_setup_card) || sites.find(s => s.site_id === activeSiteId) || {};
+
+    const activeSiteId = pre.site_id || (issued && issued.meta_ads_setup_card?.site_id) || (audit && audit.site_id) || STATE.wb.selected_site_id || (sites[0] && sites[0].site_id) || "";
+    const activeSiteRow = sites.find(s => s.site_id === activeSiteId) || {};
+    const activeSiteObj = (issued && issued.meta_ads_setup_card) || (audit && audit.meta_ads_setup_card) || activeSiteRow || {};
     const activeRules = formatSiteMetaRules(activeSiteObj);
-    const issuedPrimary = (issued && issued.primary_text) || pre.primary_text || "";
+
+    const curOpts = STATE.siteOptionsCache[activeSiteId] || (audit && audit.site_id === activeSiteId ? audit.link_options : null) || STATE.wb.store_link_options || {};
+    if (activeSiteId && !STATE.siteOptionsCache[activeSiteId] && !STATE._loadingSiteOpts) {
+      STATE._loadingSiteOpts = activeSiteId;
+      api(`/api/store/${encodeURIComponent(activeSiteId)}/link-options`)
+        .then(res => {
+          STATE.siteOptionsCache[activeSiteId] = res;
+          STATE._loadingSiteOpts = null;
+          if (STATE.activeTab === "issue_link") renderIssueLinkPage();
+        })
+        .catch(() => { STATE._loadingSiteOpts = null; });
+    }
+
+    const vCat = curOpts.vocab_catalog || {};
+    const hookOpts = (vCat.hook && vCat.hook.length)
+      ? vCat.hook
+      : (curOpts.hooks || ["检测报告", "价格", "发货速度", "提问式"]).map(x => ({ value: x, label: x }));
+    const fmtOpts = (vCat.fmt && vCat.fmt.length)
+      ? vCat.fmt
+      : (curOpts.formats || ["视频", "单图", "轮播", "用户视角"]).map(x => ({ value: x, label: x }));
+    const angleOpts = (vCat.angle && vCat.angle.length)
+      ? vCat.angle
+      : (curOpts.selling_points || ["纯度", "价格", "信任", "品类齐全"]).map(x => ({ value: x, label: x }));
+    const langOpts = (vCat.lang && vCat.lang.length)
+      ? vCat.lang
+      : (curOpts.languages || ["英文", "西班牙文"]).map(x => ({ value: x, label: x }));
+
+    const isVideoKind = pre.media_kind_ui === "VIDEO";
+    const defaultFmtVal = isVideoKind
+      ? ((fmtOpts.find(o => o.value === "vid" || o.label.includes("视频")) || fmtOpts[0] || {}).value || "vid")
+      : ((fmtOpts.find(o => o.value === "img" || o.label.includes("单图")) || fmtOpts[0] || {}).value || "img");
+
+    const curHook = pre.hook_tag || (hookOpts[0] && hookOpts[0].value) || "";
+    const curFmt = pre.format_tag || defaultFmtVal;
+    const curAngle = pre.selling_point_tag || (angleOpts[0] && angleOpts[0].value) || "";
+    const curLang = pre.lang_tag !== undefined ? pre.lang_tag : ((langOpts[0] && langOpts[0].value) || "en");
+    const curLandingUrl = pre.landing_url || curOpts.default_landing_url || "";
+    const landingPages = curOpts.landing_pages || [];
+
+    const issuedPrimary = (issued && issued.primary_text && !String(issued.primary_text).startsWith("(独立站生链素材")) ? issued.primary_text : (pre.primary_text || "");
     const issuedHeadline = (issued && issued.headline_text) || pre.headline_text || "";
     const issuedDesc = (issued && issued.description_text) || pre.description_text || "";
     const issuedCta = (issued && issued.call_to_action) || "去逛逛 (Shop Now)";
+    const copyExpanded = Boolean(pre.primary_text || pre.headline_text || pre.lab_analysis_id);
+
+    // Filter creatives (strictly current store domain, excluding retired LEGACY_UNBOUND archives!) & merge live WP unregistered_ads
+    const cleanActiveDom = String(activeSiteRow.active_clean_domain || "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+    const siteCreatives = crs.filter(c => {
+      if (c.site_id !== activeSiteId || !c.store_cr_code) return false;
+      if (String(c.attribution_mode || "").toUpperCase() === "LEGACY_UNBOUND") return false;
+      if (String(c.lifecycle_state || "").toUpperCase() === "LEGACY_ARCHIVED") return false;
+      const tUrl = String(c.tracking_url || "").toLowerCase();
+      if (tUrl && cleanActiveDom && !cleanActiveDom.endsWith(".local") && !tUrl.includes(cleanActiveDom)) return false;
+      return true;
+    });
+    const localWilds = (STATE.wb.leaderboard?.wild_ads || []).filter(w => !activeSiteId || w.site_id === activeSiteId);
+    const siteAlerts = activeSiteRow.bridge_alerts || {};
+    const remoteUnreg = (siteAlerts.unregistered_ads || []).map(u => ({
+      source: "独立站实时捕获",
+      site_id: activeSiteId,
+      ad_id: u.ad_id || "",
+      ad_name: u.ad_name || "(独立站未登记广告)",
+      clicks: u.clicks || 0,
+      visitors: u.visitors || 0,
+      first_seen_ms: u.first_seen_ms || null,
+      spend_usd: null,
+    }));
+    const remoteMissing = (siteAlerts.missing_param_ads || []).map(m => ({
+      source: "疑似漏填链接参数",
+      site_id: activeSiteId,
+      ad_id: m.ad_id || "",
+      ad_name: m.ad_name || "(有点击无进站参数)",
+      clicks: m.clicks || 0,
+      visitors: m.visitors || 0,
+      first_seen_ms: null,
+      spend_usd: null,
+    }));
+    const seenAdKeys = new Set();
+    const mergedUnregAds = [];
+    [...remoteUnreg, ...remoteMissing, ...localWilds.map(w => ({
+      source: "本地Meta导表",
+      site_id: w.site_id,
+      ad_id: w.ad_id || "",
+      ad_name: w.ad_name || w.campaign_name_raw || "",
+      clicks: w.link_clicks || 0,
+      visitors: 0,
+      first_seen_ms: null,
+      spend_usd: w.spend_usd,
+    }))].forEach(item => {
+      const key = `${item.site_id}::${item.ad_id || item.ad_name}`;
+      if (!seenAdKeys.has(key) && (item.ad_id || item.ad_name)) {
+        seenAdKeys.add(key);
+        mergedUnregAds.push(item);
+      }
+    });
 
     main.innerHTML = `
       <div class="banner-info">
         <div>
-          <strong>新测广告 1:1 排期提醒：美西 04:00 PT（${esc(clock.recommended_schedule_bjt || "北京 20:00")}）启动 · 新建 1-1-1 独立【销量】系列（赋能型广告系列预算 = 关 Off · 1组 = 1条广告）</strong>
-          <div class="small muted">通过 3 秒合规检查（防撞图 + 禁针头/药名）后，签发专属追踪链接与标准名称（把 <code>Cxxxx</code> 放进系列名或广告名即自动归因）。</div>
+          <strong>上传素材，生成投放链接（1:1 同步独立站词表与 ${landingPages.length || 103} 个落地页白名单 · 自动过 3 秒画面防封红线）</strong>
+          <div class="small muted">一个素材一条链接：无论投到多少个广告系列或广告组，都粘贴同一条链接，数据自动按 <code>Cxxxx</code> 素材汇总。建议排期：美西 04:00 PT（${esc(clock.recommended_schedule_bjt || "北京 20:00")}）启动。</div>
         </div>
-        <span class="pill-ok">3 秒合规检查 + 独立站生链</span>
+        <div class="chip-row">
+          <button type="button" id="btn-issue-sync-store" class="lumi-btn lumi-btn--tonal lumi-btn--small">🔄 同步本店最新素材与未登记广告</button>
+        </div>
       </div>
 
       <div class="split-grid">
         <form id="form-pre-audit" class="stage-box">
-          <span class="sub-title">第 1 步：10 秒勾选 L1 业务真值 + 提交定稿图过 3 秒合规检查</span>
-          <div class="form-grid">
-            <div class="field">
-              <label>投放站点</label>
-              <select class="input" name="site_id" id="sel-issue-site-id">
-                ${sites.map(s => `<option value="${esc(s.site_id)}" ${pre.site_id === s.site_id ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
-              </select>
-            </div>
-            <div class="field">
-              <label>目标市场</label>
-              <select class="input" name="target_country">
-                <option value="US" ${pre.target_country === "US" ? "selected" : ""}>US 美国 (United States)</option>
-                <option value="PR" ${pre.target_country === "PR" ? "selected" : ""}>PR 波多黎各 (Puerto Rico)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>广告设置与格式（Meta 广告层）</label>
-              <select class="input" name="post_format">
-                <option value="SINGLE_IMAGE_VIDEO" ${(!pre.post_format || pre.post_format === "SINGLE_IMAGE_VIDEO" || pre.post_format === "LINK_CARD") ? "selected" : ""}>创建广告 · 手动上传 · 单图片或视频（标准）</option>
-                <option value="EXISTING_POST" ${pre.post_format === "EXISTING_POST" ? "selected" : ""}>使用现有帖子（输入 Post ID 锁赞评）</option>
-                <option value="CAROUSEL" ${pre.post_format === "CAROUSEL" ? "selected" : ""}>创建广告 · 轮播（Carousel）</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>行动号召 (Call to action)</label>
-              <select class="input" name="call_to_action" id="sel-issue-cta">
-                <option value="SHOP_NOW" ${(!pre.call_to_action || pre.call_to_action === "SHOP_NOW") ? "selected" : ""}>去逛逛 (Shop Now)（标准直购）</option>
-                <option value="LEARN_MORE" ${pre.call_to_action === "LEARN_MORE" ? "selected" : ""}>了解更多 (Learn More)</option>
-                <option value="ORDER_NOW" ${pre.call_to_action === "ORDER_NOW" ? "selected" : ""}>立即下单 (Order Now)</option>
-              </select>
-            </div>
-            <div class="field" style="grid-column:1 / -1;">
-              <label>公共主页名称（身份 Identity）</label>
-              <input class="input" name="page_name_used" value="Official Lab Supply" required>
-            </div>
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <span class="sub-title">上传素材，生成投放链接</span>
+            <span class="small mono muted">对客品牌：<strong>${esc(activeSiteRow.current_brand_name || "VialCove")}</strong> (${activeSiteRow.enforce_exclusive_brand ? "🔒独立蓝V" : "共牌"}) · Meta域名：${esc(curOpts.domain || activeSiteRow.active_clean_domain || "")}</span>
           </div>
 
-          <div class="recessed-box" style="gap:8px;">
-            <div class="small" style="font-weight:600;">L1 人工业务真值（4 项必选结构标签）：</div>
-            <div class="form-grid">
-              <div class="field">
-                <label>1. 主推产品线 (product_line)</label>
-                <select class="input" name="l1_product_line">
-                  ${prodLines.map(x => `<option value="${esc(x)}" ${pre.l1_product_line === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
-                </select>
+          ${pre.from_ad_id ? `
+            <div class="proposal-box small" style="background:#fef3c7; border-color:#f59e0b;">
+              <div class="row-between">
+                <div>
+                  <strong>📌 补传素材：广告 <span class="mono">${esc(pre.from_ad_id)}</span></strong>
+                  <div class="muted">上传并生成链接后，这条广告之前的访客与订单数据会自动归到新生成的素材编号下。</div>
+                </div>
+                <button type="button" id="btn-clear-from-ad" class="lumi-btn lumi-btn--small">取消补传</button>
               </div>
-              <div class="field">
-                <label>2. 报价利益点 (offer_structure)</label>
-                <select class="input" name="l1_offer_structure">
-                  ${offerStructs.map(x => `<option value="${esc(x)}" ${pre.l1_offer_structure === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
-                </select>
+              <input type="hidden" name="from_ad_id" value="${esc(pre.from_ad_id)}">
+            </div>
+          ` : ""}
+
+          <div class="form-grid">
+            <div class="field">
+              <label>投放店铺</label>
+              <select class="input" name="site_id" id="sel-issue-site-id">
+                ${sites.map(s => `<option value="${esc(s.site_id)}" ${activeSiteId === s.site_id ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label>素材类型</label>
+              <div class="chip-row" style="padding-top:4px;">
+                <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                  <input type="radio" name="media_kind_ui" value="IMAGE" ${!isVideoKind ? "checked" : ""}> <strong>图文素材</strong><span class="muted">（单图、轮播）</span>
+                </label>
+                <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                  <input type="radio" name="media_kind_ui" value="VIDEO" ${isVideoKind ? "checked" : ""}> <strong>视频素材</strong><span class="muted">（传封面图即可）</span>
+                </label>
               </div>
-              <div class="field">
-                <label>3. 目标客群层级 (target_tier)</label>
-                <select class="input" name="l1_target_tier">
-                  ${targetTiers.map(x => `<option value="${esc(x)}" ${pre.l1_target_tier === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
-                </select>
-              </div>
-              <div class="field">
-                <label>4. 母创意族 ID (concept_id · 可留空自动生成)</label>
-                <input class="input mono" name="concept_id" placeholder="如 CPT_99COA_01" value="${esc(pre.concept_id || "")}">
-              </div>
+              <input type="hidden" name="media_type" id="hid-issue-media-type" value="${isVideoKind ? "VIDEO" : "STATIC_IMAGE"}">
             </div>
           </div>
 
@@ -1783,7 +2214,7 @@
                   ${pre.uploaded_thumbnail_url ? `<img class="thumb-sm" src="${esc(pre.uploaded_thumbnail_url)}">` : ""}
                   <div>
                     <strong style="color:var(--positive);">✅ 已挂载【素材解析与改优】原图 (${esc(pre.lab_analysis_id)}) · 免二次重传！</strong>
-                    <div class="muted">可直接点击下方按钮运行合规检查；若你刚让美工重绘了新图，也可在下方重新选择文件覆盖。</div>
+                    <div class="muted">可直接点击下方按钮生成链接；若重绘了新图，也可在下方重新选择文件覆盖。</div>
                   </div>
                 </div>
                 <button type="button" id="btn-clear-lab-mount" class="lumi-btn lumi-btn--small">改传本地新图</button>
@@ -1791,115 +2222,352 @@
               <input type="hidden" name="lab_analysis_id" value="${esc(pre.lab_analysis_id)}">
             </div>
           ` : ""}
-          <div class="field"><label>${pre.lab_analysis_id ? "替换上传新改图片（可选 · 不选则直接使用上方已审原图）" : "上传定稿图片"}</label><input class="input" type="file" name="file" accept="image/*" ${pre.lab_analysis_id ? "" : "required"}></div>
-          <div class="field"><label>正文（Primary text）</label><textarea class="input" name="primary_text" required>${esc(pre.primary_text || "")}</textarea></div>
-          <div class="form-grid">
-            <div class="field"><label>标题（Headline）</label><input class="input" name="headline_text" value="${esc(pre.headline_text || "")}"></div>
-            <div class="field"><label>描述（Description）</label><input class="input" name="description_text" value="${esc(pre.description_text || "")}"></div>
+
+          <div class="field">
+            <label id="lbl-issue-file">${pre.lab_analysis_id ? "替换上传新图/封面图（可选 · 不选则直接使用上方已审原图）" : (isVideoKind ? "选择视频封面图 *（JPG / PNG / GIF / WebP · 视频文件无需上传，数据照样统计）" : "选择素材图片 *（JPG / PNG / GIF / WebP）")}</label>
+            <input class="input" type="file" name="file" accept=".jpg,.jpeg,.png,.gif,.webp,image/*" ${pre.lab_analysis_id ? "" : "required"}>
           </div>
-          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">运行 3 秒合规检查并提取 L2B 视觉槽位</button>
+
+          <div class="form-grid">
+            <div class="field">
+              <label>钩子 *</label>
+              <select class="input" name="hook_tag" required>
+                ${hookOpts.map(o => `<option value="${esc(o.value)}" ${(curHook === o.value || curHook === o.label) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label>形式 *</label>
+              <select class="input" name="format_tag" id="sel-issue-fmt" required>
+                ${fmtOpts.map(o => `<option value="${esc(o.value)}" ${(curFmt === o.value || curFmt === o.label) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label>卖点 *</label>
+              <select class="input" name="selling_point_tag" required>
+                ${angleOpts.map(o => `<option value="${esc(o.value)}" ${(curAngle === o.value || curAngle === o.label) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label>语言</label>
+              <select class="input" name="lang_tag">
+                <option value="" ${curLang === "" ? "selected" : ""}>不填</option>
+                ${langOpts.map(o => `<option value="${esc(o.value)}" ${(curLang === o.value || curLang === o.label) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+              <label>落地页 *（共 ${landingPages.length} 个店铺白名单地址 · 选专辑页或单品页，后续随时可换）</label>
+              <input class="input small" id="inp-lp-search" style="max-width:240px; padding:3px 8px;" placeholder="🔍 搜商品名或分类，如 Retatrutide" value="${esc(pre.lp_search || "")}">
+            </div>
+            <select class="input" name="landing_url" id="sel-issue-landing-url" required>
+              ${buildGroupedLandingSelectOptions(landingPages, curLandingUrl, pre.lp_search || "")}
+            </select>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label>备注（可选）</label>
+              <input class="input" name="store_remark" maxlength="500" placeholder="例如：黑五主图，蓝底" value="${esc(pre.store_remark || "")}">
+            </div>
+            <div class="field">
+              <label>落地页版本名 lp_ver（可选）</label>
+              <input class="input mono" name="lp_ver" maxlength="32" pattern="[A-Za-z0-9_.-]{1,32}" placeholder="版本名（可不填），如 cat_best" value="${esc(pre.lp_ver || "")}">
+            </div>
+          </div>
+
+          <details class="recessed-box" ${copyExpanded ? "open" : ""}>
+            <summary class="small" style="cursor:pointer; font-weight:600;">📝 附带广告文案预审与 Meta 1:1 填表包（选填 · 不填也可直接传图生成链接）</summary>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+              <div class="form-grid">
+                <div class="field">
+                  <label>目标市场</label>
+                  <select class="input" name="target_country">
+                    <option value="US" ${pre.target_country !== "PR" ? "selected" : ""}>US 美国 (United States)</option>
+                    <option value="PR" ${pre.target_country === "PR" ? "selected" : ""}>PR 波多黎各 (Puerto Rico)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>行动号召 (CTA)</label>
+                  <select class="input" name="call_to_action" id="sel-issue-cta">
+                    <option value="SHOP_NOW" ${(!pre.call_to_action || pre.call_to_action === "SHOP_NOW") ? "selected" : ""}>去逛逛 (Shop Now)</option>
+                    <option value="LEARN_MORE" ${pre.call_to_action === "LEARN_MORE" ? "selected" : ""}>了解更多 (Learn More)</option>
+                    <option value="ORDER_NOW" ${pre.call_to_action === "ORDER_NOW" ? "selected" : ""}>立即下单 (Order Now)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Meta 格式</label>
+                  <select class="input" name="post_format">
+                    <option value="SINGLE_IMAGE_VIDEO" ${(!pre.post_format || pre.post_format === "SINGLE_IMAGE_VIDEO" || pre.post_format === "LINK_CARD") ? "selected" : ""}>单图片或视频（标准）</option>
+                    <option value="CAROUSEL" ${pre.post_format === "CAROUSEL" ? "selected" : ""}>轮播（Carousel）</option>
+                    <option value="EXISTING_POST" ${pre.post_format === "EXISTING_POST" ? "selected" : ""}>现有帖子（锁赞评）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>公共主页名称</label>
+                  <input class="input" name="page_name_used" value="${esc(pre.page_name_used || "Official Lab Supply")}">
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field"><label>主推产品线</label><select class="input" name="l1_product_line">${prodLines.map(x => `<option value="${esc(x)}" ${pre.l1_product_line === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
+                <div class="field"><label>报价利益点</label><select class="input" name="l1_offer_structure">${offerStructs.map(x => `<option value="${esc(x)}" ${pre.l1_offer_structure === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
+                <div class="field"><label>目标客群层级</label><select class="input" name="l1_target_tier">${targetTiers.map(x => `<option value="${esc(x)}" ${pre.l1_target_tier === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
+                <div class="field"><label>母创意族 ID（可选）</label><input class="input mono" name="concept_id" placeholder="如 CPT_99COA_01" value="${esc(pre.concept_id || "")}"></div>
+              </div>
+              <div class="field"><label>正文 Primary text（选填）</label><textarea class="input" name="primary_text" placeholder="选填：填入后同步检测违禁词并生成一键复制按钮">${esc(pre.primary_text || "")}</textarea></div>
+              <div class="form-grid">
+                <div class="field"><label>标题 Headline（选填）</label><input class="input" name="headline_text" value="${esc(pre.headline_text || "")}"></div>
+                <div class="field"><label>描述 Description（选填）</label><input class="input" name="description_text" value="${esc(pre.description_text || "")}"></div>
+              </div>
+            </div>
+          </details>
+
+          <input type="hidden" name="auto_issue" id="hid-auto-issue" value="1">
+          <div class="chip-row" style="gap:8px;">
+            <button type="submit" id="btn-submit-direct-issue" class="lumi-btn lumi-btn--accent" style="flex:1; justify-content:center;">上传并生成链接</button>
+            <button type="button" id="btn-submit-audit-only" class="lumi-btn lumi-btn--tonal">仅预审图文评分</button>
+          </div>
         </form>
 
         <div class="stage-box">
-          <span class="sub-title">第 2 步：核对 L2B 视觉槽位并签发 1:1 广告管理工具填表包</span>
+          <span class="sub-title">本次生成的投放链接 & Meta 粘贴核对清单</span>
+
+          ${curOpts.bridge_error_cn ? `<div class="banner-err small"><strong>⚠️ 独立站接口拉取异常：</strong>${esc(curOpts.bridge_error_cn)}（线上站严禁本地伪造假编号，请排查网络后重试）</div>` : ""}
+
           ${audit ? `
-            <div class="${audit.verdict === "HARD_GATE_BLOCK" ? "banner-err" : "proposal-box"}">
+            <div class="${audit.verdict === "HARD_GATE_BLOCK" ? "banner-err" : "proposal-box"} small">
               <div><strong>${esc(audit.gate_summary)}</strong></div>
-              <div class="small">${esc(audit.schedule_tip_cn || "")}</div>
             </div>
-            ${audit.three_layer_features ? `
-              <div class="recessed-box small">
-                <div><strong>已提取三层可解释特征：</strong>母创意族 <code class="mono">${esc(audit.three_layer_features.concept_id)}</code></div>
-                <div class="hr-capsule-row">
-                  <span class="hr-capsule">呈现：${esc(audit.three_layer_features.l2b_product_display)}</span>
-                  <span class="hr-capsule">场景：${esc(audit.three_layer_features.l2b_scene_setting)}</span>
-                  <span class="hr-capsule">版式：${esc(audit.three_layer_features.l2b_layout_type)}</span>
-                  ${(audit.three_layer_features.l2b_selling_points || []).map(p => `<span class="hr-capsule">${esc(p)}</span>`).join("")}
-                </div>
-              </div>
-            ` : ""}
-            ${(audit.hard_gate_violations || []).map(v => `<div class="banner-err small"><strong>违规必改 [${esc(v.code)}]</strong> ${esc(v.match)}：${esc(v.reason)}</div>`).join("")}
-            ${audit.can_issue_link || audit.can_explore_bypass ? `
+            ${(audit.hard_gate_violations || []).map(v => `<div class="banner-err small"><strong>⛔ 违规必改拦截 [${esc(v.code)}]</strong> ${esc(v.match)}：${esc(v.reason)}</div>`).join("")}
+            ${(!issued && (audit.can_issue_link || audit.can_explore_bypass) && audit.verdict !== "HARD_GATE_BLOCK") ? `
               <form id="form-confirm-link" class="recessed-box">
-                <div class="form-grid">
-                  <div class="field"><label>钩子标签</label><select class="input" name="hook_tag">${(audit.link_options?.hooks || ["发货速度"]).map(x => `<option value="${esc(x)}" ${audit.prefilled_link_package?.hook_tag === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
-                  <div class="field"><label>卖点标签</label><select class="input" name="selling_point_tag">${(audit.link_options?.selling_points || ["纯度"]).map(x => `<option value="${esc(x)}" ${audit.prefilled_link_package?.selling_point_tag === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
-                  <div class="field"><label>落地页类型</label><select class="input" name="landing_type"><option value="CATEGORY" ${audit.prefilled_link_package?.landing_type === "CATEGORY" ? "selected" : ""}>专辑页</option><option value="PRODUCT" ${audit.prefilled_link_package?.landing_type === "PRODUCT" ? "selected" : ""}>单品页</option></select></div>
-                  <div class="field"><label>落地页路径值</label><input class="input" name="landing_value" value="${esc(audit.prefilled_link_package?.landing_value || "bestselling")}"></div>
-                </div>
-                ${audit.can_explore_bypass ? `<label class="small"><input type="checkbox" name="use_exploration_bypass"> 消耗 1 个本周新创意试错名额（剩余 ${audit.remaining_explore_quota} 个）</label>` : ""}
-                <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">确认并生成独立站专属追踪链接</button>
+                <div class="small muted">预审已完成，确认下方选项即可正式向独立站申请 <code>Cxxxx</code> 编号：</div>
+                ${audit.can_explore_bypass ? `<label class="small"><input type="checkbox" name="use_exploration_bypass" checked> 消耗 1 个本周新创意试错名额放行（剩余 ${audit.remaining_explore_quota} 个）</label>` : ""}
+                <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">确认向独立站签发专属追踪链接</button>
               </form>
             ` : ""}
-          ` : `<div class="recessed-box small muted">先在左侧选择 L1 四项真值并上传定稿图，通过 3 秒合规检查（跨站 pHash ≤85% + 防假洗图）后，右侧一键签发追踪链接与 Meta 1:1 填表包。</div>`}
+          ` : ""}
 
           ${issued ? `
             <div class="proposal-box" style="background:var(--positive-container); border-color:#86efac; display:flex; flex-direction:column; gap:8px;">
               <div class="row-between">
-                <strong style="color:var(--positive);">✅ 已签发专属追踪链接：${esc(issued.global_cr_id)}</strong>
-                <span class="pill-ok">${esc(issued.store_cr_code)}</span>
+                <strong style="color:var(--positive);">✅ 已签发独立站投放链接：${esc(issued.store_cr_code)}（${esc(issued.global_cr_id)}）</strong>
+                <span class="pill-ok">${esc(issued.landing_label || issued.store_cr_code)}</span>
+              </div>
+              ${(issued.warnings && issued.warnings.length) ? `
+                <div class="banner-warn small"><strong>⚠️ 独立站提示：</strong>${esc(issued.warnings.join(" · "))}</div>
+              ` : ""}
+              <div class="small">
+                <div class="row-between" style="gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+                  <strong>投放链接（粘到 Facebook 广告「网站网址 Website URL」一栏）：</strong>
+                  <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-copy-txt="${esc(issued.tracking_url)}">一键复制链接</button>
+                </div>
+                <input class="input mono small" readonly value="${esc(issued.tracking_url)}" onclick="this.select()">
               </div>
               <div class="small row-between" style="gap:8px; flex-wrap:wrap;">
-                <div><strong>标准系列/广告名：</strong><span class="mono">${esc(issued.standard_ad_name)}</span></div>
-                <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(issued.standard_ad_name)}">复制标准系列/广告名</button>
+                <div><strong>独立站建议广告名：</strong><span class="mono">${esc(issued.wp_suggested_ad_name || issued.standard_ad_name)}</span></div>
+                <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(issued.wp_suggested_ad_name || issued.standard_ad_name)}">复制建议广告名</button>
               </div>
-              <div class="small">
-                <div class="row-between" style="gap:8px; flex-wrap:wrap;">
-                  <strong>网站网址 (Website URL)：</strong>
-                  <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-copy-txt="${esc(issued.tracking_url)}">一键复制网站网址</button>
+              <div class="small row-between" style="gap:8px; flex-wrap:wrap;">
+                <div><strong>Ad Brain 标准系列名：</strong><span class="mono">${esc(issued.standard_ad_name)}</span></div>
+                <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(issued.standard_ad_name)}">复制标准系列名</button>
+              </div>
+              <div class="small muted">💡 提醒：广告或广告系列名称请以 <code>${esc(issued.store_cr_code)}</code> 开头（同一条链接可给多条广告共用，数据自动按素材汇总）。</div>
+              ${(issuedPrimary || issuedHeadline || issuedDesc) ? `
+                <div class="chip-row small">
+                  ${issuedPrimary ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(issuedPrimary)}">复制正文 (Primary text)</button>` : ""}
+                  ${issuedHeadline ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(issuedHeadline)}">复制标题 (Headline)</button>` : ""}
+                  ${issuedDesc ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(issuedDesc)}">复制描述 (Description)</button>` : ""}
                 </div>
-                <div class="mono" style="word-break:break-all; margin:4px 0;">${esc(issued.tracking_url)}</div>
-              </div>
-              <div class="chip-row small">
-                ${issuedPrimary ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(issuedPrimary)}">复制正文 (Primary text)</button>` : ""}
-                ${issuedHeadline ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(issuedHeadline)}">复制标题 (Headline)</button>` : ""}
-                ${issuedDesc ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(issuedDesc)}">复制描述 (Description)</button>` : ""}
-              </div>
+              ` : ""}
               <div class="recessed-box small" style="background:#fff; display:flex; flex-direction:column; gap:4px;">
-                <div style="font-weight:700;">📌 Meta 广告管理工具 3 层核对清单（贴完核对再点发布）：</div>
-                <div>1. <strong>广告系列</strong>：竞拍 → <strong>销量 (Sales)</strong>（手动销量广告系列）→ <strong>赋能型广告系列预算：关 (Off)</strong>［1-1-1 一刀流］</div>
-                <div>2. <strong>广告组</strong>：<strong>转化发生的位置：网站</strong> → <strong>成效目标：最大化转化量</strong> → <strong>购物 (Purchase)</strong> → 点「<strong>切换到原始受众选项</strong>」锁 <strong>${esc(activeRules.ageRange)}</strong> 宽放 → <strong style="${activeRules.hasCloak ? "color:var(--error);" : ""}">${esc(activeRules.placementInlineCn)}</strong></div>
-                <div>3. <strong>广告</strong>：取消勾选「<strong>多广告主广告</strong>」→ 行动号召选「<strong>${esc(issuedCta)}</strong>」→ <strong style="color:var(--error);">「进阶赋能型创意」AI 增强全部关掉 (Off)</strong> → 网址参数留空</div>
+                <div style="font-weight:700;">📌 Meta 广告管理工具 3 层核对清单：</div>
+                <div>1. <strong>广告系列</strong>：竞拍 → <strong>销量 (Sales)</strong> → <strong>赋能型广告系列预算：关 (Off)</strong></div>
+                <div>2. <strong>广告组</strong>：网站 → 最大化转化量 → <strong>购物 (Purchase)</strong> → 原始受众 <strong>${esc(activeRules.ageRange)}</strong> → <strong style="${activeRules.hasCloak ? "color:var(--error);" : ""}">${esc(activeRules.placementInlineCn)}</strong></div>
+                <div>3. <strong>广告</strong>：取消勾选「多广告主广告」→ 行动号召「<strong>${esc(issuedCta)}</strong>」→ <strong style="color:var(--error);">「进阶赋能型创意」AI 增强全部关掉 (Off)</strong> → <strong>网址参数留空</strong>（防重复拼接）</div>
               </div>
-              <div class="small muted">${esc(issued.schedule_tip_cn || "")}</div>
             </div>
-          ` : ""}
+          ` : (!audit ? `<div class="recessed-box small muted">在左侧选择图片（视频选封面图）、勾选 <code>钩子 / 形式 / 卖点 / 落地页</code> 后点「上传并生成链接」，3 秒内完成防撞图/防违禁红线体检并直接返回独立站 <code>Cxxxx</code> 投放链接。</div>` : "")}
         </div>
       </div>
 
-      ${wilds.length ? `
+      <div class="stage-box">
+        <div class="row-between">
+          <div>
+            <span class="sub-title">我的素材链接（${siteCreatives.length}）</span>
+            <div class="small muted">复制链接粘到 Facebook 广告「网址」一栏。同一个素材的所有广告都用这一条；点击「换落地页」保存后，请把新链接重新粘回 Meta 替换旧链接。</div>
+          </div>
+          <span class="pill-ok">${esc(activeSiteRow.site_display_name || activeSiteId)}</span>
+        </div>
+        ${siteCreatives.length ? `
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${siteCreatives.map(c => {
+              const tagsStr = [c.hook_tag, c.format_tag, c.selling_point_tag, c.lang_tag].filter(Boolean).join(" · ");
+              const curLpHint = c.landing_type === "HOME" ? "首页" : `${c.landing_type === "PRODUCT" ? "商品页" : "专辑页"}：${c.landing_value || "/"}`;
+              const baseTrack = c.tracking_url || "";
+              const curLpUrlGuess = baseTrack.includes("?") ? baseTrack.split("?")[0] : "";
+              return `
+                <div class="recessed-box" style="display:flex; flex-direction:column; gap:6px; ${c.url_needs_meta_sync ? "border-color:#f59e0b; background:#fffbeb;" : ""}">
+                  <div class="row-between" style="gap:10px; flex-wrap:wrap;">
+                    <div style="display:flex; gap:10px; align-items:center;">
+                      ${c.preview_url ? `<img class="thumb-sm" src="${esc(c.preview_url)}" alt="${esc(c.store_cr_code)}" onerror="this.style.display='none'">` : ""}
+                      <div>
+                        <div>
+                          <strong class="mono" style="font-size:15px;">${esc(c.store_cr_code)}</strong>
+                          <span class="small muted" style="margin-left:6px;">${esc(tagsStr)}</span>
+                          ${c.lp_ver ? `<span class="hr-capsule mono">lp_ver: ${esc(c.lp_ver)}</span>` : ""}
+                          ${c.store_remark ? `<span class="small muted">· 备注：${esc(c.store_remark)}</span>` : ""}
+                        </div>
+                        <div class="small muted">
+                          落地页：<strong>${esc(curLpHint)}</strong>
+                          · 进站访客 <strong class="mono">${c.store_visitors_cnt ?? 0}</strong>（有效 <span class="mono">${c.store_valid_visitors_cnt ?? 0}</span>）
+                          · 成交 <strong class="mono">${c.store_orders_cnt ?? 0}</strong> 单
+                        </div>
+                      </div>
+                    </div>
+                    <div class="chip-row small">
+                      ${c.url_needs_meta_sync ? `<button type="button" class="lumi-btn lumi-btn--small" data-ack-sync="${esc(c.global_cr_id)}">✅ 已在 Meta 替换新链接</button>` : ""}
+                      ${c.suggested_ad_name ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(c.suggested_ad_name)}">复制广告名</button>` : ""}
+                      <details class="small" style="position:relative;">
+                        <summary class="lumi-btn lumi-btn--tonal lumi-btn--small" style="list-style:none; cursor:pointer;">换落地页</summary>
+                        <div class="stage-box" style="margin-top:6px; min-width:340px; z-index:20; box-shadow:0 8px 24px rgba(15,23,42,0.14);">
+                          <div class="field">
+                            <label>选择新落地页</label>
+                            <select class="input small" data-upd-lp-url="${esc(c.global_cr_id)}">
+                              ${buildGroupedLandingSelectOptions(landingPages, curLpUrlGuess, "")}
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label>落地页版本名 lp_ver（留空即去掉版本）</label>
+                            <input class="input mono small" data-upd-lp-ver="${esc(c.global_cr_id)}" value="${esc(c.lp_ver || "")}" placeholder="版本名（可不填），如 cat_best">
+                          </div>
+                          <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-save-lp-site="${esc(c.site_id)}" data-save-lp-code="${esc(c.store_cr_code)}" data-save-lp-gid="${esc(c.global_cr_id)}">保存并生成新链接</button>
+                        </div>
+                      </details>
+                    </div>
+                  </div>
+                  ${c.url_needs_meta_sync ? `<div class="small" style="color:#b45309; font-weight:600;">⚠️ 该素材刚更换过落地页或版本号，请复制下方最新链接到 Meta 广告里替换旧链接！</div>` : ""}
+                  ${baseTrack ? `
+                    <div style="display:flex; gap:8px; align-items:center;">
+                      <input class="input mono small" style="flex:1;" readonly value="${esc(baseTrack)}" onclick="this.select()">
+                      <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-copy-txt="${esc(baseTrack)}">复制链接</button>
+                    </div>
+                  ` : ""}
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : `<div class="recessed-box small muted">当前店铺暂无已生成链接的素材记录（可点击右上角「同步本店最新素材」或在上方上传首张素材生成链接）。</div>`}
+      </div>
+
+      ${mergedUnregAds.length ? `
         <div class="stage-box">
           <div class="row-between">
-            <span class="sub-title" style="color:var(--error);">未绑定追踪码计划快速归位（发现 ${wilds.length} 条 · 当前已隔离在 legacy_unverified 不污染基线）</span>
-            <span class="small muted">支持无广告 ID 的系列层级导表按名称一键归位，补绑后自动找回花费与归因</span>
+            <div>
+              <span class="sub-title" style="color:var(--error);">未登记 / 漏参广告归位池（共 ${mergedUnregAds.length} 条）</span>
+              <div class="small muted">这些广告带来了访客或花费，但链接里没有 <code>Cxxxx</code> 素材编号（统计时算“未登记”）。可直接「归到已有素材」，或点「补传素材」生成新编号并自动找回之前的数据。</div>
+            </div>
           </div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>站点</th><th>广告账户</th><th>广告编号</th><th>广告 / 系列名称</th><th>已花费</th><th>归位到已有素材</th></tr></thead>
+              <thead><tr><th>捕获来源</th><th>广告编号 (ad_id)</th><th>广告名称</th><th>点击 / 进站</th><th>处理（归到已有素材 或 补传新素材）</th></tr></thead>
               <tbody>
-                ${wilds.map(w => `
-                  <tr>
-                    <td>${esc(w.site_id)}</td>
-                    <td class="mono small">${esc(w.ad_account_id || "-")}</td>
-                    <td class="mono">${esc(w.ad_id || "-")}</td>
-                    <td>${esc(w.ad_name || w.campaign_name_raw)}</td>
-                    <td class="mono">$${Number(w.spend_usd || 0).toFixed(2)}</td>
-                    <td>
-                      <div class="chip-row">
-                        <select class="input" style="width:auto;">
-                          ${crs.filter(c => c.site_id === w.site_id && c.store_cr_code).map(c => `<option value="${esc(c.store_cr_code)}">${esc(c.global_cr_id)}</option>`).join("")}
-                        </select>
-                        <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-reclaim-site="${esc(w.site_id)}" data-reclaim-ad="${esc(w.ad_id || "")}" data-reclaim-name="${esc(w.ad_name || w.campaign_name_raw || "")}">立即归位</button>
-                      </div>
-                    </td>
-                  </tr>
-                `).join("")}
+                ${mergedUnregAds.map(w => {
+                  const isNumericAd = /^\d{6,25}$/.test(String(w.ad_id || ""));
+                  const firstSeenTxt = w.first_seen_ms ? new Date(Number(w.first_seen_ms)).toISOString().slice(0, 16).replace("T", " ") : "";
+                  return `
+                    <tr>
+                      <td class="small"><span class="pill-warn">${esc(w.source)}</span>${firstSeenTxt ? `<div class="muted mono" style="margin-top:2px;">首次: ${esc(firstSeenTxt)}</div>` : ""}</td>
+                      <td class="mono small">${esc(w.ad_id || "-")}</td>
+                      <td>${esc(w.ad_name || "-")}</td>
+                      <td class="mono small">点击 ${w.clicks || 0} · 访客 ${w.visitors || 0}${w.spend_usd != null ? ` · $${Number(w.spend_usd).toFixed(2)}` : ""}</td>
+                      <td>
+                        <div class="chip-row">
+                          ${siteCreatives.length ? `
+                            <select class="input small" style="width:auto;">
+                              ${siteCreatives.map(c => `<option value="${esc(c.store_cr_code)}">${esc(c.store_cr_code)} (${esc(c.hook_tag || "")})</option>`).join("")}
+                            </select>
+                            <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-reclaim-site="${esc(w.site_id)}" data-reclaim-ad="${esc(w.ad_id || "")}" data-reclaim-name="${esc(w.ad_name || "")}">归到这个素材</button>
+                          ` : `<span class="small muted">暂无已有素材，请点右侧补传→</span>`}
+                          ${isNumericAd ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-backfill-upload-ad="${esc(w.ad_id)}" data-backfill-site="${esc(w.site_id)}">补传素材</button>` : ""}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
               </tbody>
             </table>
           </div>
         </div>
       ` : ""}
     `;
+
+    // Site switcher -> load store options & re-render
+    document.getElementById("sel-issue-site-id")?.addEventListener("change", async e => {
+      const nextSid = e.target.value;
+      STATE.linkPrefill = { ...(STATE.linkPrefill || {}), site_id: nextSid, landing_url: "", lp_search: "" };
+      STATE.linkDraftAudit = null;
+      STATE.linkIssuedResult = null;
+      if (!STATE.siteOptionsCache[nextSid]) {
+        try {
+          STATE.siteOptionsCache[nextSid] = await api(`/api/store/${encodeURIComponent(nextSid)}/link-options`);
+        } catch (err) { toast("拉取该店选项异常：" + err.message); }
+      }
+      renderIssueLinkPage();
+    });
+
+    // Sync store catalog & unregistered ads right from issue page
+    document.getElementById("btn-issue-sync-store")?.addEventListener("click", async () => {
+      if (!activeSiteId) return;
+      toast(`正在从独立站同步 ${activeSiteId} 最新素材与未登记广告…`);
+      try {
+        await api(`/api/store/${encodeURIComponent(activeSiteId)}/pull-bridge`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ days: 14, mode: "last" }),
+        });
+        STATE.siteOptionsCache[activeSiteId] = await api(`/api/store/${encodeURIComponent(activeSiteId)}/link-options`);
+        await refreshWorkbenchData();
+        toast("同步完成：已刷新本店素材链接与未登记广告池");
+        renderIssueLinkPage();
+      } catch (err) { toast("同步失败：" + err.message); }
+    });
+
+    // Image vs Video radio toggle (matches `pc-buyer-ads` behavior: switching to Video auto-selects `视频` format)
+    main.querySelectorAll('input[name="media_kind_ui"]').forEach(rad => {
+      rad.addEventListener("change", () => {
+        const isVid = rad.value === "VIDEO" && rad.checked;
+        const fmtSel = document.getElementById("sel-issue-fmt");
+        let nextFmt = fmtSel ? fmtSel.value : "";
+        if (isVid) {
+          const vOpt = fmtOpts.find(o => o.value === "vid" || o.label.includes("视频"));
+          if (vOpt) nextFmt = vOpt.value;
+        } else if (nextFmt === "vid" || nextFmt === "视频") {
+          const iOpt = fmtOpts.find(o => o.value === "img" || o.label.includes("单图"));
+          if (iOpt) nextFmt = iOpt.value;
+        }
+        STATE.linkPrefill = {
+          ...(STATE.linkPrefill || {}),
+          site_id: activeSiteId,
+          media_kind_ui: isVid ? "VIDEO" : "IMAGE",
+          format_tag: nextFmt,
+        };
+        renderIssueLinkPage();
+      });
+    });
+
+    // Live search filter on the 103 landing pages without losing form selections
+    document.getElementById("inp-lp-search")?.addEventListener("input", e => {
+      const kw = e.target.value;
+      if (STATE.linkPrefill) STATE.linkPrefill.lp_search = kw;
+      else STATE.linkPrefill = { site_id: activeSiteId, lp_search: kw };
+      const lpSel = document.getElementById("sel-issue-landing-url");
+      if (lpSel) {
+        const prevVal = lpSel.value;
+        lpSel.innerHTML = buildGroupedLandingSelectOptions(landingPages, prevVal || curLandingUrl, kw);
+      }
+    });
 
     document.getElementById("btn-clear-lab-mount")?.addEventListener("click", () => {
       if (STATE.linkPrefill) {
@@ -1909,15 +2577,41 @@
       renderIssueLinkPage();
     });
 
-    document.getElementById("form-pre-audit").addEventListener("submit", async e => {
+    document.getElementById("btn-clear-from-ad")?.addEventListener("click", () => {
+      if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
+      renderIssueLinkPage();
+    });
+
+    const formEl = document.getElementById("form-pre-audit");
+    const autoInp = document.getElementById("hid-auto-issue");
+
+    document.getElementById("btn-submit-audit-only")?.addEventListener("click", () => {
+      if (autoInp) autoInp.value = "0";
+      formEl?.requestSubmit();
+    });
+    document.getElementById("btn-submit-direct-issue")?.addEventListener("click", () => {
+      if (autoInp) autoInp.value = "1";
+    });
+
+    formEl?.addEventListener("submit", async e => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const wantAuto = String(fd.get("auto_issue") || "1") === "1";
       STATE.linkPrefill = {
         ...(STATE.linkPrefill || {}),
-        site_id: String(fd.get("site_id") || ""),
+        site_id: String(fd.get("site_id") || activeSiteId),
+        media_kind_ui: String(fd.get("media_kind_ui") || "IMAGE"),
+        hook_tag: String(fd.get("hook_tag") || ""),
+        format_tag: String(fd.get("format_tag") || ""),
+        selling_point_tag: String(fd.get("selling_point_tag") || ""),
+        lang_tag: String(fd.get("lang_tag") || ""),
+        landing_url: String(fd.get("landing_url") || ""),
+        store_remark: String(fd.get("store_remark") || ""),
+        lp_ver: String(fd.get("lp_ver") || ""),
         target_country: String(fd.get("target_country") || "US"),
         post_format: String(fd.get("post_format") || "SINGLE_IMAGE_VIDEO"),
         call_to_action: String(fd.get("call_to_action") || "SHOP_NOW"),
+        page_name_used: String(fd.get("page_name_used") || "Official Lab Supply"),
         primary_text: String(fd.get("primary_text") || ""),
         headline_text: String(fd.get("headline_text") || ""),
         description_text: String(fd.get("description_text") || ""),
@@ -1926,11 +2620,25 @@
         l1_target_tier: String(fd.get("l1_target_tier") || ""),
         concept_id: String(fd.get("concept_id") || ""),
       };
+      toast(wantAuto ? "正在过 3 秒红线体检并向独立站申请投放链接…" : "正在运行图文合规预审…");
       try {
-        STATE.linkDraftAudit = await api("/api/creatives/pre-audit", { method: "POST", body: fd });
-        STATE.linkIssuedResult = null;
+        const res = await api("/api/creatives/pre-audit", { method: "POST", body: fd });
+        STATE.linkDraftAudit = res;
+        if (res.issued_result) {
+          STATE.linkIssuedResult = res.issued_result;
+          if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
+          await refreshWorkbenchData();
+          toast(`已生成独立站投放链接：${res.issued_result.store_cr_code}`);
+        } else {
+          STATE.linkIssuedResult = null;
+          if (res.verdict === "HARD_GATE_BLOCK") toast("触发封号/撞图红线拦截，请修改后重试");
+        }
+        if (autoInp) autoInp.value = "1";
         renderIssueLinkPage();
-      } catch (err) { toast("检查失败：" + err.message); }
+      } catch (err) {
+        if (autoInp) autoInp.value = "1";
+        toast("生成失败：" + err.message);
+      }
     });
 
     const cf = document.getElementById("form-confirm-link");
@@ -1938,7 +2646,7 @@
       cf.addEventListener("submit", async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const ctaVal = document.getElementById("sel-issue-cta")?.value || STATE.linkPrefill?.call_to_action || "SHOP_NOW";
+        const p = STATE.linkPrefill || {};
         try {
           STATE.linkIssuedResult = await api("/api/creatives/confirm-link", {
             method: "POST",
@@ -1947,22 +2655,83 @@
               draft_cr_id: STATE.linkDraftAudit.draft_cr_id,
               use_exploration_bypass: Boolean(fd.get("use_exploration_bypass")),
               overrides: {
-                hook_tag: fd.get("hook_tag"),
-                selling_point_tag: fd.get("selling_point_tag"),
-                landing_type: fd.get("landing_type"),
-                landing_value: fd.get("landing_value"),
-                call_to_action: ctaVal,
+                hook_tag: p.hook_tag || undefined,
+                format_tag: p.format_tag || undefined,
+                selling_point_tag: p.selling_point_tag || undefined,
+                lang_tag: p.lang_tag,
+                landing_url: p.landing_url || undefined,
+                lp_ver: p.lp_ver || undefined,
+                remark: p.store_remark || undefined,
+                from_ad_id: p.from_ad_id || undefined,
+                call_to_action: p.call_to_action || "SHOP_NOW",
               },
             }),
           });
+          if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
           await refreshWorkbenchData();
-          toast("专属追踪链接生成成功");
+          toast(`已签发专属追踪链接：${STATE.linkIssuedResult.store_cr_code}`);
           renderIssueLinkPage();
         } catch (err) { toast("领链失败：" + err.message); }
       });
     }
 
     main.querySelectorAll("[data-copy-txt]").forEach(btn => btn.addEventListener("click", () => copyText(btn.dataset.copyTxt)));
+
+    // Inline `换落地页` (`PATCH /api/creatives/{site_id}/{cr_code}/landing`)
+    main.querySelectorAll("[data-save-lp-code]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.saveLpSite;
+        const code = btn.dataset.saveLpCode;
+        const gid = btn.dataset.saveLpGid;
+        const urlSel = main.querySelector(`[data-upd-lp-url="${CSS.escape(gid)}"]`);
+        const verInp = main.querySelector(`[data-upd-lp-ver="${CSS.escape(gid)}"]`);
+        const newLpUrl = urlSel ? urlSel.value.trim() : "";
+        const newLpVer = verInp ? verInp.value.trim() : "";
+        if (!newLpUrl) { toast("请选择目标落地页"); return; }
+        let lType = "CATEGORY";
+        let lVal = "bestselling";
+        if (newLpUrl.includes("/product/")) {
+          lType = "PRODUCT";
+          lVal = newLpUrl.split("/product/")[1].split("?")[0].replace(/^\/+|\/+$/g, "");
+        } else if (newLpUrl.includes("/product-category/")) {
+          lType = "CATEGORY";
+          lVal = newLpUrl.split("/product-category/")[1].split("?")[0].replace(/^\/+|\/+$/g, "");
+        } else if (newLpUrl.replace(/\/+$/, "").split("/").length <= 3) {
+          lType = "HOME";
+          lVal = "";
+        }
+        toast(`正在修改 ${code} 的落地页…`);
+        try {
+          const r = await api(`/api/creatives/${encodeURIComponent(sid)}/${encodeURIComponent(code)}/landing`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              landing_type: lType,
+              landing_value: lVal,
+              landing_url: newLpUrl,
+              lp_ver: newLpVer,
+            }),
+          });
+          await refreshWorkbenchData();
+          toast(`${code} 落地页已更新，请复制新链接到 Meta 替换旧链接！`);
+          if (r.tracking_url) copyText(r.tracking_url);
+          renderIssueLinkPage();
+        } catch (err) { toast("更换落地页失败：" + err.message); }
+      });
+    });
+
+    // Acknowledge Meta URL replacement
+    main.querySelectorAll("[data-ack-sync]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/creatives/${encodeURIComponent(btn.dataset.ackSync)}/ack-url-sync`, { method: "POST" });
+          await refreshWorkbenchData();
+          renderIssueLinkPage();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    // Relink unregistered ad to existing creative (`归到这个素材`)
     main.querySelectorAll("[data-reclaim-ad]").forEach(btn => {
       btn.addEventListener("click", async () => {
         const sid = btn.dataset.reclaimSite;
@@ -1971,82 +2740,237 @@
         const crCode = btn.closest("td")?.querySelector("select")?.value;
         if (!crCode) { toast("请先选择要归位到的已有素材编码"); return; }
         try {
-          const r = await api(`/api/store/${encodeURIComponent(sid)}/reclaim-ads`, {
+          await api(`/api/store/${encodeURIComponent(sid)}/reclaim-ads`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ad_id: adId, ad_name: adName, cr_code: crCode }),
           });
           await refreshWorkbenchData();
-          toast(`归位成功：回填 ${r.backfilled_ad_snapshots ?? r.reclaimed_count ?? 0} 条广告记录`);
+          toast(`归位成功：已归入 ${crCode}`);
           renderIssueLinkPage();
-        } catch (err) { toast(err.message); }
+        } catch (err) { toast("归位失败：" + err.message); }
+      });
+    });
+
+    // Backfill upload creative for unregistered ad (`补传素材` -> scrolls to upload form with `from_ad_id`)
+    main.querySelectorAll("[data-backfill-upload-ad]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const adId = btn.dataset.backfillUploadAd;
+        const sid = btn.dataset.backfillSite || activeSiteId;
+        STATE.linkPrefill = { ...(STATE.linkPrefill || {}), site_id: sid, from_ad_id: adId };
+        renderIssueLinkPage();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        toast(`已绑定广告 ${adId}，请在上方选择图片并点「上传并生成链接」完成补传归位`);
       });
     });
   }
 
   // =========================================================================
-  // 4-TAB DUAL-LEADERBOARD HORSE-RACE WAR ROOM (Admin & Buyer Shared Core)
+  // UNIFIED CREATIVE PERFORMANCE MASTER TABLE (Admin & Buyer Shared Core)
   // =========================================================================
+  function _normalizeHrFilterKey(rawKey) {
+    if (rawKey === "tab1" || rawKey === "testing") return "testing";
+    if (rawKey === "tab2" || rawKey === "tab3" || rawKey === "winners") return "winners";
+    if (rawKey === "tab4" || rawKey === "eliminated") return "eliminated";
+    return "all_running";
+  }
+
+  function _dedupHrById(items) {
+    const seen = new Set();
+    const out = [];
+    for (const it of items || []) {
+      if (!it || !it.global_cr_id || seen.has(it.global_cr_id)) continue;
+      seen.add(it.global_cr_id);
+      out.push(it);
+    }
+    return out;
+  }
+
+  function _foldWinnersByFamily(items, isAdmin) {
+    if (!isAdmin) return items;
+    const byFamily = new Map();
+    const singles = [];
+    for (const it of items || []) {
+      const fam = String(it.l1?.concept_id || "").trim();
+      if (!fam || fam === "-") {
+        singles.push(it);
+        continue;
+      }
+      if (!byFamily.has(fam)) byFamily.set(fam, []);
+      byFamily.get(fam).push(it);
+    }
+    const folded = [...singles];
+    for (const group of byFamily.values()) {
+      group.sort((a, b) => (b.paid_orders_cnt || 0) - (a.paid_orders_cnt || 0) || (b.score_global || 0) - (a.score_global || 0));
+      const best = { ...group[0] };
+      const siteSet = new Set(group.map(g => g.site_id).filter(Boolean));
+      const totOrders = group.reduce((acc, g) => acc + Number(g.paid_orders_cnt || 0), 0);
+      if (siteSet.size > 1) {
+        best._familySitesCnt = siteSet.size;
+        best._familyOrdersCnt = totOrders;
+      }
+      folded.push(best);
+    }
+    folded.sort((a, b) => (b.paid_orders_cnt || 0) - (a.paid_orders_cnt || 0) || (b.score_global || 0) - (a.score_global || 0));
+    return folded;
+  }
+
   function _filterHrList(items) {
     let list = [...(items || [])];
     if (STATE.hrSiteFilter) list = list.filter(x => x.site_id === STATE.hrSiteFilter);
     if (STATE.hrCountryFilter) list = list.filter(x => x.country_code === STATE.hrCountryFilter);
-    if (STATE.hrOnlyPromote && STATE.hrActiveTab === "tab1") {
-      list = list.filter(x => x.can_promote);
-    }
     if (STATE.hrSearch) {
       const q = STATE.hrSearch.toLowerCase();
       list = list.filter(x =>
         (x.global_cr_id || "").toLowerCase().includes(q) ||
+        (x.store_cr_code || "").toLowerCase().includes(q) ||
         (x.site_display_name || "").toLowerCase().includes(q) ||
+        (x.creator_name || "").toLowerCase().includes(q) ||
         (x.buyer_code || "").toLowerCase().includes(q) ||
-        (x.l1?.concept_id || "").toLowerCase().includes(q) ||
-        (x.l1?.product_line || "").toLowerCase().includes(q) ||
-        (x.l2b?.scene_setting || "").toLowerCase().includes(q)
+        (x.hook_tag || "").toLowerCase().includes(q) ||
+        (x.selling_point_tag || "").toLowerCase().includes(q) ||
+        (x.landing_value || "").toLowerCase().includes(q)
       );
     }
     return list;
   }
 
-  function _renderCreativeThumbCell(it) {
-    const pts = (it.l2b?.selling_points || []).slice(0, 2);
+  function _plainChineseGuide(txt) {
+    return String(txt || "")
+      .replace(/CPQI/g, "单次高意向")
+      .replace(/standard_abo/g, "测试池")
+      .replace(/POAS/g, "投产比");
+  }
+
+  function _renderCreativeIdentityCell(it) {
+    const metaParts = [];
+    if (it.hook_tag) metaParts.push(`钩子：${it.hook_tag}`);
+    if (it.selling_point_tag) metaParts.push(`卖点：${it.selling_point_tag}`);
+    if (it.landing_value) metaParts.push(`落地页：${it.landing_value}`);
+    const metaLine = metaParts.length
+      ? metaParts.join(" · ")
+      : (it.headline_text || (it.primary_text || "").slice(0, 38) || "直投标准链接");
+
     return `
-      <div style="display:flex; gap:10px; align-items:center;">
-        <img class="thumb-sm" src="${esc(it.thumbnail_url)}" alt="${esc(it.global_cr_id)}" data-preview-cr="${esc(it.global_cr_id)}">
-        <div>
-          <div>
+      <div style="display:flex; gap:12px; align-items:center;">
+        <img class="thumb-sm" src="${esc(it.thumbnail_url)}" data-fb="${esc(it.thumb_url || "")}" alt="${esc(it.global_cr_id)}" data-preview-cr="${esc(it.global_cr_id)}" onerror="if(this.dataset.fb&&this.src!==this.dataset.fb){this.src=this.dataset.fb;}else{this.style.opacity='0.25';}" style="width:54px; height:54px; object-fit:cover; border-radius:8px; cursor:zoom-in; flex-shrink:0;">
+        <div style="min-width:0;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
             <strong>${esc(it.global_cr_id)}</strong>
-            <span class="pill-muted mono">${esc(it.l1?.concept_id || "-")}</span>
-            ${it.is_legacy_plus8_tz ? '<span class="pill-warn">存量+8时区户</span>' : ""}
+            ${it._familySitesCnt > 1 ? `<span class="pill-ok">已在 ${it._familySitesCnt} 站跑通 · 共 ${it._familyOrdersCnt} 单</span>` : ""}
+            ${it.is_operable === false && it.cohort_mode === "legacy_winner" ? '<span class="pill-muted">历史赢家</span>' : ""}
+            ${it.is_legacy_plus8_tz ? '<span class="pill-warn">+8时区老户</span>' : ""}
           </div>
-          <div class="small muted">${esc(it.site_display_name)} · ${esc(it.creator_name)} · ${esc(it.country_code)}</div>
-          <div class="hr-capsule-row">
-            <span class="hr-capsule">${esc(it.l1?.product_line || "-")}</span>
-            <span class="hr-capsule">${esc(it.l2b?.scene_setting || "-")}</span>
-            ${pts.map(p => `<span class="hr-capsule">${esc(p)}</span>`).join("")}
-          </div>
+          <div class="small muted" style="margin-top:2px;">${esc(it.site_display_name)} · ${esc(it.creator_name || "—")} · ${esc(it.country_code)}</div>
+          <div class="small muted" style="margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:290px;">${esc(metaLine)}</div>
+          ${it.cross_site_dup_warning ? `<div style="margin-top:4px;"><span class="pill-warn">⚠️ ${esc(it.cross_site_dup_warning)}</span></div>` : ""}
         </div>
       </div>
     `;
   }
 
-  function _renderScore3Bar(it) {
-    const sb = it.score_breakdown || {};
-    const iPts = sb.intent_pts ?? 0;
-    const pPts = sb.persona_pts ?? 0;
-    const vPts = sb.paid_vip_pts ?? 0;
-    const tot = Math.max(1, iPts + pPts + vPts);
-    const w1 = Math.round((iPts / tot) * 100);
-    const w2 = Math.round((pPts / tot) * 100);
-    const w3 = Math.max(0, 100 - w1 - w2);
+  function _renderUnifiedCreativeRow(it, isAdmin, isEliminatedView) {
+    const isBlacklisted = isEliminatedView || it.lifecycle_state === "BLACKLISTED" || it.cohort_mode === "legacy_falsified";
+
+    // Column 2: Spend & Frontend
+    let colSpendHtml = "";
+    if (Number(it.spend_usd || 0) > 0) {
+      const visitPart = it.clean_visit_rate_pct != null ? ` · 进站率 ${it.clean_visit_rate_pct}%` : "";
+      const extraParts = [];
+      if (Number(it.frequency || 0) > 0) extraParts.push(`频次 ${Number(it.frequency).toFixed(2)}`);
+      if (it.hook_rate_pct != null) extraParts.push(`前3秒 ${it.hook_rate_pct}%`);
+      colSpendHtml = `
+        <div class="mono"><strong>$${Number(it.spend_usd).toFixed(2)}</strong></div>
+        <div class="small muted mono" style="margin-top:2px;">点击率 ${it.ctr_pct ?? 0}%${esc(visitPart)}</div>
+        ${extraParts.length ? `<div class="small muted mono" style="margin-top:2px;">${esc(extraParts.join(" · "))}</div>` : ""}
+      `;
+    } else {
+      colSpendHtml = `
+        <div><span class="pill-warn">待传 CSV</span></div>
+        <div class="small muted" style="margin-top:3px;">暂未导入该户花费表</div>
+      `;
+    }
+
+    // Column 3: Storefront Funnel & Paid Orders (Single Unified Truth — zero conflicting numbers)
+    const paidCnt = Number(it.paid_orders_cnt || 0);
+    const paidRev = Number(it.paid_revenue_usd || 0);
+    let unitCostHtml = "";
+    if (paidCnt > 0 && it.realized_cpa_usd != null) {
+      unitCostHtml = ` · 单均 <strong>$${it.realized_cpa_usd}</strong> <span class="muted">(保本 $${it.breakeven_cpa_usd})</span>`;
+    } else if (paidCnt > 0 && Number(it.spend_usd || 0) <= 0) {
+      unitCostHtml = ` · <span class="muted">单均待传CSV</span>`;
+    } else if (it.cpqi_usd != null) {
+      unitCostHtml = ` · 单次意向 $${it.cpqi_usd}`;
+    }
+
+    const funnelLine = it.has_store_bridge_truth
+      ? `进站 ${it.store_valid_visitors ?? 0} → 加购 ${it.store_add_to_cart ?? 0} → 结账 ${it.store_checkout ?? 0} → 收银台 ${it.store_cashier ?? 0}`
+      : `发起结账 ${it.dedup_ic_cnt ?? 0}${Number(it.qualified_wa_cnt || 0) > 0 ? ` · 批发询盘 ${it.qualified_wa_cnt}` : ""}`;
+
+    const colFunnelHtml = `
+      <div class="mono">实付 <strong>${paidCnt}</strong> 单${paidRev > 0 ? ` ($${paidRev.toFixed(0)})` : ""}${unitCostHtml}</div>
+      <div class="small muted mono" style="margin-top:2px;">${esc(funnelLine)}</div>
+      ${it.persona_badge_cn ? `<div class="small muted" style="margin-top:2px;">${esc(it.persona_badge_cn)}</div>` : ""}
+    `;
+
+    // Column 4: Verdict & Plain-Chinese Explanation
+    let badgeHtml = "";
+    if (isBlacklisted) {
+      badgeHtml = `<span class="pill-err">已淘汰 · ${esc(it.falsified_reason || "满窗零转化")}</span>`;
+    } else if (it.cohort_mode === "legacy_winner" && it.verdict_code !== "COST_OVER_CAP_TRIM") {
+      badgeHtml = `<span class="pill-ok">历史验证赢家</span>`;
+    } else {
+      const pillCls = it.verdict_style === "ok" ? "pill-ok" : (it.verdict_style === "err" ? "pill-err" : (it.verdict_style === "warn" ? "pill-warn" : "pill-tag"));
+      badgeHtml = `<span class="${pillCls}">${esc(_plainChineseGuide(it.verdict_badge_cn))}</span>`;
+    }
+    const colVerdictHtml = `
+      <div>${badgeHtml}</div>
+      ${it.verdict_sub_tag && !isBlacklisted ? `<div class="small" style="margin-top:3px; font-weight:600;">${esc(_plainChineseGuide(it.verdict_sub_tag))}</div>` : ""}
+      <div class="small muted" style="margin-top:3px; max-width:290px; line-height:1.45;">${esc(_plainChineseGuide(isBlacklisted ? "已锁定图像指纹，上传相似图将自动拦截防重复空烧" : it.action_guide_cn))}</div>
+      ${it.cashier_diagnosis && !isBlacklisted ? `<div class="small" style="margin-top:3px;"><span class="pill-warn">💳 ${esc(it.cashier_diagnosis.label_cn)}</span></div>` : ""}
+    `;
+
+    // Column 5: Actions
+    let primaryActHtml = "";
+    if (isBlacklisted) {
+      primaryActHtml = `<span class="pill-muted" title="已锁定图像指纹，拦截重复上传">已锁指纹</span>`;
+    } else if (it.verdict_code === "AWAITING_CSV_SPEND") {
+      primaryActHtml = `
+        <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-hr-goto-csv="${esc(it.site_id)}">去传 CSV →</button>
+        <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-hr-archive="${esc(it.global_cr_id)}" title="若该户已停用无法导 CSV，可归档释放测试槽位">归档停投</button>
+      `;
+    } else if (it.can_promote) {
+      primaryActHtml = `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-hr-promote="${esc(it.global_cr_id)}">晋升主力</button>`;
+    } else if (it.can_blacklist) {
+      primaryActHtml = `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-hr-blacklist="${esc(it.global_cr_id)}" data-hr-reason="${esc(it.falsified_reason || "满窗零意向")}">关停拉黑</button>`;
+    } else if (it.verdict_code === "LINK_ANOMALY_HOLD") {
+      primaryActHtml = `<span class="pill-warn">先查网站测速</span>`;
+    } else if (it.verdict_code === "MAIN_SERVING" || it.cohort_mode === "legacy_winner") {
+      primaryActHtml = it.is_fatigued ? `<span class="pill-warn">建议补新图</span>` : `<span class="pill-ok">主力稳跑</span>`;
+    } else {
+      primaryActHtml = `<span class="pill-muted">满48h再动</span>`;
+    }
+
+    const showAiRemixBtn = isAdmin && !isBlacklisted && (it.can_remix || paidCnt >= 1 || Number(it.qualified_intent_cnt || 0) >= 2);
+    const aiRemixBtnHtml = showAiRemixBtn
+      ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-hr-ai-remix="${esc(it.global_cr_id)}">各站裂变处方</button>`
+      : "";
+
     return `
-      <div class="num"><strong style="font-size:15px;">${it.score_personal} 分</strong> <span class="small muted">(60=达标)</span></div>
-      <div class="score-bar-3" title="蓝=高意向效率(${iPts}分/55%) · 绿=B2B画像(${pPts}分/25%) · 金=实付大客(${vPts}分/20%) · 外链CTR与进站率正向加分硬锁=0%">
-        <div class="seg-intent" style="width:${w1}%;"></div>
-        <div class="seg-persona" style="width:${w2}%;"></div>
-        <div class="seg-vip" style="width:${w3}%;"></div>
-      </div>
-      <div class="small muted num">意向${iPts} + 画像${pPts} + 实付${vPts} <span title="严防C端标题党刷榜">(CTR加分0%)</span></div>
+      <tr>
+        <td>${isBlacklisted ? "" : `<input type="checkbox" class="chk-review-cr" value="${esc(it.global_cr_id)}">`}</td>
+        <td>${_renderCreativeIdentityCell(it)}</td>
+        <td>${colSpendHtml}</td>
+        <td>${colFunnelHtml}</td>
+        <td>${colVerdictHtml}</td>
+        <td>
+          <div class="chip-row">
+            ${primaryActHtml}
+            ${aiRemixBtnHtml}
+            ${evidenceBtnHtml(it.evidence_trace, "明细")}
+          </div>
+        </td>
+      </tr>
     `;
   }
 
@@ -2057,389 +2981,325 @@
     const seedS = sc.seed_radar || {};
     const promS = sc.ready_to_promote || {};
     const gw = hr.gateway_outage_shield || {};
-    const priors = Object.values(hr.site_priors || {});
     const sites = STATE.wb.sites || [];
 
-    // Ensure Buyer cannot land on Admin-only Tab 2
-    if (!isAdmin && STATE.hrActiveTab === "tab2") {
-      STATE.hrActiveTab = "tab1";
-    }
+    STATE.hrActiveTab = _normalizeHrFilterKey(STATE.hrActiveTab);
 
     const tab1All = hr.tab1_personal_horse_race || [];
-    const tab2All = hr.tab2_global_top10 || [];
     const tab3All = hr.tab3_main_and_legacy_winners || [];
     const tab4Obj = hr.tab4_falsified_and_archive || {};
     const tab4Falsified = tab4Obj.falsified_blacklist || [];
     const tab4UnvCr = tab4Obj.legacy_unverified_creatives || [];
     const tab4UnvSnap = tab4Obj.legacy_unverified_snapshots || [];
 
-    let tabBodyHtml = "";
-    if (STATE.hrActiveTab === "tab1") {
-      const list = _filterHrList(tab1All);
-      const rows = list.map(it => {
-        const pillCls = it.verdict_style === "ok" ? "pill-ok" : (it.verdict_style === "err" ? "pill-err" : (it.verdict_style === "warn" ? "pill-warn" : "pill-tag"));
-        const cpqiTxt = it.cpqi_usd != null
-          ? `CPQI $${it.cpqi_usd} ${it.cpqi_usd <= it.cpqi_target_usd ? "<= $" + it.cpqi_target_usd + " ✅" : "> $" + it.cpqi_target_usd}`
-          : `暂无高意向 (目标 <= $${it.cpqi_target_usd})`;
-        let actBtn = "";
-        if (it.can_promote) {
-          actBtn = `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-hr-promote="${esc(it.global_cr_id)}">锁Post ID晋升主力</button>`;
-        } else if (it.verdict_code === "LINK_ANOMALY_HOLD") {
-          actBtn = `<span class="pill-warn">⚡ 禁砍·先查斗篷/测速</span>`;
-        } else if (it.can_blacklist) {
-          actBtn = `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-hr-blacklist="${esc(it.global_cr_id)}" data-hr-reason="${esc(it.falsified_reason || "满窗0意向")}">确认关停入避坑库</button>`;
-        } else {
-          actBtn = `<span class="pill-muted">🔒 跑满48h再动</span>`;
-        }
+    const allRunningBase = _dedupHrById([
+      ...tab1All,
+      ...tab3All.filter(x => x.is_operable !== false),
+    ]);
+    const testingBase = _dedupHrById(tab1All);
+    const winnersBase = _foldWinnersByFamily(
+      _dedupHrById([...tab3All, ...tab1All.filter(x => x.can_promote)]),
+      isAdmin
+    );
+    const eliminatedBase = _dedupHrById(tab4Falsified);
 
-        return `
-          <tr>
-            <td><input type="checkbox" class="chk-review-cr" value="${esc(it.global_cr_id)}"></td>
-            <td>${_renderCreativeThumbCell(it)}</td>
-            <td>
-              <div><span class="${pillCls}">${esc(it.verdict_badge_cn)}</span></div>
-              ${it.verdict_sub_tag ? `<div class="small" style="margin-top:4px; font-weight:600;">${esc(it.verdict_sub_tag)}</div>` : ""}
-              <div class="small muted" style="margin-top:2px;">${esc(it.action_guide_cn)}</div>
-            </td>
-            <td>${_renderScore3Bar(it)}</td>
-            <td class="mono">
-              <div>花费 <strong>$${it.spend_usd.toFixed(1)}</strong></div>
-              <div class="small">高意向 <strong>${it.qualified_intent_cnt}</strong>人 (${esc(cpqiTxt)})</div>
-              <div class="small muted">去重结账 ${it.dedup_ic_cnt} + 批发WA ${it.qualified_wa_cnt} · 实付 <strong>${it.paid_orders_cnt}</strong>单${it.paid_revenue_usd > 0 ? " ($" + it.paid_revenue_usd.toFixed(0) + ")" : ""}</div>
-            </td>
-            <td>
-              <div class="small">${esc(it.persona_badge_cn)}</div>
-              <div class="small mono muted" title="原始未去重进站率: ${it.raw_visit_rate_pct}%（已按会话去重并剔除机房爬虫封顶 100%）">
-                洁净进站 <strong>${it.clean_visit_rate_pct}%</strong> · 外链CTR ${it.ctr_pct}%
-              </div>
-            </td>
-            <td>
-              <div class="chip-row">
-                ${actBtn}
-                ${evidenceBtnHtml(it.evidence_trace)}
-              </div>
-            </td>
-          </tr>
-        `;
-      }).join("");
+    let activeSource = allRunningBase;
+    let emptyHint = "当前暂无在跑素材。去【生成投放链接】上传图片生成追踪链接并开跑后，将自动显示在这里。";
+    if (STATE.hrActiveTab === "testing") {
+      activeSource = testingBase;
+      emptyHint = "当前暂无测试中素材。";
+    } else if (STATE.hrActiveTab === "winners") {
+      activeSource = winnersBase;
+      emptyHint = "当前暂无主力赢家素材。";
+    } else if (STATE.hrActiveTab === "eliminated") {
+      activeSource = eliminatedBase;
+      emptyHint = "当前暂无已淘汰拉黑素材。";
+    } else if (allRunningBase.length === 0 && winnersBase.length > 0) {
+      emptyHint = `当前无新开跑测试图（历史赢家共 ${winnersBase.length} 张，可切到上方「主力赢家」查看）。`;
+    }
 
-      tabBodyHtml = `
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th style="width:28px;"></th>
-                <th>素材缩略图 · 编码 · L1/L2B 卖点胶囊</th>
-                <th>赛程进度与五态裁决</th>
-                <th>赛马综合分（60=达标 · 按得分降序）</th>
-                <th>花费 / 合格高意向 (CPQI) / 实付单</th>
-                <th>A级14维 B2B画像 & 洁净到达 (≤100%)</th>
-                <th>精准动作</th>
-              </tr>
-            </thead>
-            <tbody>${rows || `<tr><td colspan="7" class="muted" style="text-align:center; padding:24px;">当前暂无正在竞速的 standard_abo 新图（存量历史赢家与避坑老图已自动分流至 Tab 3 / Tab 4，绝不混排污染赛马榜；去【生成投放链接】过 3 秒安检即可排入新图赛马池）</td></tr>`}</tbody>
-          </table>
-        </div>
-      `;
-    } else if (STATE.hrActiveTab === "tab2" && isAdmin) {
-      const list = _filterHrList(tab2All);
-      const rows = list.map((it, idx) => `
-        <tr>
-          <td class="mono"><strong>#${idx + 1}</strong></td>
-          <td>${_renderCreativeThumbCell(it)}</td>
-          <td>
-            <span class="lift-badge-hot">🔥 优于本站均值 ${it.lift_vs_site.toFixed(2)} 倍</span>
-          </td>
-          <td>
-            <div class="num"><strong style="font-size:15px;">${it.score_global} 分</strong></div>
-            <div class="small muted mono">增益${it.global_breakdown?.lift_pts || 0} + 画像${it.global_breakdown?.persona_pts || 0} + 大客${it.global_breakdown?.vip_pts || 0}</div>
-          </td>
-          <td class="mono">
-            <div>花费 $${it.spend_usd.toFixed(1)} · 实付 <strong>${it.paid_orders_cnt}</strong>单</div>
-            <div class="small muted">${it.paid_orders_cnt > 0 && it.realized_cpa_usd != null ? `单均成交 $${it.realized_cpa_usd}` : `单次意向 $${it.cpqi_usd ?? "—"}`} ${it.has_vip_wholesale_signal ? '<span class="pill-ok">💎 $400+大客</span>' : ""}</div>
-          </td>
-          <td class="small">
-            <div><strong>报价客群：</strong>${esc(it.l1?.offer_structure || "-")} · ${esc(it.l1?.target_tier || "-")}</div>
-            <div class="muted"><strong>构图场景：</strong>${esc(it.l2b?.product_display || "-")} + ${esc(it.l2b?.scene_setting || "-")} (${esc(it.l2b?.layout_type || "-")})</div>
-          </td>
-          <td>${evidenceBtnHtml(it.evidence_trace, "查看依据")}</td>
-        </tr>
-      `).join("");
+    const filteredList = _filterHrList(activeSource);
+    const isEliminatedView = STATE.hrActiveTab === "eliminated";
+    const rowsHtml = filteredList.map(it => _renderUnifiedCreativeRow(it, isAdmin, isEliminatedView)).join("");
 
-      tabBodyHtml = `
-        <div class="small muted" style="margin-bottom:6px;">入选门槛：测试花费 ≥ $40、落地页进站正常、且单次意向成本 ≤ $35 或单均成交跑赢保本线（消除老站与新站的底子差异，方便主管挑冠军图）。</div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>排名</th>
-                <th>冠军素材与来源站点</th>
-                <th>优于本站均值倍数</th>
-                <th>跨站总榜分</th>
-                <th>花费与成交单价</th>
-                <th>爆款画面与卖点结构</th>
-                <th>数据依据</th>
-              </tr>
-            </thead>
-            <tbody>${rows || '<tr><td colspan="7" class="muted" style="text-align:center; padding:24px;">当前暂无满足 ≥$40 且达标入选的跨站冠军图</td></tr>'}</tbody>
-          </table>
-        </div>
-      `;
-    } else if (STATE.hrActiveTab === "tab3") {
-      const list = _filterHrList(tab3All);
-      const rows = list.map(it => {
-        const isOverCap = it.verdict_code === "COST_OVER_CAP_TRIM";
-        return `
-        <tr>
-          <td><input type="checkbox" class="chk-review-cr" value="${esc(it.global_cr_id)}"></td>
-          <td>${_renderCreativeThumbCell(it)}</td>
-          <td>
-            <span class="${isOverCap ? "pill-warn" : "pill-ok"}">${isOverCap ? esc(it.verdict_badge_cn) : (it.cohort_mode === "legacy_winner" ? "🏅 历史验证赢家" : "🚀 主力服役赢家")}</span>
-            ${it.post_id_locked ? `<div class="small mono muted" style="margin-top:3px;">Post ID: ${esc(it.post_id_locked)}</div>` : ""}
-          </td>
-          <td class="mono">
-            <div>花费 <strong>$${it.spend_usd.toFixed(1)}</strong> · 实付 <strong>${it.paid_orders_cnt}</strong>单</div>
-            <div class="small ${isOverCap ? "pill-err" : "muted"}">单均成交 ${it.realized_cpa_usd != null ? "$" + it.realized_cpa_usd : "—"} (保本 $${it.breakeven_cpa_usd})</div>
-          </td>
-          <td class="mono"><strong>${it.net_poas > 0 ? it.net_poas.toFixed(2) + "x" : "—"}</strong></td>
-          <td class="mono">
-            <div>频次 Freq: <strong>${it.frequency > 0 ? it.frequency.toFixed(2) : "—"}</strong></div>
-            ${isOverCap ? '<span class="pill-warn">⚠️ 成本超保本线·禁加预算</span>' : (it.is_fatigued ? '<span class="pill-warn">⚠️ 疲劳衰退·建议换新图</span>' : '<span class="pill-ok">稳产健康</span>')}
-          </td>
-          <td>${evidenceBtnHtml(it.evidence_trace, "查看依据")}</td>
-        </tr>
-      `;
-      }).join("");
-
-      tabBodyHtml = `
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th style="width:28px;"></th>
-                <th>主力/赢家素材索引</th>
-                <th>当前成本健康状态</th>
-                <th>累计花费 / 累计实付单</th>
-                <th>净 POAS</th>
-                <th>频次与衰退监控</th>
-                <th>依据</th>
-              </tr>
-            </thead>
-            <tbody>${rows || '<tr><td colspan="7" class="muted" style="text-align:center; padding:24px;">暂无主力服役或历史验证赢家素材</td></tr>'}</tbody>
-          </table>
-        </div>
-      `;
-    } else {
-      // Tab 4: Falsified Pitfall Blacklist (ZERO Remix button!) + Optional Collapsible `legacy_unverified` Quarantine
-      const list = _filterHrList(tab4Falsified);
-      const rows = list.map(it => `
-        <tr>
-          <td>${_renderCreativeThumbCell(it)}</td>
-          <td><span class="pill-err">🪦 ${esc(it.falsified_reason || "满窗0意向")}</span></td>
-          <td class="mono">$${it.spend_usd.toFixed(2)}</td>
-          <td class="mono">0 结账 / 0 询盘 / 0 实付</td>
-          <td class="mono">洁净进站 ${it.clean_visit_rate_pct}% · CTR ${it.ctr_pct}%</td>
-          <td>
-            <div class="chip-row">
-              <span class="pill-muted" title="败图严禁改款复用，全库 MD5 + pHash >85% 防重传锁已生效">🚫 已锁指纹·禁改款</span>
-              ${evidenceBtnHtml(it.evidence_trace)}
-            </div>
-          </td>
-        </tr>
-      `).join("");
-
-      const unvHtml = STATE.hrShowUnverified ? `
-        <div class="recessed-box" style="margin-top:12px;">
-          <div class="row-between">
-            <div>
-              <strong>📦 legacy_unverified（历史未确权归档隔离区 · 累计隔离账面花费 $${Number(tab4Obj.legacy_unverified_total_spend_usd || 0).toFixed(2)}）</strong>
-              <div class="small muted">包含未绑追踪码野生计划、非目标测试市场（如 HK）及未满 $25/$50 提前关停历史记录 — <strong>仅作财务总账核对，100% 物理屏蔽不污染站点先验基线 μ_s 与 AI 胜率！</strong></div>
-            </div>
-            <span class="pill-ok">0% 污染站点基线 μ_s</span>
+    const unvHtml = (isEliminatedView && STATE.hrShowUnverified) ? `
+      <div class="recessed-box" style="margin-top:12px;">
+        <div class="row-between">
+          <div>
+            <strong>历史未绑码与非标测试归档（累计账面花费 $${Number(tab4Obj.legacy_unverified_total_spend_usd || 0).toFixed(2)}）</strong>
+            <div class="small muted">包含老站未绑码野生计划、非目标市场小额测试及未跑满提前关停记录，仅留底对账，不计入在跑考核。</div>
           </div>
-          ${tab4UnvCr.length ? `
-            <div class="small" style="font-weight:600; margin-top:6px;">已入指纹底库但未满窗/归因不全的历史原图（${tab4UnvCr.length} 张 · MD5+pHash 查重已生效）：</div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>素材编号</th><th>站点</th><th>目标国花费</th><th>非目标国花费</th><th>隔离原因</th></tr></thead>
-                <tbody>
-                  ${tab4UnvCr.map(u => `
-                    <tr>
-                      <td class="mono"><strong>${esc(u.global_cr_id)}</strong></td>
-                      <td>${esc(u.site_display_name)}</td>
-                      <td class="mono">$${u.spend_usd.toFixed(2)}</td>
-                      <td class="mono">$${Math.max(0, (u.all_geo_spend_usd || 0) - u.spend_usd).toFixed(2)}</td>
-                      <td class="small muted">${esc(u.action_guide_cn)}</td>
-                    </tr>
-                  `).join("")}
-                </tbody>
-              </table>
-            </div>
-          ` : ""}
-          <div class="small" style="font-weight:600; margin-top:6px;">未绑码历史计划与非美地区（HK 等）隔离流水摘要（共 ${tab4UnvSnap.length} 组）：</div>
-          <div class="table-wrap">
+          <span class="pill-muted">历史归档只读</span>
+        </div>
+        ${tab4UnvCr.length ? `
+          <div class="table-wrap" style="margin-top:6px;">
             <table class="data-table">
-              <thead><tr><th>站点 / 广告户</th><th>历史系列名称</th><th>地区</th><th>隔离花费</th><th>点击 / 账面购物</th><th>隔离分类</th></tr></thead>
+              <thead><tr><th>素材编号</th><th>站点</th><th>目标国花费</th><th>其他地区花费</th><th>归档说明</th></tr></thead>
               <tbody>
-                ${tab4UnvSnap.slice(0, 30).map(s => `
+                ${tab4UnvCr.map(u => `
+                  <tr>
+                    <td class="mono"><strong>${esc(u.global_cr_id)}</strong></td>
+                    <td>${esc(u.site_display_name)}</td>
+                    <td class="mono">$${Number(u.spend_usd || 0).toFixed(2)}</td>
+                    <td class="mono">$${Math.max(0, Number(u.all_geo_spend_usd || 0) - Number(u.spend_usd || 0)).toFixed(2)}</td>
+                    <td class="small muted">${esc(_plainChineseGuide(u.action_guide_cn))}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : ""}
+        ${tab4UnvSnap.length ? `
+          <div class="table-wrap" style="margin-top:6px;">
+            <table class="data-table">
+              <thead><tr><th>站点 / 广告户</th><th>历史系列名称</th><th>地区</th><th>花费</th><th>点击 / 账面购物</th><th>归档分类</th></tr></thead>
+              <tbody>
+                ${tab4UnvSnap.slice(0, 25).map(s => `
                   <tr>
                     <td class="mono">${esc(s.site_id)} · ${esc(s.ad_account_id)}</td>
                     <td>${esc(s.campaign_name_raw)}</td>
-                    <td><span class="${s.country_code === "HK" ? "pill-warn" : "pill-muted"}">${esc(s.country_code)}</span></td>
+                    <td><span class="pill-muted">${esc(s.country_code)}</span></td>
                     <td class="mono">$${Number(s.spend_usd || 0).toFixed(2)}</td>
                     <td class="mono">${s.link_clicks || 0} / ${s.fb_purchases || 0}</td>
                     <td class="small muted">${esc(s.quarantine_reason)}</td>
                   </tr>
-                `).join("") || '<tr><td colspan="6" class="muted">暂无未确权流水</td></tr>'}
+                `).join("")}
               </tbody>
             </table>
           </div>
-        </div>
-      ` : "";
+        ` : ""}
+      </div>
+    ` : "";
 
-      tabBodyHtml = `
-        <div class="row-between" style="margin-bottom:8px;">
-          <span class="small muted">明确跑满美区 $50+ 且洁净进站 ≥75% 仍 0 意向 0 实付的铁证废图（全局禁用【改款】，防止把死图洗进其他站点空烧）：</span>
-          <label class="small" style="display:flex; align-items:center; gap:6px; cursor:pointer; font-weight:600;">
-            <input type="checkbox" id="chk-toggle-unverified" ${STATE.hrShowUnverified ? "checked" : ""}>
-            展开查看 legacy_unverified 历史未绑码/非标隔离归档 (${tab4UnvCr.length}图 / ${tab4UnvSnap.length}组流水)
-          </label>
+    const brAlerts = hr.bridge_alerts || STATE.wb.bridge_alerts || {};
+    const cashierAlerts = hr.cashier_bottleneck_alerts || [];
+    const bridgeAlertBannerHtml = brAlerts.has_any_alert ? `
+      <div class="banner-err" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+        <div class="small">
+          <strong>🚨 独立站漏参待补链提醒：</strong>
+          未登记广告 <strong>${brAlerts.total_unreg_ads || 0}</strong> 条 ·
+          有点击 0 带参广告 <strong>${brAlerts.total_missing_param_ads || 0}</strong> 条
+          ${(brAlerts.untagged_alert_sites || []).map(u => ` · <strong>${esc(u.site_display_name)}</strong> 未带参访客占比 <strong style="color:var(--error);">${u.untagged_share_pct}%</strong>`).join("")}
         </div>
+        <button type="button" class="lumi-btn lumi-btn--small" onclick="document.querySelector('[data-tab=issue_link]')?.click()">去补绑素材编号 →</button>
+      </div>
+    ` : "";
+    const cashierAlertBannerHtml = cashierAlerts.length ? `
+      <div class="banner-info small">
+        <strong>💳 收银台流失提醒：</strong>
+        ${cashierAlerts.slice(0, 3).map(c => `<span style="margin-right:10px;">【${esc(c.global_cr_id)}】${esc(c.label_cn)}</span>`).join("")}
+      </div>
+    ` : "";
+
+    return `
+      ${bridgeAlertBannerHtml}
+      ${cashierAlertBannerHtml}
+      ${gw.active ? `<div class="banner-info"><strong>🛡️ 支付通道波动保护中：</strong><span class="small">${esc(gw.note)}</span></div>` : ""}
+
+      <div class="stage-box">
+        <div class="row-between" style="flex-wrap:wrap; gap:10px; padding-bottom:10px; border-bottom:1px solid var(--stroke-default);">
+          <div class="hr-tabs-bar" style="border-bottom:none; padding-bottom:0;">
+            <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "all_running" ? "is-active" : ""}" data-hr-tab="all_running">
+              全部在跑 (${allRunningBase.length})
+            </button>
+            <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "testing" ? "is-active" : ""}" data-hr-tab="testing">
+              测试中 (${testingBase.length})
+            </button>
+            <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "winners" ? "is-active" : ""}" data-hr-tab="winners">
+              主力赢家 (${winnersBase.length})
+            </button>
+            <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "eliminated" ? "is-active" : ""}" data-hr-tab="eliminated">
+              已淘汰避坑 (${eliminatedBase.length})
+            </button>
+          </div>
+
+          <div class="chip-row">
+            ${isAdmin && sites.length > 1 ? `
+              <select class="input" style="width:auto; padding:5px 10px;" id="hr-site-sel">
+                <option value="">全部站点 (${sites.length}站)</option>
+                ${sites.map(s => `<option value="${esc(s.site_id)}" ${STATE.hrSiteFilter === s.site_id ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
+              </select>
+            ` : ""}
+            <select class="input" style="width:auto; padding:5px 10px;" id="hr-country-sel">
+              <option value="">US + PR</option>
+              <option value="US" ${STATE.hrCountryFilter === "US" ? "selected" : ""}>US 美国</option>
+              <option value="PR" ${STATE.hrCountryFilter === "PR" ? "selected" : ""}>PR 波多黎各</option>
+            </select>
+            <input class="input" style="width:190px; padding:5px 10px;" id="hr-search-inp" placeholder="搜编号 / 站点 / 投手 / 卖点…" value="${esc(STATE.hrSearch)}">
+            <button type="button" id="btn-hr-to-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">勾选去复盘</button>
+          </div>
+        </div>
+
+        <div class="row-between small muted" style="padding:4px 0 6px;">
+          <div>
+            测试槽位 <strong>${aboS.active_abo_count ?? 0}/${aboS.max_safe_slots ?? 6}</strong> 组 ·
+            48h保护期 <strong>${seedS.protected_48h_count ?? 0}</strong> 张 ·
+            达标待晋升 <strong>${promS.winner_count ?? 0}</strong> 张
+            ${STATE.hrActiveTab === "winners" && isAdmin ? ` · <span>同套路变体已自动折起取最优代表图</span>` : ""}
+          </div>
+          <div>
+            ${isEliminatedView ? `
+              <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; font-weight:500;">
+                <input type="checkbox" id="chk-toggle-unverified" ${STATE.hrShowUnverified ? "checked" : ""}>
+                展开历史未绑码归档 (${tab4UnvCr.length}图 / ${tab4UnvSnap.length}组)
+              </label>
+            ` : (isAdmin ? `<a href="#" id="lnk-jump-intel" style="color:var(--primary); font-weight:500;">去外部爆款情报库找灵感 →</a>` : "")}
+          </div>
+        </div>
+
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>证伪废图索引</th>
-                <th>死因判定</th>
-                <th>累计空烧花费</th>
-                <th>转化结果</th>
-                <th>洁净进站与点击率</th>
-                <th>防复投状态（无改款按钮）</th>
+                <th style="width:28px;"></th>
+                <th>素材与归属</th>
+                <th>广告花费与前端</th>
+                <th>站内漏斗与成交</th>
+                <th>当前诊断结论</th>
+                <th>操作</th>
               </tr>
             </thead>
-            <tbody>${rows || '<tr><td colspan="6" class="muted" style="text-align:center; padding:24px;">当前暂无已证伪拉黑废图</td></tr>'}</tbody>
+            <tbody>
+              ${rowsHtml || `<tr><td colspan="6" class="muted" style="text-align:center; padding:28px;">${esc(emptyHint)}</td></tr>`}
+            </tbody>
           </table>
         </div>
+
         ${unvHtml}
-      `;
-    }
-
-    return `
-      ${gw.active ? `<div class="banner-info"><strong>🛡️ 支付通道波动保护生效中：</strong><span class="small">${esc(gw.note)}</span></div>` : ""}
-
-      <!-- Top 4 Command Summary Cards -->
-      <div class="hr-cmd-grid">
-        <div class="hr-cmd-card is-clickable" data-hr-jump="tab1">
-          <div class="kpi-label">1. 赛马池预算与槽位纪律</div>
-          <div class="kpi-num">${aboS.active_abo_count ?? 0} / ${aboS.max_safe_slots ?? 6} 组</div>
-          <div class="kpi-sub">${aboS.within_per_site_limit !== false ? "🟢 单站均 ≤3 组安全线内" : "🟠 超单站3组上限·请精简"} · 赛马占比 ${aboS.abo_budget_share_pct ?? 25}% (目标 ${esc(aboS.target_share_range || "20%~30%")})</div>
-        </div>
-        <div class="hr-cmd-card is-clickable" data-hr-jump="tab1">
-          <div class="kpi-label">2. 本轮竞速苗子雷达</div>
-          <div class="kpi-num">保护期 ${seedS.protected_48h_count ?? 0} 张</div>
-          <div class="kpi-sub">🟢 B2B高潜苗子 <strong>${seedS.b2b_high_potential_count ?? 0}</strong> 张 · ⚡ 链路异常挂起 <strong>${seedS.link_anomaly_hold_count ?? 0}</strong> 张</div>
-        </div>
-        <div class="hr-cmd-card is-clickable" data-hr-jump="promote_filter">
-          <div class="kpi-label">3. 本轮达标待晋升胜图</div>
-          <div class="kpi-num" style="color:var(--positive);">${promS.winner_count ?? 0} 张待晋升</div>
-          <div class="kpi-sub">CPQI ≤ $${promS.cpqi_target_usd ?? 35} 达标 · 点击一键筛选锁 Post ID 晋升</div>
-        </div>
-        <div class="hr-cmd-card is-clickable" data-hr-jump="tab3">
-          <div class="kpi-label">4. 主力服役赢家 & 避坑统计</div>
-          <div class="kpi-num">主力 ${tab3All.length} 张 · 避坑 ${tab4Falsified.length} 张</div>
-          <div class="kpi-sub">
-            ${isAdmin
-              ? `点击查看主力健康度 · <a href="#" id="lnk-jump-intel" style="color:var(--primary);font-weight:600;">去外部爆款情报库找新灵感 →</a>`
-              : "已证伪死图自动锁定指纹防重复空烧"}
-          </div>
-        </div>
-      </div>
-
-      <!-- Site Baseline Cost Strip (Plain Chinese, Zero Greek Jargon) -->
-      <div class="recessed-box small" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
-        <div>
-          <strong>各站基准单次意向成本（自动剔除未绑码与非美测试脏数据）：</strong>
-          ${priors.map(p => `<span class="pill-tag mono" style="margin-left:4px;">${esc(p.site_display_name)}: 基准 $${p.equiv_baseline_cpqi_usd}${p.is_cold_start ? " (冷启动默认)" : ""}</span>`).join("")}
-        </div>
-        <div class="chip-row">
-          ${isAdmin && sites.length > 1 ? `
-            <select class="input" style="width:auto; padding:4px 10px;" id="hr-site-sel">
-              <option value="">全部站点 (${sites.length}站)</option>
-              ${sites.map(s => `<option value="${esc(s.site_id)}" ${STATE.hrSiteFilter === s.site_id ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
-            </select>
-          ` : ""}
-          <select class="input" style="width:auto; padding:4px 10px;" id="hr-country-sel">
-            <option value="">US + PR 目标市场</option>
-            <option value="US" ${STATE.hrCountryFilter === "US" ? "selected" : ""}>US 美国</option>
-            <option value="PR" ${STATE.hrCountryFilter === "PR" ? "selected" : ""}>PR 波多黎各</option>
-          </select>
-          <input class="input" style="width:185px; padding:4px 10px;" id="hr-search-inp" placeholder="搜素材/母创意族/场景…" value="${esc(STATE.hrSearch)}">
-          <button type="button" id="btn-hr-to-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">勾选去复盘</button>
-        </div>
-      </div>
-
-      <!-- 4 Warehouse Tabs -->
-      <div class="stage-box">
-        <div class="hr-tabs-bar">
-          <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "tab1" ? "is-active" : ""}" data-hr-tab="tab1">
-            🏇 本轮新图赛马榜（站内个人榜 · ${tab1All.length}）
-          </button>
-          ${isAdmin ? `
-            <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "tab2" ? "is-active" : ""}" data-hr-tab="tab2">
-              🏆 全盘跨站 Top 10 冠军榜（${tab2All.length}）
-            </button>
-          ` : ""}
-          <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "tab3" ? "is-active" : ""}" data-hr-tab="tab3">
-            🚀 70% 主力服役与历史赢家库（${tab3All.length}）
-          </button>
-          <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "tab4" ? "is-active" : ""}" data-hr-tab="tab4">
-            🪦 已证伪避坑黑名单 & 历史归档（${tab4Falsified.length}）
-          </button>
-        </div>
-        ${STATE.hrOnlyPromote && STATE.hrActiveTab === "tab1" ? `
-          <div class="row-between small">
-            <span class="pill-ok">当前仅筛选：CPQI 达标待晋升胜图</span>
-            <button type="button" class="lumi-btn lumi-btn--small" id="btn-clear-prom-filter">显示全部赛马图</button>
-          </div>
-        ` : ""}
-        ${tabBodyHtml}
       </div>
     `;
   }
 
+  function openQuickCsvUploadModal(siteId, isAdmin) {
+    const sites = (STATE.wb?.sites || []).filter(s => s.is_active !== 0 && s.is_active !== false);
+    const targetSiteId = siteId || sites[0]?.site_id || "";
+    openModal("补传在投广告户 CSV 花费表", `
+      <form id="form-hr-quick-csv" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="small muted">从 Meta 广告后台导出该在投户的 CSV / XLSX 报表上传后，系统将自动补齐真实花费并刷新单均成交成本。</div>
+        <div class="field">
+          <label>所属站点</label>
+          <select class="input" name="site_id" required>
+            ${sites.map(s => `<option value="${esc(s.site_id)}" ${s.site_id === targetSiteId ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label>选择 Meta 导出 CSV / XLSX 原文件</label>
+          <input class="input" type="file" name="file" accept=".csv,.xlsx,.tsv" required>
+        </div>
+        <input type="hidden" name="snapshot_kind" value="DAILY_CANONICAL">
+        <input type="hidden" name="attribution_mode" value="BOUND_VERIFIED">
+        <input type="hidden" name="account_status" value="AUTO">
+        <div class="row-between" style="margin-top:4px;">
+          ${!isAdmin ? `<button type="button" id="btn-hr-jump-full-upload" class="lumi-btn lumi-btn--tonal lumi-btn--small">去完整上传页操作 →</button>` : `<span></span>`}
+          <button type="submit" id="btn-hr-submit-quick-csv" class="lumi-btn lumi-btn--accent">立即上传并核算成本</button>
+        </div>
+      </form>
+    `);
+    document.getElementById("btn-hr-jump-full-upload")?.addEventListener("click", () => {
+      document.getElementById("global-modal")?.classList.add("is-hidden");
+      STATE.csvUploadSiteId = targetSiteId;
+      switchTab("today_tasks");
+    });
+    document.getElementById("form-hr-quick-csv")?.addEventListener("submit", async e => {
+      e.preventDefault();
+      const btn = document.getElementById("btn-hr-submit-quick-csv");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "正在导入核算…";
+      }
+      try {
+        const fd = new FormData(e.target);
+        const r = await api("/api/csv/upload", { method: "POST", body: fd });
+        document.getElementById("global-modal")?.classList.add("is-hidden");
+        await refreshWorkbenchData();
+        toast(`导入成功：已更新 ${r.inserted_rows || 0} 条广告记录，关联 ${r.matched_creatives_count || 0} 套素材`);
+        renderActiveTab();
+      } catch (err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "立即上传并核算成本";
+        }
+        toast("导入失败：" + err.message);
+      }
+    });
+  }
+
+  async function openAiRemixPrescriptionsModal(crId) {
+    openModal(`各站差异化裂变处方 · ${crId}`, `
+      <div class="recessed-box small muted">正在读取原图核心要素并按各站品牌生成错位改图处方，请稍候…</div>
+    `);
+    try {
+      const res = await api("/api/horse-race/ai-remix-prescriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seed_global_cr_id: crId }),
+      });
+      const dnaHtml = (res.core_winning_dna || []).map(d => `<div class="small" style="padding:2px 0;">• ${esc(d)}</div>`).join("");
+      const cardsHtml = (res.prescriptions || []).map((p, idx) => `
+        <div class="recessed-box" style="gap:8px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <div>
+              <strong>${idx + 1}. ${esc(p.site_display_name)}</strong>
+              <span class="small muted"> · 主责投手：<strong>${esc(p.buyer_name)}</strong> · 目标站品牌：<code>${esc(p.brand_name)}</code> (${esc(p.domain)})</span>
+            </div>
+            <span class="pill-tag">${esc(p.visual_direction)}</span>
+          </div>
+          <div class="small muted">${esc(p.layout_guardrail)}</div>
+          <div class="grid-2" style="gap:10px;">
+            <div class="stage-box" style="padding:10px; gap:6px;">
+              <div class="row-between">
+                <strong class="small">AI 改图指令（传原图给 Gemini / GPT 直接用）</strong>
+                <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(p.image_prompt)}">复制指令</button>
+              </div>
+              <div class="small" style="white-space:pre-wrap; line-height:1.55;">${esc(p.image_prompt)}</div>
+            </div>
+            <div class="stage-box" style="padding:10px; gap:6px;">
+              <div class="row-between">
+                <strong class="small">配套四段式英文文案（已换本站品牌域名）</strong>
+                <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(p.ad_copy)}">复制文案</button>
+              </div>
+              <div class="small mono" style="white-space:pre-wrap; line-height:1.55;">${esc(p.ad_copy)}</div>
+            </div>
+          </div>
+        </div>
+      `).join("") || `<div class="small muted">当前暂无其他可分发在投站点。</div>`;
+
+      const bodyEl = document.getElementById("modal-body");
+      if (!bodyEl) return;
+      bodyEl.innerHTML = `
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div class="proposal-box">
+            <div class="sub-title">🔒 出单核心锁死（各站改图严禁改丢这 3 点，改完后走【生成投放链接】自动校验防撞车）</div>
+            ${dnaHtml}
+          </div>
+          ${cardsHtml}
+        </div>
+      `;
+      bodyEl.querySelectorAll("[data-rx-copy]").forEach(btn => {
+        btn.addEventListener("click", () => copyText(btn.dataset.rxCopy || ""));
+      });
+    } catch (err) {
+      const bodyEl = document.getElementById("modal-body");
+      if (bodyEl) {
+        bodyEl.innerHTML = `<div class="banner-err small">生成裂变处方失败：${esc(err.message)}</div>`;
+      }
+    }
+  }
+
   function bindHorseRaceWarRoomEvents(container, isAdmin, targetReviewTab) {
     const hr = STATE.wb.horse_race || {};
-    const allCards = [
+    const allCards = _dedupHrById([
       ...(hr.tab1_personal_horse_race || []),
       ...(hr.tab2_global_top10 || []),
       ...(hr.tab3_main_and_legacy_winners || []),
       ...(hr.tab4_falsified_and_archive?.falsified_blacklist || []),
-    ];
+    ]);
 
     container.querySelectorAll("[data-hr-tab]").forEach(btn => {
       btn.addEventListener("click", () => {
         STATE.hrActiveTab = btn.dataset.hrTab;
-        STATE.hrOnlyPromote = false;
         renderActiveTab();
       });
-    });
-
-    container.querySelectorAll("[data-hr-jump]").forEach(card => {
-      card.addEventListener("click", () => {
-        if (card.dataset.hrJump === "promote_filter") {
-          STATE.hrActiveTab = "tab1";
-          STATE.hrOnlyPromote = true;
-        } else {
-          STATE.hrActiveTab = card.dataset.hrJump;
-          STATE.hrOnlyPromote = false;
-        }
-        renderActiveTab();
-      });
-    });
-
-    document.getElementById("btn-clear-prom-filter")?.addEventListener("click", () => {
-      STATE.hrOnlyPromote = false;
-      renderActiveTab();
     });
 
     document.getElementById("lnk-jump-intel")?.addEventListener("click", e => {
@@ -2481,26 +3341,59 @@
       img.addEventListener("click", () => {
         const it = allCards.find(x => x.global_cr_id === img.dataset.previewCr);
         if (!it) return;
-        openModal(`素材大图与三层特征检视 · ${it.global_cr_id}`, `
+        const hdSrc = it.full_image_url || it.thumbnail_url || "";
+        const fbSrc = it.thumb_url || "";
+        openModal(`素材详情 · ${it.global_cr_id}`, `
           <div class="split-grid">
-            <img src="${esc(it.thumbnail_url)}" style="width:100%; border-radius:12px; border:1px solid var(--stroke-default);">
-            <div style="display:flex; flex-direction:column; gap:8px;">
-              <div><strong>站点：</strong>${esc(it.site_display_name)} · <strong>投手：</strong>${esc(it.creator_name)} · <strong>分仓：</strong><code class="mono">${esc(it.cohort_mode)}</code></div>
+            <img src="${esc(hdSrc)}" data-fb="${esc(fbSrc)}" onerror="if(this.dataset.fb&&this.src!==this.dataset.fb)this.src=this.dataset.fb" style="width:100%; border-radius:12px; border:1px solid var(--stroke-default);">
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div><strong>站点：</strong>${esc(it.site_display_name)} · <strong>投手：</strong>${esc(it.creator_name || "—")} · <strong>市场：</strong>${esc(it.country_code)}</div>
+              ${it.cross_site_dup_warning ? `<div class="banner-err small">⚠️ ${esc(it.cross_site_dup_warning)}</div>` : ""}
               <div class="recessed-box small">
-                <div><strong>L1 业务真值：</strong>${esc(it.l1?.product_line)} / ${esc(it.l1?.offer_structure)} / ${esc(it.l1?.target_tier)}（母创意族 <code class="mono">${esc(it.l1?.concept_id)}</code>）</div>
-                <div><strong>L2B 视觉槽位：</strong>${esc(it.l2b?.product_display)} · ${esc(it.l2b?.scene_setting)} · ${esc(it.l2b?.layout_type)}</div>
-                <div><strong>核心卖点：</strong>${esc((it.l2b?.selling_points || []).join(" / "))}</div>
+                <div><strong>钩子方向：</strong>${esc(it.hook_tag || "—")} · <strong>核心卖点：</strong>${esc(it.selling_point_tag || "—")}</div>
+                <div><strong>承接落地页：</strong>${esc(it.landing_value || "默认承接页")}</div>
               </div>
               <div class="recessed-box small">
-                <div><strong>主文案：</strong>${esc(it.primary_text)}</div>
-                <div><strong>标题：</strong>${esc(it.headline_text || "-")}</div>
-                <div><strong>副标题：</strong>${esc(it.description_text || "-")}</div>
+                <div><strong>主文案：</strong><div style="white-space:pre-wrap; margin-top:2px;">${esc(it.primary_text || "—")}</div></div>
+                <div style="margin-top:4px;"><strong>标题：</strong>${esc(it.headline_text || "—")} · <strong>副标题：</strong>${esc(it.description_text || "—")}</div>
               </div>
-              <div class="small"><strong>专属追踪链接：</strong><div class="mono" style="word-break:break-all;">${esc(it.tracking_url || "-")}</div></div>
+              <div class="small">
+                <div class="row-between" style="margin-bottom:4px;">
+                  <strong>专属追踪链接</strong>
+                  ${it.tracking_url ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" id="btn-copy-preview-url">复制链接</button>` : ""}
+                </div>
+                <div class="mono muted" style="word-break:break-all;">${esc(it.tracking_url || "—")}</div>
+              </div>
             </div>
           </div>
         `);
+        document.getElementById("btn-copy-preview-url")?.addEventListener("click", () => copyText(it.tracking_url || ""));
       });
+    });
+
+    container.querySelectorAll("[data-hr-goto-csv]").forEach(btn => {
+      btn.addEventListener("click", () => openQuickCsvUploadModal(btn.dataset.hrGotoCsv, isAdmin));
+    });
+
+    container.querySelectorAll("[data-hr-archive]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const crId = btn.dataset.hrArchive;
+        if (!crId) return;
+        try {
+          await api("/api/horse-race/archive", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ global_cr_id: crId, reason_cn: "停投归档（释放测试槽位）" }),
+          });
+          await refreshWorkbenchData();
+          toast(`已将 ${crId} 归档停投，测试槽位已释放`);
+          renderActiveTab();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    container.querySelectorAll("[data-hr-ai-remix]").forEach(btn => {
+      btn.addEventListener("click", () => openAiRemixPrescriptionsModal(btn.dataset.hrAiRemix));
     });
 
     container.querySelectorAll("[data-hr-promote]").forEach(btn => {
@@ -2510,7 +3403,7 @@
     container.querySelectorAll("[data-hr-blacklist]").forEach(btn => {
       btn.addEventListener("click", async () => {
         const crId = btn.dataset.hrBlacklist;
-        const reason = btn.dataset.hrReason || "满窗0意向";
+        const reason = btn.dataset.hrReason || "满窗零意向";
         try {
           const res = await api("/api/horse-race/blacklist", {
             method: "POST",
@@ -2518,7 +3411,7 @@
             body: JSON.stringify({ global_cr_id: crId, reason_cn: reason }),
           });
           await refreshWorkbenchData();
-          toast(res.note || "已归入避坑黑名单并锁定指纹");
+          toast(res.note || "已归入淘汰避坑并锁定指纹");
           renderActiveTab();
         } catch (err) { toast(err.message); }
       });
@@ -2528,13 +3421,13 @@
   }
 
   function openPromoteWinnerModal(crId) {
-    openModal(`🏆 锁 Post ID 晋升本站主力 · ${crId}`, `
-      <div class="small muted">请填写该胜出广告在 Meta 后台的原帖 Post ID（保留历史点赞评论社交证明），系统将自动检测本站近 7 天转化事件数并给出阶段 A / 阶段 B·C 防重置精准晋升指引：</div>
+    openModal(`晋升本站主力 · ${crId}`, `
+      <div class="small muted">填写该胜出广告在 Meta 后台的原帖 Post ID（保留历史点赞评论互动），确认后移入本站主力池：</div>
       <div class="field">
-        <label>Meta 原帖 Post ID（可留空自动生成归档编号）</label>
+        <label>Meta 原帖 Post ID（可留空自动生成编号）</label>
         <input id="inp-promote-post-id" class="input mono" placeholder="如 122145982039_987654321" value="POST_${esc(crId)}">
       </div>
-      <button type="button" id="btn-confirm-promote" class="lumi-btn lumi-btn--accent" style="justify-content:center;">确认锁帖并执行晋升</button>
+      <button type="button" id="btn-confirm-promote" class="lumi-btn lumi-btn--accent" style="justify-content:center;">确认锁帖并晋升主力</button>
       <div id="promote-result-box"></div>
     `);
     document.getElementById("btn-confirm-promote")?.addEventListener("click", async () => {
@@ -2563,41 +3456,84 @@
     const intra = STATE.wb.intraday_clinic || {};
 
     main.innerHTML = `
-      <div class="stage-box">
-        <div class="row-between">
-          <h2 class="section-title">本站 70% 主力 / 30% ABO 赛马预算纪律</h2>
-          <span class="pill-ok">严格校验总预算 ≤ 站点日上限</span>
-        </div>
-        ${plans.map(p => `
-          <div class="recessed-box">
-            <div class="row-between">
-              <strong>${esc(p.site_display_name)}（日上限 $${p.daily_budget_cap_usd} · 建议合计 $${p.recommended_total_usd}）</strong>
-              <span class="pill-tag">主力组 7 天转化进度 ${p.learning_top_adset_events_7d}/${p.learning_exit_target}</span>
-            </div>
-            <div class="grid-3" style="margin-top:6px;">
-              ${(p.buckets || []).map(b => `
-                <div class="mem-item">
-                  <div class="sub-title">${esc(b.label)}</div>
-                  <div class="mono">当前 $${b.current_usd} → <strong>建议 $${b.recommended_usd}</strong></div>
-                  <div class="small muted">${esc(b.rule_note)}</div>
-                </div>
-              `).join("")}
-            </div>
-          </div>
-        `).join("")}
-      </div>
-
       ${renderHorseRaceWarRoomHtml(false)}
 
+      ${plans.length ? `
+        <div class="stage-box">
+          <div class="row-between">
+            <h2 class="section-title">本站主力 / 测试预算建议</h2>
+            <span class="pill-ok">总预算 ≤ 站点日上限</span>
+          </div>
+          ${plans.map(p => {
+            const aiP = p.ai_battle_plan || {};
+            const rows = aiP.adset_rows || [];
+            const isAi = aiP.engine_mode === "GEMINI_PRO_CHIEF_STRATEGIST";
+            return `
+            <div class="recessed-box" style="display:flex; flex-direction:column; gap:10px;">
+              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                <div>
+                  <strong>${esc(p.site_display_name)}（日上限 $${p.daily_budget_cap_usd} · 今日建议合计 $${p.recommended_total_usd}）</strong>
+                  ${aiP.headline_summary_cn ? `<div class="small muted" style="margin-top:2px;">${esc(aiP.headline_summary_cn)}</div>` : ""}
+                </div>
+                <div class="chip-row">
+                  <span class="${isAi ? "pill-ok" : "pill-tag"}">${isAi ? "🤖 AI 首席操盘官拍板" : "📐 动态比例基准"}</span>
+                  <span class="pill-tag">主力组近 7 天转化 ${p.learning_top_adset_events_7d ?? 0}/${p.learning_exit_target ?? 50}</span>
+                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-regen-battle-plan="${esc(p.site_id)}">🔄 让 AI 重算方案</button>
+                </div>
+              </div>
+              <div class="grid-3">
+                ${(p.buckets || []).map(b => `
+                  <div class="mem-item">
+                    <div class="sub-title">${esc(b.label)}</div>
+                    <div class="mono">当前 $${b.current_usd} → <strong>建议 $${b.recommended_usd}</strong></div>
+                    <div class="small muted">${esc(b.rule_note)}</div>
+                  </div>
+                `).join("")}
+              </div>
+              ${rows.length ? `
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>所属系列与预算类型</th>
+                        <th>广告组标准名称</th>
+                        <th>单组日预算</th>
+                        <th>定向国家</th>
+                        <th>挂载素材与探针编号</th>
+                        <th>素材画面与文案核心要求</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${rows.map(r => `
+                        <tr>
+                          <td><strong>${esc(r.series_and_budget_type)}</strong></td>
+                          <td class="mono small">${esc(r.adset_standard_name)}</td>
+                          <td class="mono"><strong>$${Number(r.daily_budget_usd || 0).toFixed(2)}</strong></td>
+                          <td><span class="${r.country_code === "PR" ? "pill-tag" : "pill-ok"}">${esc(r.target_geo_cn)}</span></td>
+                          <td><strong>${esc(r.creative_and_probe_cn)}</strong></td>
+                          <td class="small" style="line-height:1.55;">${renderSimpleMd(r.visual_and_copy_mandate_cn || "")}</td>
+                        </tr>
+                      `).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              ` : ""}
+            </div>
+          `;
+          }).join("")}
+        </div>
+      ` : ""}
+
       <div class="stage-box">
         <div class="row-between">
-          <span class="sub-title">盘中异常巡检快照（与正式赛马权重物理隔离）</span>
+          <span class="sub-title">盘中异常巡检快照</span>
           <span class="pill-muted">${intra.ready_for_diff ? `对比批次 ${esc(intra.prev_batch?.batch_id)} → ${esc(intra.latest_batch?.batch_id)}` : "待上传盘中快照"}</span>
         </div>
-        ${(intra.alerts || []).map(a => `<div class="banner-err small"><strong>${esc(a.entity)}</strong>：${esc(a.detail)}</div>`).join("") || `<div class="small muted">${esc(intra.message || "当前盘中未发现异常消耗吸血或断连事故。")}</div>`}
+        ${(intra.alerts || []).map(a => `<div class="banner-err small"><strong>${esc(a.entity)}</strong>：${esc(a.detail)}</div>`).join("") || `<div class="small muted">${esc(intra.message || "当前盘中未发现异常消耗或断连提醒。")}</div>`}
       </div>
     `;
     bindHorseRaceWarRoomEvents(main, false, "my_review_growth");
+    bindBattlePlanRegenButtons(main);
   }
 
   // =========================================================================
@@ -3212,9 +4148,31 @@
             </select>
           </div>
           <div class="field"><label>API Base URL</label><input class="input" name="base_url" value="${esc(ai.base_url || (ai.provider === "openai_compatible" ? "https://api.openai.com/v1" : "https://generativelanguage.googleapis.com"))}"></div>
-          <div class="field"><label>日常/多模态模型 (vision/model)</label><input class="input" name="model" value="${esc(ai.model || (ai.provider === "openai_compatible" ? "gpt-6.2-astra" : "gemini-4-neon"))}"></div>
-          <div class="field"><label>深度推理模型 (pro_model)</label><input class="input" name="pro_model" value="${esc(ai.pro_model || (ai.provider === "openai_compatible" ? "gpt-6.2-astra" : "gemini-4-carbon"))}"></div>
-          <div class="field"><label>非思考极速预生成模型 (fast_model)</label><input class="input" name="fast_model" value="${esc(ai.fast_model || (ai.provider === "openai_compatible" ? "gpt-4.1" : "gemini-4-hydrogen"))}"></div>
+          <div class="field"><label>日常/多模态模型 (vision/model)</label><input class="input" list="dl-ai-vision-models" name="model" value="${esc(ai.model || (ai.provider === "openai_compatible" ? "gpt-6.2-astra" : "gemini-4-neon"))}"></div>
+          <div class="field"><label>深度推理模型 (pro_model · 复盘/策略/周月报)</label><input class="input" list="dl-ai-pro-models" name="pro_model" value="${esc(ai.pro_model || (ai.provider === "openai_compatible" ? "gpt-6.2-astra" : "gemini-4-carbon"))}"></div>
+          <div class="field"><label>极速预生成模型 (fast_model)</label><input class="input" list="dl-ai-fast-models" name="fast_model" value="${esc(ai.fast_model || (ai.provider === "openai_compatible" ? "gpt-4.1" : "gemini-4-hydrogen"))}"></div>
+          <div class="field"><label>最大思考+输出 Token 上限 (max_completion_tokens)</label><input class="input mono" type="number" step="1024" min="2048" max="32768" name="max_completion_tokens" value="${ai.max_completion_tokens ?? 16384}"></div>
+          <datalist id="dl-ai-vision-models">
+            <option value="gemini-4-neon">Gemini 4 Neon (推荐多模态主力 · 65K Out)</option>
+            <option value="gemini-4-carbon">Gemini 4 Carbon (深度多模态)</option>
+            <option value="gemini-4-argon">Gemini 4 Argon (旗舰推理 · 1M In / 32K Out)</option>
+            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (极速轻量)</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+            <option value="gpt-6.2-astra">OpenAI GPT-6.2 Astra</option>
+          </datalist>
+          <datalist id="dl-ai-pro-models">
+            <option value="gemini-4-carbon">Gemini 4 Carbon (深度复盘主力 · 32K Out)</option>
+            <option value="gemini-4-argon">Gemini 4 Argon (最高阶旗舰推理 · 1M In / 32K Out)</option>
+            <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview (65K Out)</option>
+            <option value="gemini-4-neon">Gemini 4 Neon</option>
+            <option value="gpt-6.2-astra">OpenAI GPT-6.2 Astra</option>
+          </datalist>
+          <datalist id="dl-ai-fast-models">
+            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (极速秒答 · LOW Thinking)</option>
+            <option value="gemini-4-neon">Gemini 4 Neon</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+            <option value="gpt-4.1">OpenAI GPT-4.1</option>
+          </datalist>
           <div class="field">
             <label>日常/视觉思考深度 (reasoning_effort)</label>
             <select class="input" name="reasoning_effort">
@@ -3316,42 +4274,146 @@
       <div class="stage-box">
         <div class="row-between">
           <div>
-            <h2 class="section-title">站点导入与埋点技术健康面板（零财务物理脱敏）</h2>
-            <div class="small muted">仅展示域名、CAPI 槽位、离线 CSV 解析时间与前端 14 维探针状态，供技术排查导表报错或埋点中断，严格物理剥离一切商业金额与成单数据。</div>
+            <h2 class="section-title">站点双桥接口配置与技术健康面板（peptide-core ≥ 0.34.13 · 零财务物理脱敏）</h2>
+            <div class="small muted">支持一键导入 VialCove 总后台「复制整份配置」JSON（stores 数组），或逐站维护 X-AdBrain-Site、base_url 与 HMAC 密钥（服务端独占存储，绝不下发前端）。</div>
           </div>
           <span class="pill-ok">共 ${sites.length} 个站点</span>
         </div>
+        <details class="recessed-box" style="margin-bottom:10px;">
+          <summary style="cursor:pointer; font-weight:700; font-size:13px;">📥 一键粘贴总后台「Ad Brain 接口 → 复制整份配置」JSON（支持多店铺自动匹配/建站与逐站验签）</summary>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+            <textarea id="txt-import-stores-json" class="input mono small" rows="6" placeholder='{"stores":[{"store":"老毛","site":"korgavex.com","base_url":"https://www.korgavex.com/wp-json/peptide/v1/adbrain/","secret":"64位十六进制密钥"}]}'></textarea>
+            <div class="chip-row">
+              <label class="small"><input type="checkbox" id="chk-import-autotest" checked> 导入后立即对每家店执行 GET options 验签测试</label>
+              <button type="button" id="btn-import-stores-json" class="lumi-btn lumi-btn--accent lumi-btn--small">导入整份配置</button>
+            </div>
+          </div>
+        </details>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>站点 ID</th><th>站点名称 / 域名</th><th>CAPI 槽位</th><th>Cloak 状态</th>
-                <th>离线 CSV 导入状态</th><th>14维访客探针状态</th><th>技术排障结论</th>
+                <th>站点 ID</th><th>站点名称 / 域名 / 时区</th><th>双桥连通与耗时</th>
+                <th>最后同步与漏参报警</th><th>双桥 site / base_url / 密钥维护</th><th>操作</th>
               </tr>
             </thead>
             <tbody>
-              ${sites.map(s => `
+              ${sites.map(s => {
+                const stPill = s.bridge_last_status === "OK" ? "pill-ok" : (s.bridge_last_status === "ERROR" ? "pill-err" : "pill-warn");
+                const leakCount = (s.unreg_ads_count || 0) + (s.missing_param_ads_count || 0);
+                return `
                 <tr>
-                  <td class="mono"><strong>${esc(s.site_id)}</strong></td>
-                  <td>${esc(s.site_display_name)}<div class="small muted mono">${esc(s.domain)}</div></td>
-                  <td class="mono small">${esc(s.capi_slot)}</td>
-                  <td><span class="${s.cloak_status === "ok" ? "pill-ok" : "pill-warn"}">${esc(s.cloak_status)}</span></td>
-                  <td class="small">
-                    <span class="${s.csv_ingest_status === "ok" ? "pill-ok" : "pill-warn"}">${esc(s.csv_ingest_status)}</span>
-                    <span class="mono muted">${esc((s.last_csv_imported_at || "无记录").slice(0, 16).replace("T", " "))}</span>
+                  <td class="mono"><strong>${esc(s.site_id)}</strong><div class="small muted">${esc(s.bridge_mode || "LOCAL_MOCK")}</div></td>
+                  <td>
+                    ${esc(s.site_display_name)}
+                    <div class="small muted mono">${esc(s.domain)}</div>
+                    <div class="small muted">时区: <span class="mono">${esc(s.store_timezone || "待拉取")}</span> · CAPI: ${esc(s.capi_slot)}</div>
                   </td>
                   <td class="small">
-                    <span class="${s.pixel_probe_status === "ok" ? "pill-ok" : "pill-warn"}">${esc(s.pixel_probe_status)}</span>
-                    <span class="mono muted">${esc((s.last_visitor_ping_at || "无回传").slice(0, 16).replace("T", " "))}</span>
+                    <span class="${stPill}">${esc(s.bridge_last_status || "NEVER")}</span>
+                    ${s.bridge_last_latency_ms != null ? `<span class="mono muted">${s.bridge_last_latency_ms}ms</span>` : ""}
+                    <div class="muted" style="margin-top:3px;">${esc(s.diagnostic_note)}</div>
                   </td>
-                  <td class="small">${esc(s.diagnostic_note)}</td>
+                  <td class="small">
+                    <div class="mono muted">${esc((s.bridge_last_sync_at || "未同步").slice(0, 16).replace("T", " "))}</div>
+                    <div>
+                      <span class="${leakCount > 0 || s.untagged_alert ? "pill-err" : "pill-ok"}">
+                        未登记 ${s.unreg_ads_count || 0} · 漏参 ${s.missing_param_ads_count || 0} · 未带参 ${Number(s.untagged_share_pct || 0).toFixed(1)}%
+                      </span>
+                    </div>
+                  </td>
+                  <td>
+                    <div style="display:flex; flex-direction:column; gap:4px; min-width:250px;">
+                      <input class="input mono small" data-br-sitekey="${esc(s.site_id)}" value="${esc(s.bridge_site_key || "")}" placeholder="X-AdBrain-Site (如 korgavex.com)">
+                      <input class="input mono small" data-br-url="${esc(s.site_id)}" value="${esc(s.store_api_base_url || "")}" placeholder="https://www.店铺域名/wp-json/peptide/v1/adbrain/">
+                      <input class="input mono small" type="password" data-br-secret="${esc(s.site_id)}" value="" placeholder="${s.has_bridge_secret ? "已配置密钥（留空则保持不变）" : "填入独立站 64位十六进制密钥"}">
+                    </div>
+                  </td>
+                  <td>
+                    <div class="chip-row" style="flex-direction:column; align-items:stretch;">
+                      <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-br-save="${esc(s.site_id)}">保存配置</button>
+                      <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-br-test="${esc(s.site_id)}">测试验签</button>
+                      <button type="button" class="lumi-btn lumi-btn--small" data-br-sync="${esc(s.site_id)}">同步检查</button>
+                    </div>
+                  </td>
                 </tr>
-              `).join("") || '<tr><td colspan="7" class="muted">暂无站点记录</td></tr>'}
+              `;
+              }).join("") || '<tr><td colspan="6" class="muted">暂无站点记录</td></tr>'}
             </tbody>
           </table>
         </div>
       </div>
     `;
+
+    document.getElementById("btn-import-stores-json")?.addEventListener("click", async () => {
+      const rawTxt = document.getElementById("txt-import-stores-json")?.value.trim() || "";
+      const autoTest = Boolean(document.getElementById("chk-import-autotest")?.checked);
+      if (!rawTxt) { toast("请先粘贴从总后台复制的整份配置 JSON"); return; }
+      toast("正在导入多店铺配置…");
+      try {
+        const res = await api("/api/tech/bridge/import-stores-json", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ raw_json: rawTxt, auto_create_missing: true, auto_test: autoTest }),
+        });
+        STATE.techOverview = await api("/api/tech/overview");
+        toast(`成功导入 ${res.imported_count || 0} 家店铺接口配置`);
+        renderTechSiteHealth();
+      } catch (err) { toast("导入失败：" + err.message); }
+    });
+
+    main.querySelectorAll("[data-br-save]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.brSave;
+        const siteKeyInp = main.querySelector(`[data-br-sitekey="${CSS.escape(sid)}"]`);
+        const urlInp = main.querySelector(`[data-br-url="${CSS.escape(sid)}"]`);
+        const secInp = main.querySelector(`[data-br-secret="${CSS.escape(sid)}"]`);
+        try {
+          await api(`/api/tech/sites/${encodeURIComponent(sid)}/bridge-config`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              bridge_site_key: siteKeyInp ? siteKeyInp.value.trim() : "",
+              store_api_base_url: urlInp ? urlInp.value.trim() : "",
+              store_api_hmac_secret: secInp ? secInp.value.trim() : "",
+            }),
+          });
+          STATE.techOverview = await api("/api/tech/overview");
+          toast(`站点 ${sid} 双桥接口配置已保存`);
+          renderTechSiteHealth();
+        } catch (err) { toast("保存失败：" + err.message); }
+      });
+    });
+
+    main.querySelectorAll("[data-br-test]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.brTest;
+        toast(`正在测试 ${sid} 双桥 HMAC 验签…`);
+        try {
+          const r = await api(`/api/tech/sites/${encodeURIComponent(sid)}/bridge-test`, { method: "POST" });
+          STATE.techOverview = await api("/api/tech/overview");
+          toast(r.ok ? (r.message_cn || "双桥连通正常") : (r.error_cn || "验签失败"));
+          renderTechSiteHealth();
+        } catch (err) { toast("测试失败：" + err.message); }
+      });
+    });
+
+    main.querySelectorAll("[data-br-sync]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.brSync;
+        toast(`正在同步 ${sid} 独立站技术状态…`);
+        try {
+          const r = await api(`/api/tech/sites/${encodeURIComponent(sid)}/bridge-sync`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ days: 7, mode: "last" }),
+          });
+          STATE.techOverview = await api("/api/tech/overview");
+          toast(`同步完成：素材目录 ${r.catalog_creatives_synced || 0} · 漏参 ${r.missing_param_ads_count || 0}`);
+          renderTechSiteHealth();
+        } catch (err) { toast("同步失败：" + err.message); }
+      });
+    });
   }
 
   // =========================================================================
@@ -3407,7 +4469,7 @@
         question: question || "",
         preset_key: preset_key || null,
         days: 7,
-        mode: preset_key ? "fast" : (STATE.reviewAskMode || "deep"),
+        mode: (preset_key && preset_key !== "full_funnel_9sec_diagnosis") ? "fast" : (STATE.reviewAskMode || "deep"),
         ...(useSessionId ? {} : (STATE.reviewMountedSelection || {})),
       };
       const res = await fetch("/api/review/stream", {
@@ -3441,7 +4503,9 @@
           if (evt.type === "meta") {
             stagePrefix = evt.instant_cache
               ? `⚡ 命中非思考预生成缓存 · 已穿透 ${evt.ads_count} 条广告与 ${evt.orders_count} 笔订单`
-              : `已挂载 ${evt.ads_count} 条广告 · ${evt.orders_count} 笔订单 · 14维访客(${evt.visitors_n}人) · ${evt.model_label}推演中`;
+              : `已挂载 ${evt.ads_count} 条广告 · ${evt.orders_count} 笔订单 · 14维访客(${evt.visitors_n}人) · ${evt.model_label}准备中`;
+          } else if (evt.type === "thinking") {
+            stagePrefix = `🧠 ${evt.text || "顾问大脑正在深度推演 6 步漏斗与竞价归因…"}`;
           } else if (evt.type === "delta") {
             accMd += evt.text || "";
             stagePrefix = "正在实时流式生成结构化结论";
@@ -4156,20 +5220,27 @@
         </div>
 
         <div class="stage-box">
-          <div class="row-between">
-            <h2 class="section-title">独立站与主责分配</h2>
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <div>
+              <h2 class="section-title">独立站、对客品牌(蓝V)与主责分配</h2>
+              <div class="small muted">共牌验证期各站对客品牌可统一填 <code>VialCove</code>（过审域名仅给 Meta 看）；后续切换每人独立蓝V时，直接修改「对客品牌(蓝V)」并勾选「🔒独占蓝V防串牌」即可自动防串牌</div>
+            </div>
             <span class="pill-tag">恒定结算周期：每日 00:00 美西(UTC-8) / 16:00 北京</span>
           </div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>站点</th><th>名称 / 域名</th><th>日上限($)</th><th>受众年龄 / 斗篷版位</th><th>主责投手</th><th>状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>站点</th><th>站点名称 / 对客品牌(蓝V) / Meta域名</th><th>日上限($)</th><th>受众年龄 / 斗篷版位</th><th>主责投手</th><th>状态</th><th>操作</th></tr></thead>
               <tbody>
                 ${sites.map(s => `
                   <tr data-site-row="${esc(s.site_id)}">
                     <td class="mono"><strong>${esc(s.site_id)}</strong></td>
-                    <td>
-                      <input class="input" style="padding:3px 6px; font-size:12px; margin-bottom:3px;" data-sf="site_display_name" value="${esc(s.site_display_name)}">
-                      <div class="small muted">${esc(s.current_brand_name)} · ${esc(s.active_clean_domain)}</div>
+                    <td style="min-width:230px;">
+                      <input class="input" style="padding:3px 6px; font-size:12px; margin-bottom:4px;" data-sf="site_display_name" value="${esc(s.site_display_name)}" title="内部站点显示名">
+                      <div style="display:flex; gap:4px; align-items:center; margin-bottom:4px;">
+                        <input class="input" style="flex:1; padding:3px 6px; font-size:12px;" data-sf="current_brand_name" value="${esc(s.current_brand_name || "VialCove")}" placeholder="对客品牌/蓝V名" title="给客户看的产品品牌 / 蓝V品牌名">
+                        <input class="input mono" style="flex:1.15; padding:3px 6px; font-size:12px;" data-sf="active_clean_domain" value="${esc(s.active_clean_domain || "")}" placeholder="Meta过审域名" title="给 Meta 审核看的过审跳转域名">
+                      </div>
+                      <div><label class="small" title="开启后严格要求本站素材瓶贴/Logo必须为当前对客品牌，禁止混用共牌期 VialCove 或兄弟站品牌"><input type="checkbox" data-sf="enforce_exclusive_brand" ${s.enforce_exclusive_brand ? "checked" : ""}>🔒 独占蓝V防串牌（禁混用共牌/他站品牌）</label></div>
                     </td>
                     <td><input class="cell-edit" type="number" step="10" data-sf="daily_budget_cap_usd" value="${s.daily_budget_cap_usd}"></td>
                     <td>
@@ -4183,7 +5254,12 @@
                       </select>
                     </td>
                     <td>
-                      <label class="small"><input type="checkbox" data-sf="is_active" ${s.is_active ? "checked" : ""}>启用</label>
+                      <select class="input" style="width:128px; padding:3px 6px; font-size:12px; margin-bottom:3px;" data-sf="site_status">
+                        <option value="ACTIVE" ${(s.site_status || "ACTIVE") === "ACTIVE" ? "selected" : ""}>正常在投 (ACTIVE)</option>
+                        <option value="WARMING" ${s.site_status === "WARMING" ? "selected" : ""}>养站预热 (WARMING)</option>
+                        <option value="RETIRED_LEGACY" ${s.site_status === "RETIRED_LEGACY" ? "selected" : ""}>历史老站只读</option>
+                      </select>
+                      <div><label class="small"><input type="checkbox" data-sf="is_active" ${s.is_active ? "checked" : ""}>启用</label></div>
                     </td>
                     <td><button type="button" class="lumi-btn lumi-btn--small" data-save-site="${esc(s.site_id)}">保存</button></td>
                   </tr>
@@ -4192,11 +5268,11 @@
             </table>
           </div>
           <form id="form-add-site" class="recessed-box">
-            <div class="sub-title">新增独立站</div>
+            <div class="sub-title">新增独立站（支持共牌或独立蓝V品牌）</div>
             <div class="form-grid">
               <input class="input" name="site_display_name" placeholder="站点名称（如 阿杰主力站）" required>
-              <input class="input" name="current_brand_name" placeholder="品牌名（如 VialCove）" required>
-              <input class="input" name="active_clean_domain" placeholder="主域名（如 vialcove.com）" required>
+              <input class="input" name="current_brand_name" placeholder="对客品牌/蓝V名（默认 VialCove）" value="VialCove" required>
+              <input class="input" name="active_clean_domain" placeholder="Meta过审域名（如 dalhoben.com）" required>
               <input class="input" type="number" step="10" name="daily_budget_cap_usd" placeholder="日预算上限($)" value="250" required>
               <input class="input mono" name="default_age_range" placeholder="年龄范围（如 30-65+）" value="30-65+">
               <select class="input" name="primary_user_id">
@@ -4204,7 +5280,10 @@
                 ${activeBuyers.map(b => `<option value="${esc(b.user_id)}">${esc(b.display_name)} (${esc(b.buyer_code)})</option>`).join("")}
               </select>
             </div>
-            <label class="small"><input type="checkbox" name="has_cloak_enabled" checked> 开启斗篷防护（强制手动版位：仅移动设备 Facebook + Instagram）</label>
+            <div style="display:flex; flex-wrap:wrap; gap:14px;">
+              <label class="small"><input type="checkbox" name="has_cloak_enabled" checked> 开启斗篷防护（强制手动版位：仅移动设备 Facebook + Instagram）</label>
+              <label class="small"><input type="checkbox" name="enforce_exclusive_brand"> 🔒 开启独立蓝V品牌独占核验（禁混用共牌或他站品牌）</label>
+            </div>
             <button type="submit" class="lumi-btn lumi-btn--tonal lumi-btn--small" style="align-self:flex-start;">+ 新增站点</button>
           </form>
         </div>
@@ -4338,6 +5417,107 @@
         </div>
       </div>
 
+      <!-- 1.5 Executive Company-Level Breakeven, 1.5x-5x Scaling Floor & Hiring Seat ROI Sandbox -->
+      ${(() => {
+        const sb = STATE.roasSandboxOverride || STATE.wb.roas_sandbox;
+        if (!sb) return "";
+        const ht = sb.hiring_translator || {};
+        const cs = sb.cold_start_reserve || {};
+        return `
+        <div class="stage-box" id="admin-roas-sandbox">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <h2 class="section-title">📈 公司级盈亏平衡与 1.5x–5x 扩量 / 扩编 ROAS 决策沙盘</h2>
+              <div class="small muted">自动贯通当前生效拿货成本档（${esc(sb.active_cogs_basis_label || "-")}）、真实通道费率与充值点位；推演摊入团队固定月开支后的扩量最低 ROAS 底线与扩招工位回本消耗</div>
+            </div>
+            <span class="pill-tag mono">单品贡献毛利率 ${sb.effective_contribution_margin_pct}% · 单品保本 ROAS ${sb.product_breakeven_roas}</span>
+          </div>
+
+          <form id="form-roas-sandbox" class="recessed-box" style="gap:10px;">
+            <div class="form-grid">
+              <div class="field">
+                <label>月固定运营开支 ($ USD · 团队/服务器/养户)</label>
+                <input class="input mono" type="number" step="100" min="0" name="monthly_fixed_cost_usd" value="${sb.monthly_fixed_cost_usd}">
+              </div>
+              <div class="field">
+                <label>模拟月广告总消耗 ($ USD)</label>
+                <input class="input mono" type="number" step="500" min="500" name="monthly_ad_spend_usd" value="${sb.monthly_ad_spend_usd}">
+              </div>
+              <div class="field">
+                <label>当前/目标整体 ROAS</label>
+                <input class="input mono" type="number" step="0.05" min="0.5" name="current_roas" value="${sb.current_roas}">
+              </div>
+              <div class="field">
+                <label>拟扩招单名投手综合月成本 (¥ CNY)</label>
+                <input class="input mono" type="number" step="500" min="1000" name="new_hire_monthly_cny" value="${ht.new_hire_monthly_cny ?? 15000}">
+              </div>
+            </div>
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <span class="small muted">参考客单价 <strong>$${sb.aov_usd}</strong> · 单品保本 CPA <strong>$${sb.breakeven_cpa_usd}</strong> · 汇率 ${sb.fx_usd_cny}</span>
+              <div class="chip-row">
+                ${STATE.roasSandboxOverride ? `<button type="button" id="btn-reset-roas-sandbox" class="lumi-btn lumi-btn--small">恢复实盘默认</button>` : ""}
+                <button type="submit" class="lumi-btn lumi-btn--accent lumi-btn--small">实时重算并保存固定开支基准</button>
+              </div>
+            </div>
+          </form>
+
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap:10px;">
+            <div class="proposal-box">
+              <div class="small muted">单品广告保本 ROAS</div>
+              <div class="mono" style="font-size:20px; font-weight:700;">${sb.product_breakeven_roas}</div>
+              <div class="small muted">不含固定人力开支</div>
+            </div>
+            <div class="proposal-box">
+              <div class="small muted">公司全成本保本 ROAS</div>
+              <div class="mono" style="font-size:20px; font-weight:700; color:${sb.current_roas >= sb.company_breakeven_roas ? "var(--positive)" : "var(--error)"};">${sb.company_breakeven_roas}</div>
+              <div class="small muted">摊入月固定 $${sb.monthly_fixed_cost_usd} 后</div>
+            </div>
+            <div class="proposal-box">
+              <div class="small muted">当前规模预估公司月净利</div>
+              <div class="mono" style="font-size:20px; font-weight:700; color:${sb.company_net_profit_monthly_usd >= 0 ? "var(--positive)" : "var(--error)"};">$${sb.company_net_profit_monthly_usd}</div>
+              <div class="small muted">折合 ¥${sb.company_net_profit_monthly_cny} / 月</div>
+            </div>
+            <div class="proposal-box">
+              <div class="small muted">新站12个月冷启动安全备金</div>
+              <div class="mono" style="font-size:20px; font-weight:700;">$${cs.recommended_startup_capital_usd ?? 0}</div>
+              <div class="small muted">最大回撤 $${cs.max_cumulative_drawdown_usd ?? 0}${cs.estimated_payback_month ? ` · 第 ${cs.estimated_payback_month} 月回正` : ""}</div>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>扩量倍数</th>
+                  <th>扩量后月消耗 / 日消耗</th>
+                  <th>利润不缩水最低 ROAS 底线</th>
+                  <th>允许当前 ROAS 回撤幅度</th>
+                  <th>公司不亏钱最低 ROAS 底线</th>
+                  <th>若维持当前 ROAS 预估月净利</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(sb.scaling_table || []).map(row => `
+                  <tr>
+                    <td><strong>${esc(row.label)}</strong></td>
+                    <td class="mono">$${row.scaled_monthly_spend_usd} <span class="muted">($${row.scaled_daily_spend_usd}/天)</span></td>
+                    <td class="mono"><strong style="color:var(--primary);">${row.keep_current_profit_min_roas}</strong></td>
+                    <td class="mono">-${row.allowed_roas_drop_pct}%</td>
+                    <td class="mono">${row.company_zero_loss_min_roas}</td>
+                    <td class="mono" style="color:${row.projected_net_profit_if_roas_holds_usd >= 0 ? "var(--positive)" : "var(--error)"};"><strong>$${row.projected_net_profit_if_roas_holds_usd}</strong></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="recessed-box small" style="border-left:4px solid ${ht.ready_to_hire ? "#16a34a" : "#f59e0b"};">
+            <strong>👥 扩招投手工位翻译器：</strong>${esc(ht.verdict_cn || "")}
+          </div>
+        </div>
+        `;
+      })()}
+
       <!-- 2. Read-Only AI Engine Status (Keys Isolated to TECH) + Ad Account Timezone Ledger -->
       <div class="grid-2">
         <div class="stage-box">
@@ -4354,19 +5534,37 @@
         </div>
 
         <div class="stage-box">
-          <span class="sub-title">广告户账本（默认恒定美西 UTC-8 结算）</span>
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <span class="sub-title">广告户资产账本与一键封停/历史归档</span>
+            <div class="chip-row">
+              <label class="small"><input type="checkbox" id="chk-admin-batch-legacy" checked> 同步标为老站未绑码基线</label>
+              <button type="button" id="btn-admin-batch-dead" class="lumi-btn lumi-btn--danger lumi-btn--small">批量归档历史死户 / 老站</button>
+              <button type="button" id="btn-admin-reconcile-legacy" class="lumi-btn lumi-btn--accent lumi-btn--small">🧹 一键清洗已导入老站/死户历史状态</button>
+            </div>
+          </div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>广告户编号</th><th>站点</th><th>时区</th><th>状态</th></tr></thead>
+              <thead><tr><th style="width:28px;"><input type="checkbox" id="chk-admin-all-accts"></th><th>广告户编号</th><th>站点</th><th>时区</th><th>运行状态</th><th>快捷操作</th></tr></thead>
               <tbody>
-                ${accounts.map(a => `
+                ${accounts.map(a => {
+                  const isOp = a.account_is_operable !== false && (a.account_status === "ACTIVE" || a.account_status === "PAUSED_OPERABLE");
+                  return `
                   <tr>
-                    <td class="mono">${esc(a.ad_account_id)}</td>
+                    <td><input type="checkbox" class="chk-admin-acct" value="${esc(a.ad_account_id)}"></td>
+                    <td class="mono"><strong>${esc(a.ad_account_id)}</strong></td>
                     <td>${esc(a.site_id)}</td>
                     <td>${a.account_timezone === "Asia/Shanghai" ? '<span class="pill-warn">存量+8户</span>' : '<span class="pill-ok">美西 UTC-8</span>'}</td>
-                    <td><span class="${a.account_status === "ACTIVE" ? "pill-ok" : "pill-err"}">${esc(a.account_status)}</span></td>
+                    <td><span class="${isOp ? "pill-ok" : "pill-err"}">${esc(a.account_status_cn || a.account_status)}</span></td>
+                    <td>
+                      <div class="chip-row">
+                        ${isOp
+                          ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-mark-acct-dead="${esc(a.ad_account_id)}" data-site-id="${esc(a.site_id)}" data-next-status="BANNED">标记该户已封/停用</button>`
+                          : `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-mark-acct-dead="${esc(a.ad_account_id)}" data-site-id="${esc(a.site_id)}" data-next-status="ACTIVE">恢复在投</button>`}
+                      </div>
+                    </td>
                   </tr>
-                `).join("")}
+                `;
+                }).join("")}
               </tbody>
             </table>
           </div>
@@ -4376,6 +5574,11 @@
             <select class="input" name="account_timezone">
               <option value="UTC-8" selected>UTC-8 (恒定美西 · 固定北京16:00切日)</option>
               <option value="Asia/Shanghai">Asia/Shanghai (存量+8老户)</option>
+            </select>
+            <select class="input" name="account_status">
+              <option value="ACTIVE" selected>正常在投可操作 (ACTIVE)</option>
+              <option value="LEGACY_READONLY">历史只读死户 (LEGACY_READONLY)</option>
+              <option value="BANNED">已封禁死户 (BANNED)</option>
             </select>
             <button type="submit" class="lumi-btn lumi-btn--tonal">登记广告户</button>
           </form>
@@ -4485,6 +5688,7 @@
       const body = Object.fromEntries(fd.entries());
       body.daily_budget_cap_usd = Number(body.daily_budget_cap_usd || 250);
       body.has_cloak_enabled = fd.has("has_cloak_enabled") ? 1 : 0;
+      body.enforce_exclusive_brand = fd.has("enforce_exclusive_brand") ? 1 : 0;
       try {
         const r = await api("/api/admin/sites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         await refreshWorkbenchData();
@@ -4536,11 +5740,47 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ fx_usd_cny: val }),
         });
+        STATE.roasSandboxOverride = null;
         await refreshWorkbenchData();
         toast(`统一折算汇率已更新为 1 USD = ${val} CNY`);
         renderAdminConfig();
       } catch (err) { toast(err.message); }
     });
+
+    const roasForm = document.getElementById("form-roas-sandbox");
+    if (roasForm) {
+      roasForm.addEventListener("submit", async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const body = {
+          persist: true,
+          monthly_fixed_cost_usd: Number(fd.get("monthly_fixed_cost_usd") || 0),
+          monthly_ad_spend_usd: Number(fd.get("monthly_ad_spend_usd") || 0),
+          current_roas: Number(fd.get("current_roas") || 0),
+          new_hire_monthly_cny: Number(fd.get("new_hire_monthly_cny") || 15000),
+        };
+        try {
+          const r = await api("/api/admin/roas-sandbox", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          STATE.roasSandboxOverride = r.roas_sandbox;
+          if (STATE.wb) STATE.wb.roas_sandbox = r.roas_sandbox;
+          toast("公司级扩量与扩编 ROAS 沙盘已实时重算并保存");
+          renderAdminConfig();
+        } catch (err) { toast(err.message); }
+      });
+    }
+    const resetSandboxBtn = document.getElementById("btn-reset-roas-sandbox");
+    if (resetSandboxBtn) {
+      resetSandboxBtn.addEventListener("click", async () => {
+        STATE.roasSandboxOverride = null;
+        await refreshWorkbenchData();
+        toast("已恢复实盘默认参数");
+        renderAdminConfig();
+      });
+    }
 
     main.querySelectorAll("[data-sku-curr]").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -4854,9 +6094,99 @@
       const body = Object.fromEntries(new FormData(e.target).entries());
       await api("/api/admin/accounts-ledger", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       await refreshWorkbenchData();
-      toast("广告户时区登记已保存");
+      toast("广告户登记已保存");
       renderAdminConfig();
     });
+
+    document.getElementById("chk-admin-all-accts")?.addEventListener("change", e => {
+      main.querySelectorAll(".chk-admin-acct").forEach(c => { c.checked = e.target.checked; });
+    });
+
+    document.getElementById("btn-admin-batch-dead")?.addEventListener("click", async () => {
+      const ids = Array.from(main.querySelectorAll(".chk-admin-acct:checked")).map(c => c.value);
+      if (!ids.length) { toast("请先在账本左侧勾选需要归档的历史死户"); return; }
+      const markLeg = Boolean(document.getElementById("chk-admin-batch-legacy")?.checked);
+      try {
+        const res = await api("/api/ad-accounts/batch-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ad_account_ids: ids,
+            account_status: "LEGACY_READONLY",
+            mark_legacy_unbound: markLeg,
+            status_reason: "主管批量归档历史死户/老站基线",
+          }),
+        });
+        await refreshWorkbenchData();
+        toast(`批量归档完成：共更新 ${res.updated_count} 个账户，自动豁免 ${res.exempted_commitments_count || 0} 项待办考核`);
+        renderAdminConfig();
+      } catch (err) { toast(err.message); }
+    });
+
+    document.getElementById("btn-admin-reconcile-legacy")?.addEventListener("click", () => {
+      openModal("🧹 一键清洗已导入老站 / 死户历史状态", `
+        <form id="form-reconcile-legacy-modal" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="small muted">勾选当前本地库中已停用/封禁的历史广告户或老站，系统将自动执行：<strong>① 熔断死户关停与调预算指令（遗珠赢家转入翻拍建议）</strong> · <strong>② 撤销老站 0 成交高点击好图的误拉黑标记（转为待重测潜力图）</strong> · <strong>③ 仅用新站探针闭环样本重算评分权重 empirical_n</strong> · <strong>④ 自动豁免死户未完成待办承诺</strong>。</div>
+          <div class="recessed-box small">
+            <div style="font-weight:700; margin-bottom:6px;">1. 选择已封禁 / 历史停用的广告账户（默认同步标为老站未绑码 LEGACY_UNBOUND）：</div>
+            <div class="chip-row">
+              ${accounts.map(a => `
+                <label class="pill-tag mono" style="cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                  <input type="checkbox" name="dead_acct" value="${esc(a.ad_account_id)}" ${a.account_is_operable === false ? "checked" : ""}>
+                  ${esc(a.ad_account_id)} (${esc(a.site_id)} · ${esc(a.account_status_cn || a.account_status)})
+                </label>
+              `).join("") || '<span class="muted">暂无广告户记录</span>'}
+            </div>
+          </div>
+          <div class="recessed-box small">
+            <div style="font-weight:700; margin-bottom:6px;">2. 选择已彻底停用的历史老域名站点（仍在投的新站请勿勾选）：</div>
+            <div class="chip-row">
+              ${sites.map(s => `
+                <label class="pill-tag" style="cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                  <input type="checkbox" name="retired_site" value="${esc(s.site_id)}" ${s.site_status === "RETIRED_LEGACY" ? "checked" : ""}>
+                  ${esc(s.site_display_name)} (${esc(s.site_id)})
+                </label>
+              `).join("")}
+            </div>
+          </div>
+          <div class="field">
+            <label>归档后账户状态</label>
+            <select class="input" id="sel-reconcile-acct-status">
+              <option value="LEGACY_READONLY" selected>历史只读死户 (LEGACY_READONLY)</option>
+              <option value="BANNED">已封禁死户 (BANNED)</option>
+              <option value="RETIRED">已退租停用 (RETIRED)</option>
+            </select>
+          </div>
+          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">立即执行全库历史状态清洗</button>
+        </form>
+      `);
+      document.getElementById("form-reconcile-legacy-modal")?.addEventListener("submit", async ev => {
+        ev.preventDefault();
+        const deadIds = Array.from(ev.target.querySelectorAll('input[name="dead_acct"]:checked')).map(c => c.value);
+        const retiredSids = Array.from(ev.target.querySelectorAll('input[name="retired_site"]:checked')).map(c => c.value);
+        const stVal = document.getElementById("sel-reconcile-acct-status")?.value || "LEGACY_READONLY";
+        try {
+          const r = await api("/api/admin/reconcile-legacy-state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              dead_ad_account_ids: deadIds,
+              retired_site_ids: retiredSids,
+              legacy_unbound_account_ids: deadIds,
+              legacy_unbound_site_ids: retiredSids,
+              account_status: stVal,
+            }),
+          });
+          closeModal();
+          await refreshWorkbenchData();
+          const cls = r.legacy_creative_reclassification || {};
+          toast(`清洗完成：归档死户 ${r.updated_dead_accounts} 个 · 恢复高点击潜力图 ${cls.potential_retest || 0} 张 · 豁免待办 ${r.exempted_commitments_count || 0} 项`);
+          renderAdminConfig();
+        } catch (err) { toast("清洗失败：" + err.message); }
+      });
+    });
+
+    bindMarkAccountDeadButtons(main);
 
     document.getElementById("form-add-lexicon").addEventListener("submit", async e => {
       e.preventDefault();
@@ -4902,6 +6232,30 @@
   document.getElementById("btn-logout").addEventListener("click", async () => {
     await api("/api/auth/logout", { method: "POST" });
     location.reload();
+  });
+
+  document.getElementById("btn-sync-site-truth")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-sync-site-truth");
+    if (btn) btn.disabled = true;
+    toast("正在调用独立站双桥同步最新洁净访客、意向与订单真值…");
+    try {
+      const res = await api("/api/store/sync-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days: 7, mode: "last" }),
+      });
+      await refreshWorkbenchData();
+      if (STATE.activeTab) await switchTab(STATE.activeTab);
+      if (res.error_count > 0) {
+        toast(`同步完成：成功 ${res.synced_count} 站 · 失败 ${res.error_count} 站（${res.errors[0]?.error || ""}）`);
+      } else {
+        toast(`已同步 ${res.synced_count} 个在投站点最新双桥真值`);
+      }
+    } catch (err) {
+      toast("同步站点真值失败：" + err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   document.getElementById("btn-open-onboarding").addEventListener("click", openOnboardingDrawer);
