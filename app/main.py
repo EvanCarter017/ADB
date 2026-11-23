@@ -47,6 +47,10 @@ from .ai.periodic_reporter import (
     generate_periodic_report,
     list_periodic_reports,
 )
+from .ai.horse_race_reuse_advisor import (
+    diagnose_horse_race_reuse_plan,
+    dispatch_reuse_prescriptions_to_buyers,
+)
 from .ai.pre_launch_gate import audit_and_prepare_link_package, confirm_and_issue_store_link
 from .ai.visual_exclusivity_lock import build_admin_skin_heatmap_matrix, get_occupied_visual_skins
 from .ai.review_hub import (
@@ -1794,16 +1798,94 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         seed_id = str((body or {}).get("seed_global_cr_id") or "").strip()
         if not seed_id:
             raise HTTPException(status_code=400, detail="缺少种子素材编号 seed_global_cr_id")
+        allow_llm = bool((body or {}).get("allow_llm", True))
         if isinstance(body, dict) and body.get("async_job"):
             return _submit_db_ai_job(
                 user,
                 job_type="AI_REMIX_RX",
-                title_cn=f"各站裂变处方 ({seed_id})",
-                fn=lambda wcon: generate_ai_remix_prescriptions(app.state.settings, wcon, seed_id),
+                title_cn=f"跨站爆款基因配方 ({seed_id})",
+                fn=lambda wcon: generate_ai_remix_prescriptions(app.state.settings, wcon, seed_id, allow_llm=allow_llm),
                 dedup_key=f"remix:{seed_id}",
             )
         try:
-            return await _run_db_worker(lambda wcon: generate_ai_remix_prescriptions(app.state.settings, wcon, seed_id))
+            return await _run_db_worker(
+                lambda wcon: generate_ai_remix_prescriptions(app.state.settings, wcon, seed_id, allow_llm=allow_llm)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/horse-race/ai-reuse-plan")
+    async def api_horse_race_ai_reuse_plan(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        seed_id = str((body or {}).get("seed_global_cr_id") or (body or {}).get("global_cr_id") or "").strip()
+        if not seed_id:
+            raise HTTPException(status_code=400, detail="缺少待诊断素材编号 seed_global_cr_id")
+        row = con.execute("SELECT site_id FROM creatives_vault WHERE global_cr_id = ?", (seed_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"未找到对应素材: {seed_id}")
+        enforce_site_scope(user, row["site_id"])
+        allow_llm = bool((body or {}).get("allow_llm", True))
+
+        def _reuse_work(wcon):
+            return diagnose_horse_race_reuse_plan(
+                app.state.settings,
+                wcon,
+                seed_id,
+                viewer_role=user["role"],
+                viewer_user_id=user["user_id"],
+                allow_llm=allow_llm,
+            )
+
+        if isinstance(body, dict) and body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="AI_REUSE_PLAN",
+                title_cn=f"AI 赛马复用诊断 ({seed_id})",
+                fn=_reuse_work,
+                dedup_key=f"reuse:{user['role']}:{seed_id}",
+            )
+        try:
+            return await _run_db_worker(_reuse_work)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/horse-race/dispatch-reuse-prescriptions")
+    async def api_horse_race_dispatch_reuse_prescriptions(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        seed_id = str((body or {}).get("seed_global_cr_id") or "").strip()
+        if not seed_id:
+            raise HTTPException(status_code=400, detail="缺少种子素材编号 seed_global_cr_id")
+        mode = str((body or {}).get("dispatch_mode") or "CROSS_SITE_GENE_CLONE").strip().upper()
+        if mode == "CROSS_SITE_GENE_CLONE":
+            enforce_roles(user, "ADMIN")
+        else:
+            row = con.execute("SELECT site_id FROM creatives_vault WHERE global_cr_id = ?", (seed_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail=f"未找到对应素材: {seed_id}")
+            enforce_site_scope(user, row["site_id"])
+
+        def _dispatch_work(wcon):
+            return dispatch_reuse_prescriptions_to_buyers(
+                app.state.settings,
+                wcon,
+                dict(body or {}),
+                actor_user=user,
+            )
+
+        if isinstance(body, dict) and body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="DISPATCH_REUSE_RX",
+                title_cn=f"派发爆款基因复用任务 ({seed_id})",
+                fn=_dispatch_work,
+                dedup_key=f"dispatch_reuse:{mode}:{seed_id}",
+            )
+        try:
+            return await _run_db_worker(_dispatch_work)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

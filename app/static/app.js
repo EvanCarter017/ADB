@@ -3327,9 +3327,11 @@
       primaryActHtml = `<span class="pill-muted">满48h再动</span>`;
     }
 
-    const showAiRemixBtn = isAdmin && !isBlacklisted && (it.can_remix || paidCnt >= 1 || Number(it.qualified_intent_cnt || 0) >= 2);
+    const showAiRemixBtn = !isBlacklisted && (
+      it.can_remix || it.can_promote || paidCnt >= 1 || Number(it.qualified_intent_cnt || 0) >= 1 || it.cohort_mode === "legacy_winner" || Number(it.spend_usd || 0) >= 15
+    );
     const aiRemixBtnHtml = showAiRemixBtn
-      ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-hr-ai-remix="${esc(it.global_cr_id)}">各站裂变处方</button>`
+      ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-hr-ai-remix="${esc(it.global_cr_id)}" data-hr-is-admin="${isAdmin ? "1" : "0"}">🤖 AI 诊断怎么复用</button>`
       : "";
 
     return `
@@ -3600,12 +3602,14 @@
     });
   }
 
-  async function openAiRemixPrescriptionsModal(crId, triggerBtn = null) {
+  async function openAiRemixPrescriptionsModal(crId, triggerBtn = null, isAdmin = false) {
     openModal(
-      `各站差异化裂变处方 · ${crId}`,
+      `🤖 AI 赛马智能复用诊断与扩量工作台 · ${crId}`,
       buildAiModalSkeletonHtml(
-        "正在拆解种子赢家基因并生成跨站错峰裂变处方…",
-        "AI 正在按各在投站点品牌、在售高毛利 SKU 与排他机位自动重写指令与文案"
+        "多模态 AI 正在读取素材画面、像素阶段与转化漏斗，独立推演最优复用路径…",
+        isAdmin
+          ? "正在同步评估【本命站锁 Post ID / 波多黎各副仓 / 同站防疲劳衍生】与【跨站只传爆款基因配方、严禁传原图】异构派单"
+          : "正在结合本站像素学习期阶段、频次、14维 B2B 画像与单均成交成本推演扩量与衍生方案"
       )
     );
     const modalStart = performance.now();
@@ -3614,68 +3618,211 @@
       const tNode = document.querySelector("#modal-body [data-ai-modal-timer]");
       const sNode = document.querySelector("#modal-body [data-ai-modal-stage]");
       if (tNode) tNode.textContent = `${elapsed.toFixed(1)}s`;
-      if (sNode && elapsed > 3.5) {
-        sNode.textContent = "Gemini 正在为各独立站分配不撞车的机位载体与合规英文文案…";
+      if (sNode && elapsed > 3.2) {
+        sNode.textContent = isAdmin
+          ? "Gemini 正在为各独立站分配不撞车的机位载体（pHash < 80%）并生成独立商业海报指令…"
+          : "Gemini 正在生成本站防疲劳单变量衍生海报指令与波多黎各跨区文案包…";
       }
     }, 100);
     try {
-      const res = await withAiLoading(triggerBtn, { label: "AI 裂变中", bannerHost: false }, () =>
-        callAiAsync("/api/horse-race/ai-remix-prescriptions", {
+      const res = await withAiLoading(triggerBtn, { label: "AI 诊断中", bannerHost: false }, () =>
+        callAiAsync("/api/horse-race/ai-reuse-plan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ seed_global_cr_id: crId }),
-        }, `各站裂变处方 (${crId})`)
+        }, `AI 赛马复用诊断 (${crId})`)
       );
       clearInterval(modalTick);
+
+      const ssp = res.same_site_plan || {};
+      const postStepsHtml = (ssp.post_id_scale_steps_cn || []).map(s => `<div class="small" style="padding:3px 0; line-height:1.55;">${esc(s)}</div>`).join("");
+      const prPack = ssp.pr_feeder_pack || {};
+      const deriv = ssp.anti_fatigue_derivative || {};
+      const derivSkin = deriv.locked_skin || {};
+      const derivCp = deriv.ad_copy_pack || {};
+
       const dnaHtml = (res.core_winning_dna || []).map(d => `<div class="small" style="padding:2px 0;">• ${esc(d)}</div>`).join("");
-      const cardsHtml = (res.prescriptions || []).map((p, idx) => `
-        <div class="recessed-box" style="gap:8px;">
-          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
-            <div>
-              <strong>${idx + 1}. ${esc(p.site_display_name)}</strong>
-              <span class="small muted"> · 主责投手：<strong>${esc(p.buyer_name)}</strong> · 目标站品牌：<code>${esc(p.brand_name)}</code> (${esc(p.domain)})</span>
-            </div>
-            <span class="pill-tag">${esc(p.visual_direction)}</span>
-          </div>
-          <div class="small muted">${esc(p.layout_guardrail)}</div>
-          <div class="grid-2" style="gap:10px;">
-            <div class="stage-box" style="padding:10px; gap:6px;">
-              <div class="row-between">
-                <strong class="small">AI 改图指令（传原图给 Gemini / GPT 直接用）</strong>
-                <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(p.image_prompt)}">复制指令</button>
+      const crossList = res.cross_site_gene_clones || res.prescriptions || [];
+      const cardsHtml = isAdmin ? (crossList.map((p, idx) => {
+        const cp = p.ad_copy_pack || {};
+        const fullCopyTxt = `Primary: ${cp.primary_text || p.ad_copy || ""}\nHeadline: ${cp.headline || ""}\nDescription: ${cp.description || ""}`;
+        return `
+          <div class="recessed-box" style="gap:8px; border-left:4px solid #d97706;">
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <div>
+                <strong>${idx + 1}. ${esc(p.site_display_name)}</strong>
+                <span class="small muted"> · 主责投手：<strong>${esc(p.buyer_name)}</strong> · 目标站品牌：<code>${esc(p.brand_name)}</code> (${esc(p.domain)})</span>
               </div>
-              <div class="small" style="white-space:pre-wrap; line-height:1.55;">${esc(p.image_prompt)}</div>
-            </div>
-            <div class="stage-box" style="padding:10px; gap:6px;">
-              <div class="row-between">
-                <strong class="small">配套四段式英文文案（已换本站品牌域名）</strong>
-                <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(p.ad_copy)}">复制文案</button>
+              <div class="chip-row">
+                <span class="pill-tag">${esc(p.chosen_layout_type_cn || "商业海报")} · ${esc(p.visual_direction)}</span>
+                <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-dispatch-single-site="${esc(p.site_id)}">派发给 ${esc(p.buyer_name)} →</button>
               </div>
-              <div class="small mono" style="white-space:pre-wrap; line-height:1.55;">${esc(p.ad_copy)}</div>
+            </div>
+            <div class="small muted">${esc(p.layout_guardrail)}</div>
+            <div class="grid-2" style="gap:10px;">
+              <div class="stage-box" style="padding:10px; gap:6px;">
+                <div class="row-between">
+                  <strong class="small">独立文生图英文商业海报指令（严禁传原图，直发 GPT/Gemini）</strong>
+                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(p.image_gen_prompt_en || p.image_prompt)}">复制生图指令</button>
+                </div>
+                <div class="small mono" style="white-space:pre-wrap; line-height:1.5; max-height:190px; overflow:auto;">${esc(p.image_gen_prompt_en || p.image_prompt)}</div>
+              </div>
+              <div class="stage-box" style="padding:10px; gap:6px;">
+                <div class="row-between">
+                  <strong class="small">目标站专属三槽位英文文案（已换本站品牌与真实促销）</strong>
+                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(fullCopyTxt)}">复制全套文案</button>
+                </div>
+                <div class="small mono" style="white-space:pre-wrap; line-height:1.5; max-height:190px; overflow:auto;">${esc(cp.primary_text || p.ad_copy || "")}\n\nHeadline: ${esc(cp.headline || "")}\nDesc: ${esc(cp.description || "")}</div>
+              </div>
             </div>
           </div>
-        </div>
-      `).join("") || `<div class="small muted">当前暂无其他可分发在投站点。</div>`;
+        `;
+      }).join("") || `<div class="small muted">当前暂无其他可派发在投兄弟站点。</div>`) : "";
 
       const bodyEl = document.getElementById("modal-body");
       if (!bodyEl) return;
       bodyEl.innerHTML = `
-        <div style="display:flex; flex-direction:column; gap:12px;">
-          <div class="proposal-box">
-            <div class="sub-title">🔒 出单核心锁死（各站改图严禁改丢这 3 点，改完后走【生成投放链接】自动校验防撞车）</div>
-            ${dnaHtml}
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <div class="proposal-box" style="gap:6px; border-left:4px solid var(--primary);">
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <strong style="font-size:15px;">AI 最优复用拍板：${esc(res.recommended_mode_badge_cn || "")}</strong>
+              <span class="pill-ok">${esc(res.pixel_stage_cn || "")}</span>
+            </div>
+            <div class="small" style="line-height:1.6;">${esc(res.ai_diagnosis_summary_cn || "")}</div>
           </div>
-          ${cardsHtml}
+
+          <div class="stage-box" style="gap:10px;">
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <strong>① 本站（${esc(res.seed_site_name)}）原帖扩量、跨市场与防疲劳衍生执行包</strong>
+              <div class="chip-row">
+                ${res.tracking_url ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(res.tracking_url)}">复制原 ?cr=${esc(res.seed_store_cr_code || "Cxxxx")} 链接</button>` : ""}
+                ${res.can_promote_now ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" id="btn-modal-promote-postid">🚀 锁原帖 Post ID 晋升本站主力</button>` : ""}
+              </div>
+            </div>
+            <div class="recessed-box" style="gap:4px;">
+              <div class="small" style="font-weight:700;">📌 锁原帖 Post ID 扩量步骤（保留历史点赞评论背书）：</div>
+              ${postStepsHtml}
+              <div class="small" style="color:var(--warn); margin-top:3px;">⚠️ ${esc(ssp.keep_same_cr_note_cn || "")}</div>
+            </div>
+
+            <div class="grid-2" style="gap:10px;">
+              <div class="recessed-box" style="gap:6px;">
+                <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                  <strong class="small">🌴 同站跨市场复用到波多黎各 (PR) 副仓</strong>
+                  <div class="chip-row">
+                    <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(`Primary: ${prPack.primary_text || ""}\nHeadline: ${prPack.headline || ""}\nDescription: ${prPack.description || ""}`)}">复制 PR 文案</button>
+                    <button type="button" class="lumi-btn lumi-btn--small" id="btn-dispatch-same-pr">派入 PR 处方生新链</button>
+                  </div>
+                </div>
+                <div class="small muted">${esc(prPack.rationale_cn || "")}</div>
+                <div class="small mono" style="white-space:pre-wrap; background:rgba(15,23,42,0.04); padding:8px; border-radius:6px; max-height:130px; overflow:auto;">${esc(prPack.primary_text || "")}\nHeadline: ${esc(prPack.headline || "")}</div>
+              </div>
+
+              <div class="recessed-box" style="gap:6px;">
+                <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                  <strong class="small">♻️ 同站单变量防疲劳衍生（新机位接力）</strong>
+                  <div class="chip-row">
+                    <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(deriv.image_gen_prompt_en || "")}">复制生图指令</button>
+                    <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" id="btn-dispatch-same-deriv">采用衍生单去领新 C 码 →</button>
+                  </div>
+                </div>
+                <div class="small muted">${esc(deriv.rationale_cn || "")}（锁定：${esc(derivSkin.camera_angle_cn || "")} + ${esc(derivSkin.scene_carrier_cn || "")}）</div>
+                <div class="small mono" style="white-space:pre-wrap; background:rgba(15,23,42,0.04); padding:8px; border-radius:6px; max-height:130px; overflow:auto;">${esc(deriv.image_gen_prompt_en || "")}</div>
+              </div>
+            </div>
+          </div>
+
+          ${isAdmin ? `
+            <div class="stage-box" style="gap:10px; border:1px solid rgba(217,119,6,0.35);">
+              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                <div>
+                  <strong>② 跨其余在投站「只传爆款基因配方 · 严禁传原图」安全异构克隆（管理员专享派单）</strong>
+                  <div class="small muted">自动隐去原产站域名/花费/原图文件（防 5 个独立 BM 同图视觉指纹横向连坐），一键下发至对应投手【今日上传与任务指引】队列！</div>
+                </div>
+                ${crossList.length ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" id="btn-dispatch-all-gene-clones">🚀 一键派发至全部 ${crossList.length} 个兄弟站投手工作台</button>` : ""}
+              </div>
+              <div class="proposal-box" style="padding:8px 10px;">
+                <div class="small" style="font-weight:700;">🧬 AI 提炼的抽象出单基因配方（已脱敏）：</div>
+                ${dnaHtml}
+              </div>
+              ${cardsHtml}
+            </div>
+          ` : ""}
         </div>
       `;
+
       bodyEl.querySelectorAll("[data-rx-copy]").forEach(btn => {
         btn.addEventListener("click", () => copyText(btn.dataset.rxCopy || ""));
+      });
+
+      document.getElementById("btn-modal-promote-postid")?.addEventListener("click", () => {
+        openPromoteWinnerModal(crId);
+      });
+
+      const _dispatchSameSite = async (modeStr, btnEl) => {
+        if (!btnEl) return;
+        try {
+          await withAiLoading(btnEl, { label: "正在派入生链", bannerHost: false }, async () => {
+            const dRes = await callAiAsync("/api/horse-race/dispatch-reuse-prescriptions", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                seed_global_cr_id: crId,
+                dispatch_mode: modeStr,
+                reuse_plan: res,
+              }),
+            }, `生成同站衍生处方 (${crId})`);
+            STATE.linkPrefill = {
+              ...(STATE.linkPrefill || {}),
+              ...(dRes.adopt_bundle?.prefill || {}),
+            };
+            document.getElementById("global-modal")?.classList.add("is-hidden");
+            toast(`✅ 已生成同站衍生处方 ${dRes.prescription_id} 并预填至生链工作台，请上传新生成图片申领 Cxxxx 链接`);
+            await switchTab("issue_link");
+          });
+        } catch (err) {
+          toast("派入失败：" + err.message);
+        }
+      };
+
+      document.getElementById("btn-dispatch-same-deriv")?.addEventListener("click", e => _dispatchSameSite("SAME_SITE_DERIVATIVE", e.currentTarget));
+      document.getElementById("btn-dispatch-same-pr")?.addEventListener("click", e => _dispatchSameSite("SAME_SITE_PR", e.currentTarget));
+
+      const _dispatchCrossSites = async (targetSiteIds, btnEl) => {
+        if (!btnEl) return;
+        try {
+          await withAiLoading(btnEl, { label: "正在下发任务单", bannerHost: false }, async () => {
+            const dRes = await callAiAsync("/api/horse-race/dispatch-reuse-prescriptions", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                seed_global_cr_id: crId,
+                dispatch_mode: "CROSS_SITE_GENE_CLONE",
+                target_site_ids: targetSiteIds,
+                core_winning_dna: res.core_winning_dna || [],
+                prescriptions: crossList,
+              }),
+            }, `下发跨站爆款基因处方 (${crId})`);
+            btnEl.textContent = "✅ 已派发至投手今日任务";
+            btnEl.disabled = true;
+            toast(`✅ 已将脱敏爆款基因复用单下发至 ${dRes.dispatched_count} 个站点的投手【今日任务指引】（零原图防撞关联）`);
+          });
+        } catch (err) {
+          toast("派发失败：" + err.message);
+        }
+      };
+
+      document.getElementById("btn-dispatch-all-gene-clones")?.addEventListener("click", e => {
+        _dispatchCrossSites([], e.currentTarget);
+      });
+      bodyEl.querySelectorAll("[data-dispatch-single-site]").forEach(btn => {
+        btn.addEventListener("click", () => _dispatchCrossSites([btn.dataset.dispatchSingleSite], btn));
       });
     } catch (err) {
       clearInterval(modalTick);
       const bodyEl = document.getElementById("modal-body");
       if (bodyEl) {
-        bodyEl.innerHTML = `<div class="banner-err small">生成裂变处方失败：${esc(err.message)}</div>`;
+        bodyEl.innerHTML = `<div class="banner-err small">AI 复用诊断失败：${esc(err.message)}</div>`;
       }
     }
   }
@@ -3787,7 +3934,7 @@
     });
 
     container.querySelectorAll("[data-hr-ai-remix]").forEach(btn => {
-      btn.addEventListener("click", () => openAiRemixPrescriptionsModal(btn.dataset.hrAiRemix, btn));
+      btn.addEventListener("click", () => openAiRemixPrescriptionsModal(btn.dataset.hrAiRemix, btn, isAdmin));
     });
 
     container.querySelectorAll("[data-hr-promote]").forEach(btn => {
@@ -4229,7 +4376,7 @@
     document.getElementById("modal-body")?.querySelectorAll("[data-modal-jump-8d]").forEach(b => {
       b.addEventListener("click", () => {
         closeModal();
-        openAdlib8DPenetration(b.dataset.modalJump8d);
+        openAdlib8DPenetration(b.getAttribute("data-modal-jump-8d"));
       });
     });
   }
@@ -4398,6 +4545,43 @@
     const adId = STATE.adlibActiveAdId;
     const seed = STATE.adlibActiveAdSeed;
     const token = ++_pen8dToken;
+
+    if (!adId) {
+      const quickAds = (STATE.adlibAds || []).slice(0, 8);
+      hostEl.innerHTML = `
+        <div class="stage-box" style="max-width:780px; margin:0 auto;">
+          <h3 class="sub-title" style="margin-top:0;">📊 单条广告 8 维深度穿透</h3>
+          <div class="small muted" style="margin-bottom:10px;">直接粘贴 Facebook 公开广告资料库编号（如 <code>1390366949857075</code>）或原帖链接，或从下方最近检索到的广告点选一条立刻穿透：</div>
+          <form id="form-pen8d-direct" style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input id="inp-pen8d-direct-id" class="input mono" style="flex:1; min-width:260px;" placeholder="输入广告资料库编号（10~22位数字）或粘贴 https://www.facebook.com/ads/library/?id=..." required>
+            <button type="submit" class="lumi-btn lumi-btn--accent">📊 立即 8 维穿透</button>
+          </form>
+          ${quickAds.length ? `
+            <div class="recessed-box" style="margin-top:14px;">
+              <div class="small muted" style="margin-bottom:6px;">快速从当前检索列表选一条穿透：</div>
+              <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
+                ${quickAds.map(a => `<button type="button" class="lumi-chip" data-quick-pen-id="${esc(a.id)}">${esc((a.page || "未知主页").slice(0, 20))} · #${esc(String(a.id).slice(-6))} (${a.days || 1}天)</button>`).join("")}
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      `;
+      document.getElementById("form-pen8d-direct")?.addEventListener("submit", e => {
+        e.preventDefault();
+        const raw = document.getElementById("inp-pen8d-direct-id")?.value.trim() || "";
+        const m = raw.match(/[?&]id=(\d{8,22})/) || raw.match(/(\d{8,22})/);
+        if (!m) return toast("请输入有效的公开广告资料库编号（纯数字）或包含 ?id= 的原帖链接");
+        openAdlib8DPenetration(m[1]);
+      });
+      hostEl.querySelectorAll("[data-quick-pen-id]").forEach(b => {
+        b.addEventListener("click", () => {
+          const id = b.getAttribute("data-quick-pen-id");
+          const hit = (STATE.adlibAds || []).find(x => String(x.id) === String(id)) || null;
+          openAdlib8DPenetration(id, hit);
+        });
+      });
+      return;
+    }
 
     const skel = (lines = 3) => `
       <div class="ai-skeleton-card">
@@ -4751,7 +4935,7 @@
             `;
             matEl.querySelectorAll("[data-switch-8d]").forEach(card => {
               card.addEventListener("click", () => {
-                const nextId = card.dataset.switch8d;
+                const nextId = card.getAttribute("data-switch-8d");
                 const found = cAds.find(x => String(x.id) === String(nextId));
                 openAdlib8DPenetration(nextId, found || null);
               });
@@ -5071,7 +5255,7 @@
       });
     });
     hostEl.querySelectorAll("[data-vault-8d]").forEach(b => {
-      b.addEventListener("click", () => openAdlib8DPenetration(b.dataset.vault8d));
+      b.addEventListener("click", () => openAdlib8DPenetration(b.getAttribute("data-vault-8d")));
     });
     hostEl.querySelectorAll("[data-vault-copy]").forEach(b => {
       b.addEventListener("click", () => copyText(b.dataset.vaultCopy));
@@ -5093,7 +5277,7 @@
           ${isAdmin && STATE.adlibCreditsRemaining != null ? `<span class="pill-ok mono">API 剩余额度：${Number(STATE.adlibCreditsRemaining).toLocaleString()}</span>` : ""}
           <div class="lumi-segmented-group" style="margin:0;">
             <button type="button" class="lumi-segmented-btn ${sub === "search" ? "is-active" : ""}" data-adlib-sub="search">🔍 实时检索监控 (${(STATE.adlibAds || []).length})</button>
-            <button type="button" class="lumi-segmented-btn ${sub === "pen8d" ? "is-active" : ""}" data-adlib-sub="pen8d" ${!STATE.adlibActiveAdId ? "disabled title='请先点选一条广告或输入广告编号'" : ""}>📊 单条 8 维深度穿透${STATE.adlibActiveAdId ? ` (#${String(STATE.adlibActiveAdId).slice(-6)})` : ""}</button>
+            <button type="button" class="lumi-segmented-btn ${sub === "pen8d" ? "is-active" : ""}" data-adlib-sub="pen8d">📊 单条 8 维深度穿透${STATE.adlibActiveAdId ? ` (#${String(STATE.adlibActiveAdId).slice(-6)})` : ""}</button>
             <button type="button" class="lumi-segmented-btn ${sub === "advertisers" ? "is-active" : ""}" data-adlib-sub="advertisers">🏢 广告主名录</button>
             <button type="button" class="lumi-segmented-btn ${sub === "vault" ? "is-active" : ""}" data-adlib-sub="vault">⭐ 共享已沉淀标杆库 (${STATE.adlibVault?.total_count ?? 0})</button>
           </div>
@@ -5115,7 +5299,7 @@
 
     const mount = document.getElementById("adlib-subview-mount");
     if (!mount) return;
-    if (sub === "pen8d" && STATE.adlibActiveAdId) {
+    if (sub === "pen8d") {
       return renderAdlib8DPenetrationView(mount);
     }
     if (sub === "advertisers") {
@@ -5543,7 +5727,7 @@
     // Per-card actions
     mount.querySelectorAll("[data-open-8d]").forEach(el => {
       el.addEventListener("click", () => {
-        const aid = el.dataset.open8d;
+        const aid = el.getAttribute("data-open-8d");
         const found = rawAds.find(x => String(x.id) === String(aid));
         openAdlib8DPenetration(aid, found || null);
       });
@@ -7932,7 +8116,10 @@
         </div>
 
         <div class="row-between small muted">
-          <div>当前市场：<strong>${esc(curCountry)}</strong> · 稳健复用槽 <strong>${bundle.exploit_count ?? 0}</strong> 张 + 探索新钩子 <strong>${bundle.explore_count ?? 0}</strong> 张</div>
+          <div>
+            当前市场：<strong>${esc(curCountry)}</strong> · 稳健复用槽 <strong>${bundle.exploit_count ?? 0}</strong> 张 + 探索新钩子 <strong>${bundle.explore_count ?? 0}</strong> 张
+            ${Number(bundle.clone_count || 0) > 0 ? ` + 🏆 赛马胜图复用任务 <strong>${bundle.clone_count}</strong> 张` : ""}
+          </div>
           <span class="pill-ok">已自动避让其他在投站点占用的 ${avoidedCnt} 组机位载体与封禁户高危底图</span>
         </div>
 
@@ -7944,13 +8131,19 @@
               const skusTxt = (rx.recommended_skus || []).map(s => typeof s === "object" ? `${s.sku_code}($${s.retail_price_usd})` : s).join(" / ");
               const bullets = rx.evidence_trace?.bullets_cn || [];
               const isExplore = rx.allocation_bucket === "EXPLORE_20";
+              const isGeneClone = rx.allocation_bucket === "WINNER_GENE_CLONE";
+              const isDeriv = rx.allocation_bucket === "WINNER_DERIVATIVE";
+              const borderCol = isGeneClone ? "#d97706" : (isDeriv ? "#0d9488" : (isExplore ? "#6366f1" : "#16a34a"));
+              const pillCls = isGeneClone ? "pill-warn" : (isExplore ? "pill-tag" : "pill-ok");
+              const layoutTag = cp.chosen_layout_type_cn || rx.evidence_trace?.chosen_layout_type_cn || "";
               return `
-                <div class="recessed-box" style="gap:8px; border-left:4px solid ${isExplore ? "#6366f1" : "#16a34a"};">
+                <div class="recessed-box" style="gap:8px; border-left:4px solid ${borderCol};">
                   <div class="row-between" style="flex-wrap:wrap; gap:6px;">
-                    <span class="${isExplore ? "pill-tag" : "pill-ok"}">${esc(rx.allocation_badge_cn || rx.allocation_bucket)}</span>
+                    <span class="${pillCls}">${esc(rx.allocation_badge_cn || rx.allocation_bucket)}</span>
                     <span class="mono small muted">${esc(rx.prescription_id)} · ${rx.status === "ADOPTED" ? "✅已领链" : "待执行"}</span>
                   </div>
                   <div style="font-weight:700; font-size:14px;">钩子『${esc(rx.recommended_hook_tag)}』× 卖点『${esc(rx.recommended_selling_tag)}』 · 规格：<code>${esc(skusTxt)}</code></div>
+                  ${layoutTag ? `<div class="small muted">AI 海报版式：<strong>${esc(layoutTag)}</strong>${cp.chosen_target_tier_cn ? ` · 目标客群：<strong>${esc(cp.chosen_target_tier_cn)}</strong>` : ""}</div>` : ""}
 
                   <div class="proposal-box small" style="padding:8px 10px;">
                     <div style="font-weight:700; margin-bottom:3px;">🔒 跨站防撞「三必改」画面执行令：</div>

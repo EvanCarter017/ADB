@@ -9,9 +9,11 @@ Generates closed-loop, anti-collision `素材处方单` (`creative_prescriptions
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import random
+import re
 import sqlite3
 import uuid
 from typing import Any
@@ -119,7 +121,7 @@ def select_profit_safe_staggered_skus(
 
 
 def _extract_site_promo_summary(site: dict[str, Any]) -> tuple[str, str, str]:
-    """Return `(promo_cn, promo_en, promo_badge_en)` strictly matching `site['active_promos_json']` without fake %-off claims."""
+    """Return `(promo_cn, promo_en, promo_badge_en)` strictly matching `site['active_promos_json']` without hardcoded fake promos."""
     raw = site.get("active_promos_json")
     tiers: list[str] = []
     max_pct = 0.0
@@ -135,23 +137,45 @@ def _extract_site_promo_summary(site: dict[str, Any]) -> tuple[str, str, str]:
         except (ValueError, TypeError):
             pass
 
-    is_bf = "black friday" in camp_name.lower()
-    if max_pct >= 25.0:
-        badge_en = "BLACK FRIDAY · UP TO 25% OFF" if is_bf else f"UP TO {int(max_pct)}% OFF · DIRECT SAVINGS"
+    camp_prefix = f"{camp_name.upper()} · " if camp_name and len(camp_name) <= 18 else ""
+    if max_pct >= 15.0:
+        badge_en = f"{camp_prefix}UP TO {int(max_pct)}% OFF · TIERED BULK"
     elif tiers:
-        badge_en = "BLACK FRIDAY · SAVE UP TO $120" if is_bf else "SAVE UP TO $120 · TIERED KITS"
+        top_t = tiers[-1].upper()
+        badge_en = f"{camp_prefix}{top_t}" if len(top_t) <= 28 else f"{camp_prefix}TIERED MULTI-KIT SAVINGS"
     else:
-        badge_en = "99%+ HPLC COA · IN STOCK READY"
+        badge_en = "99%+ HPLC COA · FACTORY-DIRECT SUPPLY"
 
     if tiers:
-        cn = "站内真实阶梯立减：" + " / ".join(tiers) + "（严禁虚标超过站内配置的百分比折扣或免费小样）"
-        en = "Tiered Cart Savings: $25 OFF $300+ | $55 OFF $500+ | $120 OFF $1000+"
+        tiers_join = " | ".join(tiers)
+        cn = f"本站当前真实生效阶梯优惠：{tiers_join}" + (f"（活动：{camp_name}）" if camp_name else "") + "；严禁虚构超过后台配置的百分比假折扣"
+        en = f"Live Tiered Savings: {tiers_join}"
         return cn, en, badge_en
     return (
-        "官网明码标价阶梯直购（严禁出现未配置的百分比折扣或免费小样）",
-        "Transparent online multi-kit pricing — instant encrypted checkout",
+        "本站当前无额外满减券，主打源头工厂直供、10支整盒透明阶梯批发价与 >=99% HPLC COA 实力背书（严禁编造未配置的百分比折扣或免费小样）",
+        "Factory-direct tiered multi-kit pricing — transparent online checkout",
         badge_en,
     )
+
+
+_NUCLEAR_DRUG_RE = re.compile(
+    r"(s[e3]m[a4]?glut[i1]d|t[i1]rz[e3]p[a4]?t[i1]d|r[e3]t[a4]?trut[i1]d|[o0]z[e3]mp[i1]c|w[e3]g[o0]vy|m[o0]unj[a4]r[o0]|z[e3]pb[o0]und)",
+    re.I,
+)
+
+
+def _is_ai_poster_prompt_safe(prompt_en: str, *, max_allowed_pct: float) -> bool:
+    txt = str(prompt_en or "").strip()
+    if len(txt) < 180:
+        return False
+    if _NUCLEAR_DRUG_RE.search(txt):
+        return False
+    # Block hallucinated high %-off claims when site has no such discount configured
+    for m in re.finditer(r"(\d{1,2})\s*%\s*off", txt, re.I):
+        pct = float(m.group(1))
+        if pct > max(max_allowed_pct, 0.0) + 0.5:
+            return False
+    return True
 
 
 def _format_prescription_row_for_client(row: dict[str, Any], viewer_role: str = "BUYER") -> dict[str, Any]:
@@ -167,7 +191,7 @@ def _format_prescription_row_for_client(row: dict[str, Any], viewer_role: str = 
         except ValueError:
             d[out_k] = default_v
 
-    # Guarantee zero sibling domain/cost leaks in buyer payload
+    # Guarantee zero sibling domain/site_id/cost leaks in buyer payload (`无法读取链接.pdf` P29 视野隔离)
     if viewer_role != "ADMIN":
         clean_avoided = []
         for av in (d.get("avoided_skins") or []):
@@ -196,6 +220,12 @@ def _format_prescription_row_for_client(row: dict[str, Any], viewer_role: str = 
             else:
                 clean_skus.append(sk)
         d["recommended_skus"] = clean_skus
+        if isinstance(d.get("evidence_trace"), dict):
+            ev_clean = dict(d["evidence_trace"])
+            ev_clean.pop("parent_seed_cr_id", None)
+            ev_clean.pop("source_site_id", None)
+            ev_clean.pop("source_site_name", None)
+            d["evidence_trace"] = ev_clean
 
     ca = d.get("locked_camera_angle") or "TOP_DOWN_45"
     sc = d.get("locked_scene_carrier") or "BLISTER_TRAY"
@@ -207,11 +237,15 @@ def _format_prescription_row_for_client(row: dict[str, Any], viewer_role: str = 
         "vial_arrangement_cn": VIAL_ARRANGEMENT_LABELS_CN.get(va, va),
         "cap_palette_cn": CAP_PALETTE_LABELS_CN.get(cp, cp),
     }
-    d["allocation_badge_cn"] = (
-        "80% 稳健赢家骨架"
-        if d.get("allocation_bucket") == "EXPLOIT_80"
-        else "20% 探索新钩子（免死探索签可用）"
-    )
+    bucket_code = str(d.get("allocation_bucket") or "EXPLOIT_80").upper()
+    if bucket_code == "WINNER_GENE_CLONE":
+        d["allocation_badge_cn"] = "🏆 全队赛马胜图基因复用单"
+    elif bucket_code == "WINNER_DERIVATIVE":
+        d["allocation_badge_cn"] = "♻️ 本站赢家防疲劳衍生单"
+    elif bucket_code == "EXPLORE_20":
+        d["allocation_badge_cn"] = "20% 探索新钩子（探索测试配额可用）"
+    else:
+        d["allocation_badge_cn"] = "80% 稳健赢家骨架"
     return d
 
 
@@ -253,10 +287,10 @@ def generate_creative_prescriptions(
         ).fetchone()
         user_id = str(assign["user_id"]) if assign else "u_admin"
 
-    # Expire previous un-adopted ISSUED prescriptions on THIS site+country so regenerating never self-locks this site's slots,
-    # while keeping sibling sites' active locks 100% intact!
+    # Expire previous un-adopted ISSUED 80/20 prescriptions on THIS site+country so regenerating never self-locks this site's slots,
+    # while preserving dispatched `WINNER_GENE_CLONE` / `WINNER_DERIVATIVE` tasks and sibling sites' active locks!
     con.execute(
-        "UPDATE creative_prescriptions_log SET status = 'EXPIRED' WHERE site_id = ? AND country_code = ? AND status = 'ISSUED'",
+        "UPDATE creative_prescriptions_log SET status = 'EXPIRED' WHERE site_id = ? AND country_code = ? AND status = 'ISSUED' AND allocation_bucket IN ('EXPLOIT_80', 'EXPLORE_20')",
         (site_id, cc),
     )
     con.commit()
@@ -472,7 +506,27 @@ def generate_creative_prescriptions(
     )
 
     promo_cn, promo_en, promo_badge_en = _extract_site_promo_summary(site)
+    max_allowed_pct = 0.0
+    if site.get("active_promos_json"):
+        try:
+            po_raw = json.loads(site["active_promos_json"]) if isinstance(site["active_promos_json"], str) else site["active_promos_json"]
+            if isinstance(po_raw, dict):
+                max_allowed_pct = float(po_raw.get("max_equiv_discount_pct") or 0.0)
+        except (ValueError, TypeError):
+            max_allowed_pct = 0.0
+
     brand_name = str(site.get("current_brand_name") or "VialCove").strip()
+    adlib_30d_rows = [
+        dict(r)
+        for r in con.execute(
+            """
+            SELECT visual_category, hook_angle, compliance_tactic, max_running_days
+            FROM intel_creatives
+            WHERE archived = 0 AND visual_category != '非多肽噪音已拦截' AND COALESCE(max_running_days, 0) >= 30
+            ORDER BY starred DESC, max_running_days DESC LIMIT 4
+            """
+        ).fetchall()
+    ]
     adlib_30d_cnt = int(
         con.execute(
             "SELECT COUNT(*) AS n FROM intel_creatives WHERE archived = 0 AND visual_category != '非多肽噪音已拦截' AND COALESCE(max_running_days, 0) >= 30"
@@ -480,14 +534,27 @@ def generate_creative_prescriptions(
         or 0
     )
 
-    # Optional fast batched LLM copy + poster headline refinement (`gemini-4-carbon`, `low`)
-    ai_copy_overrides: dict[int, dict[str, str]] = {}
+    # ---- Step 5: True AI-Driven Creative & Poster Synthesis Grounded in the 4-Layer Knowledge Vault ----
+    ai_slot_decisions: dict[int, dict[str, str]] = {}
     router = LLMRouter(settings) if (allow_llm and settings is not None) else None
     if router and router.public_status()["active"]:
+        arr_exact_map = {
+            "SINGLE_HERO": "1 hero vial",
+            "DUO_PAIR": "2 paired vials (or 2 side-by-side 10-vial trays if BLISTER_TRAY)",
+            "TRIO_STAGGERED": "3 staggered vials",
+            "FIVE_ROW": "5 stepped vials in a row",
+            "SIX_GRID": "6 vials in a 2x3 matrix",
+            "TEN_KIT_BOX": "1 complete 10-vial kit pack (2x5 slots = 10 vials)",
+        }
         slot_briefs_for_llm = []
         for idx, (slot, skin) in enumerate(zip(chosen_slots, assigned_skins)):
             skus_slot = select_profit_safe_staggered_skus(reg, site_id, slot_idx=idx, sku_bundle_tier=str(slot.get("sku_bundle_tier") or "STANDARD_MULTI"))
-            uniq_codes = list(dict.fromkeys(s["sku_code"] for s in skus_slot))
+            uniq_skus = []
+            seen_sc = set()
+            for s_it in skus_slot:
+                if s_it["sku_code"] not in seen_sc:
+                    seen_sc.add(s_it["sku_code"])
+                    uniq_skus.append({"code": s_it["sku_code"], "spec": s_it["spec_label"], "price_usd": s_it["retail_price_usd"], "heat": s_it["external_market_heat"]})
             matched_voc = [
                 v for v in voc_active
                 if v.get("mapped_hook_tag") == slot["hook_tag"] or v.get("mapped_selling_point_tag") == slot["selling_point_tag"]
@@ -499,34 +566,102 @@ def generate_creative_prescriptions(
                     "bucket": slot["allocation_bucket"],
                     "hook_tag": slot["hook_tag"],
                     "selling_point_tag": slot["selling_point_tag"],
-                    "sku_codes": uniq_codes,
-                    "visual_skin_cn": f"{skin['camera_angle_cn']} + {skin['scene_carrier_cn']} + {skin['vial_arrangement_cn']}",
-                    "voc_quotes": [v["customer_raw_quote"] for v in matched_voc[:2]],
-                    "promo_en": promo_en,
+                    "posterior_win_rate_pct": round(float(slot.get("post_mean") or 0.25) * 100.0, 1),
+                    "realized_cps_usd": slot.get("realized_cps_usd"),
+                    "cash_poas_ratio": slot.get("cash_poas_ratio"),
+                    "in_stock_skus": uniq_skus,
+                    "mandatory_locked_skin": {
+                        "camera_angle": f"{skin['camera_angle_tag']} ({skin['camera_angle_cn']})",
+                        "scene_carrier": f"{skin['scene_carrier_tag']} ({skin['scene_carrier_cn']})",
+                        "exact_vial_count_and_arrangement": f"{skin['vial_arrangement_tag']} -> MUST depict {arr_exact_map.get(skin['vial_arrangement_tag'], '3 vials')}",
+                        "cap_palette": f"{skin['cap_palette_tag']} ({skin['cap_palette_cn']})",
+                    },
+                    "voc_customer_quotes": [v["customer_raw_quote"] for v in matched_voc[:2]],
                 }
             )
-        pr_instruction = (
-            "目标市场为波多黎各 (PR)：英文文案与海报主标题必须明确突出 Puerto Rico Island Flat-Rate 5-8 Day Delivery、Zero island shipping surcharges（无海岛附加运费）与无清关扣货焦虑！"
+
+        kb_context_obj = {
+            "brand_name": brand_name,
+            "target_market": cc,
+            "live_site_promo_truth_cn": promo_cn,
+            "live_site_promo_en": promo_en,
+            "max_allowed_discount_pct": max_allowed_pct,
+            "positive_winner_cases": [{"title": c["title_cn"], "lesson": c["lesson_summary_cn"], "poas": c.get("cash_poas_ratio")} for c in pos_cases],
+            "negative_pitfall_cases": [{"title": c["title_cn"], "lesson": c["lesson_summary_cn"]} for c in neg_cases],
+            "external_30d_benchmarks": adlib_30d_rows,
+            "buyer_personal_habits": [f"{m['title_cn']}: {m['content_cn']}" for m in pitfall_mems[:2]],
+        }
+        sys_creative_director = (
+            "你是跨境科研多肽（Research Peptides）独立站矩阵的【AI 首席多模态创意策略官】。\n"
+            "业务底层模型：前端首单试样打平广告费 + 后端 $400+/$600+ 诊所实验室 B2B 及批发二道经销商高复购赚纯利。\n"
+            "核心人群筛选认知：\n"
+            "1. 切忌做成廉价 C 端大红大绿虚假促销图（会吸来大量看热闹散客进站跳出），也切忌做成无价格无规格的纯客服框（易招只问不买的闲聊客）；\n"
+            "2. 应根据每个槽位的四层知识库数据（后验胜率、POAS、正负案例、客服原声、本站真实促销配置）自主决策：\n"
+            "   - 目标客群分层 (`chosen_target_tier_cn`：诊所/实验室 B2B | 批发二道经销商 | 高净值科研直采)；\n"
+            "   - 海报商业版式 (`chosen_layout_type_cn`：上下背书条商业海报 | 中心主视觉10支盒装矩阵 | 去中间商痛点分栏对照 | 阶梯批发实力信息卡)；\n"
+            "   - 完整的英文 `1:1 (1024x1024)` 商业广告海报生图提示词 (`image_gen_prompt_en`)：必须是带顶部品牌标 + 吸睛英文大标题 + 真实利益/实力徽章 + 高清冻干白色粉饼西林瓶/10支套盒主视觉 + 清晰不乱码的 3 行瓶贴 (`品牌 / SKU缩写 / mg规格`) + 底部 4 图标信任底栏的完整商业信息流海报（严禁写成无字纯产品摄影图！）；\n"
+            "   - 物理与光学一致性铁律：`image_gen_prompt_en` 中的机位透视、前景载体道具、前景精确瓶数/盒数、瓶盖铝圈颜色必须与该槽输入的 `mandatory_locked_skin` 100% 一致（例如锁定 MACRO_CLOSEUP 时背景必须是浅景深光学虚化，绝不能写远景整栋建筑；锁定 FIVE_ROW 必须画恰好 5 支；锁定 TEN_KIT_BOX 画完整 10 支套盒）！\n"
+            "3. Meta 保命硬红线（仅限真封号项）：严禁出现任何受控处方药全称（如 Semaglutide/Tirzepatide/Retatrutide/Ozempic/Mounjaro）、严禁出现针头/注射器/人体皮肤/软尺量腰、严禁编造超过 `max_allowed_discount_pct` 的虚假百分比折扣。"
+        )
+        market_note = (
+            "目标市场为波多黎各 (PR)：海报标题与三槽位英文文案必须明确突出 Puerto Rico 5-8 Day Flat-Rate Delivery、Zero Island Surcharges 与免清关焦虑。"
             if cc == "PR"
-            else "目标市场为美国本土 (US)：英文文案与海报主标题突出 >=99% HPLC COA、Cold-Chain Stock、5-8 Day Tracked US Delivery 及官网明码标价透明直购（严禁批发询盘词）。"
+            else "目标市场为美国 (US)：请结合各槽位 `hook_tag` × `selling_point_tag` 差异化突出 US Cold-Chain Stock、>=99% Batch HPLC COA、Factory-Direct Tiered Bulk Supply 或本站真实生效阶梯立减，引导高意向买家进站查价直采。"
         )
-        llm_prompt = (
-            f"请为品牌 {brand_name} 的以下 {len(slot_briefs_for_llm)} 张跨站防撞多肽广告处方生成地道高转化的英文三槽位直购文案，以及印在 1:1 商业广告海报顶部的吸睛英文大标题 (`poster_headline_en`，3~5个全大写短词，彼此不重样) 与副标题 (`poster_subheadline_en`，5~9个词)。\n"
-            f"{pr_instruction}\n"
-            "硬红线：严禁出现任何处方药全称、减肥增肌医疗词、针头注射器、Free Samples、WhatsApp 询价或未配置的百分比假折扣；罗列 SKU 代号时严禁重复同一个代号（如严禁写出 RT20, RT20）。\n"
-            f"处方输入：{json.dumps(slot_briefs_for_llm, ensure_ascii=False)}\n"
-            "严格输出 JSON：{\"copies\": [{\"slot_index\": 0, \"poster_headline_en\": \"...\", \"poster_subheadline_en\": \"...\", \"primary_text\": \"...\", \"headline\": \"...\", \"description\": \"...\"}]}"
-        )
-        llm_out = router.generate_json(llm_prompt, reasoning_effort="low")
-        if llm_out and isinstance(llm_out.get("copies"), list):
-            for c_it in llm_out["copies"]:
-                if isinstance(c_it, dict) and isinstance(c_it.get("slot_index"), int) and c_it.get("primary_text"):
-                    ai_copy_overrides[int(c_it["slot_index"])] = {
+        def _build_pair_prompt(sub_briefs: list[dict[str, Any]]) -> str:
+            return (
+                f"{market_note}\n"
+                f"知识库与站点真值上下文：{json.dumps(kb_context_obj, ensure_ascii=False)}\n"
+                f"待决策的 {len(sub_briefs)} 个 80/20 防撞处方槽位：{json.dumps(sub_briefs, ensure_ascii=False)}\n"
+                "请严格输出 JSON 对象：\n"
+                "{\n"
+                '  "prescriptions": [\n'
+                "    {\n"
+                '      "slot_index": 0,\n'
+                '      "chosen_target_tier_cn": "诊所/实验室 B2B | 批发二道经销商 | 高净值科研直采",\n'
+                '      "chosen_layout_type_cn": "上下背书条商业海报 | 中心主视觉10支盒装矩阵 | 去中间商痛点分栏对照 | 阶梯批发实力信息卡",\n'
+                '      "ai_strategy_reason_cn": "1~2句中文说明为何针对该槽位选择此客群切入点、版式与卖点组合",\n'
+                '      "poster_headline_en": "3~5个全大写英文吸睛主标题词",\n'
+                '      "poster_subheadline_en": "6~10个词的清晰英文利益副标题",\n'
+                '      "image_gen_prompt_en": "完整的英文 1:1 square (1024x1024) commercial Meta feed advertisement poster 生图提示词，包含 1. [BACKGROUND & ATMOSPHERE]: ... 2. [TOP HEADER & BOLD AD TYPOGRAPHY]: ... 3. [HIGH-IMPACT OFFER BADGE]: ... 4. [HERO PRODUCT & RAZOR-SHARP LABELS]: ... 5. [BOTTOM 4-ICON TRUST BAR]: ... 6. [STRICT COMPLIANCE EXCLUSIONS]: ... 六段完整描述，且机位/载体/精确瓶数/瓶盖色与 mandatory_locked_skin 100% 吻合",\n'
+                '      "primary_text": "高转化英文主文案（分段清晰，不重复同一SKU代号）",\n'
+                '      "headline": "Meta 标题槽英文",\n'
+                '      "description": "Meta 描述槽英文",\n'
+                '      "guardrail_note_cn": "结合该槽位打法、反面案例与该投手个人习惯生成的中文实操避坑叮嘱"\n'
+                "    }\n"
+                "  ]\n"
+                "}"
+            )
+
+        raw_rx_list: list[Any] = []
+        if len(slot_briefs_for_llm) <= 2:
+            llm_out = router.generate_json(_build_pair_prompt(slot_briefs_for_llm), system_prompt=sys_creative_director, reasoning_effort="low")
+            raw_rx_list = list((llm_out or {}).get("prescriptions") or (llm_out or {}).get("copies") or [])
+        else:
+            chunks = [slot_briefs_for_llm[i : i + 2] for i in range(0, len(slot_briefs_for_llm), 2)]
+
+            def _run_chunk(chk: list[dict[str, Any]]) -> list[Any]:
+                out_c = LLMRouter(settings).generate_json(_build_pair_prompt(chk), system_prompt=sys_creative_director, reasoning_effort="low")
+                return list((out_c or {}).get("prescriptions") or (out_c or {}).get("copies") or [])
+
+            with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+                for sub_res in pool.map(_run_chunk, chunks):
+                    raw_rx_list.extend(sub_res)
+
+        if isinstance(raw_rx_list, list):
+            for c_it in raw_rx_list:
+                if isinstance(c_it, dict) and isinstance(c_it.get("slot_index"), int):
+                    ai_slot_decisions[int(c_it["slot_index"])] = {
+                        "chosen_target_tier_cn": str(c_it.get("chosen_target_tier_cn") or "").strip(),
+                        "chosen_layout_type_cn": str(c_it.get("chosen_layout_type_cn") or "").strip(),
+                        "ai_strategy_reason_cn": str(c_it.get("ai_strategy_reason_cn") or "").strip(),
                         "poster_headline_en": str(c_it.get("poster_headline_en") or "").strip(),
                         "poster_subheadline_en": str(c_it.get("poster_subheadline_en") or "").strip(),
-                        "primary_text": str(c_it["primary_text"]).strip(),
+                        "image_gen_prompt_en": str(c_it.get("image_gen_prompt_en") or "").strip(),
+                        "primary_text": str(c_it.get("primary_text") or "").strip(),
                         "headline": str(c_it.get("headline") or "").strip(),
                         "description": str(c_it.get("description") or "").strip(),
+                        "guardrail_note_cn": str(c_it.get("guardrail_note_cn") or "").strip(),
                     }
 
     now_iso = utc_now_iso()
@@ -550,8 +685,14 @@ def generate_creative_prescriptions(
         cps_val = slot.get("realized_cps_usd")
         poas_val = slot.get("cash_poas_ratio")
         post_pct = round(float(slot.get("post_mean") or 0.25) * 100.0, 1)
+        ai_dec = ai_slot_decisions.get(idx - 1) or {}
 
         ev_bullets: list[str] = []
+        if ai_dec.get("chosen_layout_type_cn") or ai_dec.get("ai_strategy_reason_cn"):
+            tier_lbl = ai_dec.get("chosen_target_tier_cn") or "诊所/批发高意向买家"
+            lay_lbl = ai_dec.get("chosen_layout_type_cn") or "商业主视觉海报"
+            strat_txt = ai_dec.get("ai_strategy_reason_cn") or "结合四层知识库筛选高客单复购人群。"
+            ev_bullets.append(f"AI 创意拍板【{tier_lbl} × {lay_lbl}】：{strat_txt}")
         if runs_n >= 0.5:
             cps_str = f"，实收单均 CPS ${cps_val:.2f}" if cps_val is not None else ""
             poas_str = f"，现金毛利回报比 (POAS) {poas_val:.2f}x" if poas_val is not None else ""
@@ -572,29 +713,36 @@ def generate_creative_prescriptions(
                 f"外部同行情报库共有 {adlib_30d_cnt} 组存活 >=30 天长寿样本验证该防封门面方向（长寿热度加成 +{float(slot.get('adlib_longevity_boost') or 0.0):.2f}）。"
             )
         ev_bullets.append(
-            f"跨站防撞排他锁已避开 {occupied_info['occupied_pairs_count']} 组在投友站/封禁户占用皮相，本单锁定「{skin['camera_angle_cn']} + {skin['scene_carrier_cn']}」。"
+            f"跨站防撞排他锁已避开 {occupied_info['occupied_pairs_count']} 组在投友站/封禁户占用皮相，本单锁定「{skin['camera_angle_cn']} + {skin['scene_carrier_cn']} + {skin['vial_arrangement_cn']}」。"
         )
 
-        pitfall_lesson = (
-            f"反面案例警示（{neg_cases[0]['title_cn']}）：{neg_cases[0]['lesson_summary_cn']}"
-            if neg_cases
-            else "避坑对照：严禁使用 wholesale inquiries / custom packaging 等招白嫖询盘词，严禁虚标站内不存在的百分比假折扣。"
-        )
-        combined_guardrail_cn = f"{pitfall_lesson} | {buyer_guardrail_cn}"
+        if ai_dec.get("guardrail_note_cn"):
+            combined_guardrail_cn = f"{ai_dec['guardrail_note_cn']} | {buyer_guardrail_cn}"
+        else:
+            pitfall_lesson = (
+                f"反面案例警示（{neg_cases[0]['title_cn']}）：{neg_cases[0]['lesson_summary_cn']}"
+                if neg_cases
+                else "实操提醒：海报请突出源头冻干实力、>=99% HPLC COA 与本站真实阶梯价筛除低意向散客，严禁编造后台未配置的百分比假折扣。"
+            )
+            combined_guardrail_cn = f"{pitfall_lesson} | {buyer_guardrail_cn}"
 
-        ai_cp = ai_copy_overrides.get(idx - 1)
-        img_prompt_en = build_english_image_gen_prompt(
-            brand_name=brand_name,
-            sku_codes=sku_codes,
-            sku_items=skus_slot,
-            skin=skin,
-            hook_tag=str(slot.get("hook_tag") or ""),
-            selling_point_tag=str(slot.get("selling_point_tag") or ""),
-            country_code=cc,
-            promo_badge_en=promo_badge_en,
-            poster_headline_en=(ai_cp.get("poster_headline_en") or "") if ai_cp else "",
-            poster_subheadline_en=(ai_cp.get("poster_subheadline_en") or "") if ai_cp else "",
-        )
+        ai_full_prompt = ai_dec.get("image_gen_prompt_en") or ""
+        if _is_ai_poster_prompt_safe(ai_full_prompt, max_allowed_pct=max_allowed_pct):
+            img_prompt_en = ai_full_prompt
+        else:
+            img_prompt_en = build_english_image_gen_prompt(
+                brand_name=brand_name,
+                sku_codes=sku_codes,
+                sku_items=skus_slot,
+                skin=skin,
+                hook_tag=str(slot.get("hook_tag") or ""),
+                selling_point_tag=str(slot.get("selling_point_tag") or ""),
+                country_code=cc,
+                promo_badge_en=promo_badge_en,
+                poster_headline_en=ai_dec.get("poster_headline_en") or "",
+                poster_subheadline_en=ai_dec.get("poster_subheadline_en") or "",
+                layout_archetype_en=ai_dec.get("chosen_layout_type_cn") or "",
+            )
 
         voc_hook_line = str(matched_vocs[0].get("suggested_ad_copy_local") or "").strip() if matched_vocs else ""
         if cc == "PR":
@@ -608,16 +756,18 @@ def generate_creative_prescriptions(
         else:
             default_primary = (
                 f"{voc_hook_line + ' ' if voc_hook_line else ''}"
-                f"{brand_name} Research Supply — Batch-verified >=99% HPLC purity 10-vial kits ({sku_join}) stocked in climate-controlled storage. "
-                f"Discreet 5-8 day tracked US delivery. {promo_en}. Browse transparent pricing and order directly on our website."
+                f"{brand_name} Factory-Direct Supply — Batch-verified >=99% HPLC purity 10-vial lyophilized kits ({sku_join}) stocked in climate-controlled US fulfillment. "
+                f"Discreet 5-8 day tracked delivery for labs, clinics & bulk buyers. {promo_en}."
             )
-            default_headline = f"{brand_name} · >=99% COA 10-Vial Kits ({sku_join}) · In Stock"
-            default_desc = "5-8 Day Express Dispatch · Tiered Multi-Kit Relief · Apple Pay Supported"
+            default_headline = f"{brand_name} · >=99% COA 10-Vial Kits ({sku_join}) · US Stock"
+            default_desc = "Factory-Direct Tiered Pricing · 5-8 Day Tracked US Dispatch"
 
         copy_pack = {
-            "primary_text": (ai_cp["primary_text"] if (ai_cp and ai_cp.get("primary_text")) else default_primary),
-            "headline": (ai_cp["headline"] if (ai_cp and ai_cp.get("headline")) else default_headline),
-            "description": (ai_cp["description"] if (ai_cp and ai_cp.get("description")) else default_desc),
+            "primary_text": (ai_dec["primary_text"] if ai_dec.get("primary_text") else default_primary),
+            "headline": (ai_dec["headline"] if ai_dec.get("headline") else default_headline),
+            "description": (ai_dec["description"] if ai_dec.get("description") else default_desc),
+            "chosen_target_tier_cn": ai_dec.get("chosen_target_tier_cn") or "诊所/实验室 B2B 与批发直采",
+            "chosen_layout_type_cn": ai_dec.get("chosen_layout_type_cn") or "商业广告信息流海报",
             "promo_rule_cn": promo_cn,
             "url_params_reminder_cn": "完整带 ?cr=Cxxxx 探针的追踪链接请粘贴至 Meta『网站网址 (Website URL)』，底下的『网址参数 (URL parameters)』框保持留空防重复拼接。",
         }
@@ -626,6 +776,9 @@ def generate_creative_prescriptions(
             "summary_reason_cn": " ".join(ev_bullets),
             "bullets_cn": ev_bullets,
             "slot_key": slot["slot_key"],
+            "chosen_target_tier_cn": copy_pack["chosen_target_tier_cn"],
+            "chosen_layout_type_cn": copy_pack["chosen_layout_type_cn"],
+            "ai_synthesized": bool(ai_dec),
             "settled_runs_n": runs_n,
             "posterior_win_rate_pct": post_pct,
             "realized_cps_usd": cps_val,
@@ -685,6 +838,7 @@ def generate_creative_prescriptions(
         "batch_size": len(created_prescriptions),
         "exploit_count": sum(1 for x in created_prescriptions if x["allocation_bucket"] == "EXPLOIT_80"),
         "explore_count": sum(1 for x in created_prescriptions if x["allocation_bucket"] == "EXPLORE_20"),
+        "clone_count": sum(1 for x in created_prescriptions if x["allocation_bucket"] in ("WINNER_GENE_CLONE", "WINNER_DERIVATIVE")),
         "occupied_pairs_avoided_count": occupied_info["occupied_pairs_count"],
         "prescriptions": created_prescriptions,
     }
@@ -699,6 +853,7 @@ def list_site_prescriptions(
     country_code: str = "US",
     viewer_role: str = "BUYER",
     auto_generate_if_empty: bool = False,
+    allow_llm_on_empty: bool = False,
 ) -> dict[str, Any]:
     cc = (country_code or "US").strip().upper()
     rows = [
@@ -707,8 +862,14 @@ def list_site_prescriptions(
             """
             SELECT * FROM creative_prescriptions_log
             WHERE site_id = ? AND country_code = ? AND status IN ('ISSUED', 'ADOPTED')
-            ORDER BY CASE status WHEN 'ISSUED' THEN 0 ELSE 1 END, created_at DESC, prescription_id ASC
-            LIMIT 8
+            ORDER BY
+                CASE
+                    WHEN status = 'ISSUED' AND allocation_bucket IN ('WINNER_GENE_CLONE', 'WINNER_DERIVATIVE') THEN 0
+                    WHEN status = 'ISSUED' THEN 1
+                    ELSE 2
+                END,
+                created_at DESC, prescription_id ASC
+            LIMIT 10
             """,
             (site_id, cc),
         ).fetchall()
@@ -722,7 +883,7 @@ def list_site_prescriptions(
             country_code=cc,
             batch_size=4,
             viewer_role=viewer_role,
-            allow_llm=False,
+            allow_llm=bool(allow_llm_on_empty),
         )
     occ = get_occupied_visual_skins(con, country_code=cc, exclude_site_id=site_id, viewer_role="BUYER")
     return {
@@ -732,6 +893,7 @@ def list_site_prescriptions(
         "batch_size": len(rows),
         "exploit_count": sum(1 for x in rows if x["allocation_bucket"] == "EXPLOIT_80"),
         "explore_count": sum(1 for x in rows if x["allocation_bucket"] == "EXPLORE_20"),
+        "clone_count": sum(1 for x in rows if x["allocation_bucket"] in ("WINNER_GENE_CLONE", "WINNER_DERIVATIVE")),
         "occupied_pairs_avoided_count": occ["occupied_pairs_count"],
         "prescriptions": rows,
     }

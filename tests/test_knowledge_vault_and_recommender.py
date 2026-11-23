@@ -637,7 +637,8 @@ def test_8_commercial_ad_poster_prompt_five_zones_and_zero_duplicate_skus(kv_env
             "6. [STRICT COMPLIANCE EXCLUSIONS]:",
         ):
             assert zone_hdr in p
-        assert "NO green WhatsApp inquiry bar" in p
+        assert "NO syringes" in p and "NO full prescription drug names" in p
+        assert "Custom Packaging" not in p
         assert "white freeze-dried" in p
         bg_line = p.split("1. [BACKGROUND & ATMOSPHERE]:", 1)[1].split("\n", 1)[0]
         seen_bg_blocks.add(bg_line)

@@ -228,7 +228,7 @@ def seed_factory_defaults(con: sqlite3.Connection) -> None:
         ("BANNED_VISUAL_RULE", None, r"(waist[\s_\-]*tape|软尺量腰|软尺勒腰|01.*02.*03|胖瘦剪影|before[\s/_&-]*after|身材对比|shirtless\s+muscle|赤裸肌肉|胰岛素笔)", "HARD_BLOCK", "高危封号视觉特征（软尺量腰/身材对比/赤裸肌肉/针头）"),
         ("DEPRECATED_BRAND_WORD", None, r"\bvialcove(?:plus)?\b", "HARD_BLOCK", "已停用旧品牌词 VialCove 残留拦截，请替换为本站当前品牌"),
         ("BAD_PAGE_REGEX", None, r"(truftgrompe|poradond|[\u0e00-\u0e7f]{2,}|[bcdfghjklmnpqrstvwxz]{6,})", "HARD_BLOCK", "发帖主页名称异常乱码，严重拉低客户信任度"),
-        ("BANNED_INQUIRY_PHRASE", None, r"\b(wholesale\s+inquir(?:y|ies)|request\s+a\s+bulk\s+quote|custom\s+packaging|oem\s+service|middleman)\b", "SOFT_PENALTY", "B端招商询盘词易吸引光问价不付款人群，建议改为官网透明直购句式"),
+        ("BANNED_INQUIRY_PHRASE", None, r"\b(dm\s+for\s+price|inbox\s+for\s+price|message\s+us\s+for\s+price)\b", "SOFT_PENALTY", "纯私信问价无官网价格引导词，易招只聊不付白嫖客"),
     ]
     for etype, scope_sid, pat, sev, rnote in lexicon_seed:
         con.execute(

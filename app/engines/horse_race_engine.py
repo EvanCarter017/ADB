@@ -4500,169 +4500,20 @@ def reconcile_legacy_and_dead_assets_state(
     }
 
 
-_REMIX_SCENE_PALETTES = [
-    ("冷白无菌实验台 45° 俯拍 + 左右分屏对比", "左侧摆放 10 支装防震吸塑盒微距，右侧叠加批次 HPLC >=99% COA 纯度检测卡与阶梯价框"),
-    ("深空灰冷链货架纵深景深 + 黑金顶部利益横幅", "前景虚化冷链保温箱，中景错落陈列整盒冻干套件，绘制去中间商直达箭头"),
-    ("不锈钢洁净室层流罩实景 + 翡翠绿信任底栏", "九宫格多规格现货矩阵排版，顶部单行强利益大字，底部列明美仓极速发出与随货 COA"),
-    ("磨砂深蓝科技几何分割底 + 斜向开盒特写", "突出铝塑密封盖钢印与 10 支整盘阵列，右上角清晰标注本站独立品牌标与批量折扣梯度"),
-    ("极简医疗白信息图卡片 + 供应链三步直供动线", "上方可视化『源头实验仓 → 诊所/机构直采』省去中间商溢价，下方并排展示两款主力畅销规格"),
-]
-
-
 def generate_ai_remix_prescriptions(
     settings: Any,
     con: sqlite3.Connection,
     seed_global_cr_id: str,
+    *,
+    allow_llm: bool = True,
 ) -> dict[str, Any]:
-    """Generate per-site differentiated (`pHash < 80%`) visual & copy remix prescriptions for a winning seed creative."""
-    reg = DynamicRegistry(con)
-    row = con.execute(
-        """
-        SELECT c.*, s.site_display_name, s.current_brand_name, s.active_clean_domain
-        FROM creatives_vault c
-        JOIN sites s ON s.site_id = c.site_id
-        WHERE c.global_cr_id = ?
-        """,
-        (seed_global_cr_id,),
-    ).fetchone()
-    if not row:
-        raise ValueError(f"未找到种子素材: {seed_global_cr_id}")
-    cv = dict(row)
-    if cv.get("lifecycle_state") == "BLACKLISTED" or cv.get("cohort_mode") == "legacy_falsified":
-        raise ValueError("已淘汰拉黑素材严禁跨站裂变")
+    """Generate per-site disjoint (`pHash < 80%`, zero-raw-image) gene-clone prescriptions via Multimodal AI."""
+    from ..ai.horse_race_reuse_advisor import diagnose_horse_race_reuse_plan
 
-    # Active operable sibling sites + their primary assigned buyers
-    buyer_by_site: dict[str, str] = {}
-    for sba in con.execute(
-        """
-        SELECT sba.site_id, u.display_name
-        FROM site_buyer_assignments sba
-        JOIN users_and_buyers u ON u.user_id = sba.user_id
-        WHERE sba.effective_to_gmt IS NULL AND u.is_active = 1
-        ORDER BY CASE WHEN sba.assignment_role = 'PRIMARY_BUYER' THEN 0 ELSE 1 END
-        """
-    ).fetchall():
-        buyer_by_site.setdefault(sba["site_id"], str(sba["display_name"] or ""))
-
-    target_sites = [
-        s
-        for s in reg.list_sites(active_only=True)
-        if s["site_id"] != cv["site_id"] and normalize_site_status(s.get("site_status"), is_active=s.get("is_active", 1)) in ("ACTIVE", "WARMING")
-    ]
-    top_skus = [
-        r["sku_code"]
-        for r in con.execute(
-            "SELECT sku_code FROM sku_catalog_margins WHERE is_promoted_focus = 1 ORDER BY retail_price_usd DESC LIMIT 4"
-        ).fetchall()
-    ] or ["RT40", "TR30"]
-
-    core_dna = [
-        f"保留核心钩子：{cv.get('hook_tag') or '源头直供/检测报告'} + 首屏利益主标题一秒抓B端采购眼球",
-        f"保留产品形态：10支装整盒（10-Vial Kit）实物陈列，前置过滤零散C端围观客",
-        f"保留信任锚点：>=99% HPLC 批次 COA 纯度认证与全美稳定履约交付背书（落地页指向 {cv.get('landing_value') or 'bestselling'}）",
-    ]
-
-    prescriptions: list[dict[str, Any]] = []
-    for idx, ts in enumerate(target_sites):
-        scene_title, layout_desc = _REMIX_SCENE_PALETTES[idx % len(_REMIX_SCENE_PALETTES)]
-        brand_name = str(ts.get("current_brand_name") or ts.get("site_display_name") or ts["site_id"]).strip()
-        clean_dom = str(ts.get("active_clean_domain") or "").strip()
-        sku_pair = " & ".join(top_skus[:2])
-        prescriptions.append(
-            {
-                "site_id": ts["site_id"],
-                "site_display_name": ts["site_display_name"],
-                "buyer_name": buyer_by_site.get(ts["site_id"], "对应投手"),
-                "brand_name": brand_name,
-                "domain": clean_dom,
-                "visual_direction": scene_title,
-                "layout_guardrail": f"{layout_desc}（⚠️ 务必将图内原品牌标替换为『{brand_name}』，确保跨站 pHash <= 80%）",
-                "image_prompt": (
-                    f"【传种子原图给 Gemini/ChatGPT 改图指令】：保留原图的『10支装冻干瓶整盒阵列 + 源头直供阶梯价逻辑』，"
-                    f"但彻底重构背景与构图为『{scene_title}』（{layout_desc}），将画面上所有旧品牌字样替换为『{brand_name}』，"
-                    f"展示清晰瓶贴规格 {sku_pair}（10 Vials/Kit），严禁出现针头、注射器或人体皮肤。"
-                ),
-                "ad_copy": (
-                    f"Direct-from-source lyophilized research kits ({sku_pair}, 10 vials/kit) — built for labs & volume buyers.\n\n"
-                    f"{brand_name} eliminates middleman markups with transparent tiered bulk pricing and consistent stock availability.\n\n"
-                    f"Every batch ships with verified >=99% HPLC COA documentation and protective cold-chain packaging.\n\n"
-                    f"Tap Shop Now to view live bulk pricing at {clean_dom}."
-                ),
-            }
-        )
-
-    # Optional Vision LLM enrichment using Gemini 4 (`use_pro=False` for snappy modal response)
-    img_bytes: bytes | None = None
-    fp = str(cv.get("file_path") or "").strip()
-    if fp and not fp.startswith(("http://", "https://")):
-        abs_p = (settings.root_dir / fp).resolve()
-        if abs_p.exists() and abs_p.is_file():
-            try:
-                img_bytes = abs_p.read_bytes()
-            except Exception:
-                img_bytes = None
-
-    try:
-        from ..ai.llm_router import LLMRouter
-
-        router = LLMRouter(settings)
-        if router.public_status()["active"] and target_sites:
-            sys_p = (
-                "你是跨境多肽独立站矩阵创意总监。主管拍板全队围绕这张已跑出效果的种子图集中冲量。\n"
-                "请先提炼这张图『绝对不准改丢的 3 个出单灵魂（core_winning_dna）』，再为每个兄弟站点生成『构图骨架彼此错开（保证 pHash < 80% 不触发跨站防关联）、且自动替换成目标站自己品牌名』的改图指令与四段式英文广告正文。\n"
-                "严禁出现针头、注射器、人体临床词。"
-            )
-            sites_brief = [
-                {"site_id": s["site_id"], "brand": s.get("current_brand_name"), "domain": s.get("active_clean_domain")}
-                for s in target_sites
-            ]
-            usr_p = (
-                f"种子素材：{seed_global_cr_id}（原站品牌：{cv.get('current_brand_name')}，钩子：{cv.get('hook_tag')}，卖点：{cv.get('selling_point_tag')}，文案：{cv.get('primary_text')}）\n"
-                f"在售主推规格：{', '.join(top_skus)}\n"
-                f"待分发的目标站点列表：{json.dumps(sites_brief, ensure_ascii=False)}\n"
-                "请返回 JSON：\n"
-                "{\n"
-                '  "core_winning_dna": ["不准删的核心要素1", "核心要素2", "核心要素3"],\n'
-                '  "site_prescriptions": [\n'
-                '    {"site_id": "s0008", "visual_direction": "...", "layout_guardrail": "...", "image_prompt": "...", "ad_copy": "四段式英文正文..."}\n'
-                "  ]\n"
-                "}"
-            )
-            ai_json = router.generate_json(
-                usr_p,
-                system_prompt=sys_p,
-                image_bytes=img_bytes,
-                use_pro=False,
-                reasoning_effort="low",
-            )
-            if isinstance(ai_json, dict):
-                if isinstance(ai_json.get("core_winning_dna"), list) and ai_json["core_winning_dna"]:
-                    core_dna = [str(x) for x in ai_json["core_winning_dna"][:3] if str(x).strip()]
-                ai_map = {
-                    str(item.get("site_id")): item
-                    for item in (ai_json.get("site_prescriptions") or [])
-                    if isinstance(item, dict) and item.get("site_id")
-                }
-                for p in prescriptions:
-                    hit = ai_map.get(p["site_id"])
-                    if hit:
-                        if hit.get("visual_direction"):
-                            p["visual_direction"] = str(hit["visual_direction"])
-                        if hit.get("layout_guardrail"):
-                            p["layout_guardrail"] = str(hit["layout_guardrail"])
-                        if hit.get("image_prompt"):
-                            p["image_prompt"] = str(hit["image_prompt"])
-                        if hit.get("ad_copy"):
-                            p["ad_copy"] = str(hit["ad_copy"])
-    except Exception:
-        pass
-
-    prim_u, _ = resolve_creative_media_urls(seed_global_cr_id, cv.get("file_path"), cv.get("thumb_url"))
-    return {
-        "ok": True,
-        "seed_global_cr_id": seed_global_cr_id,
-        "seed_site_name": cv.get("site_display_name"),
-        "seed_image_url": prim_u,
-        "core_winning_dna": core_dna,
-        "prescriptions": prescriptions,
-    }
+    return diagnose_horse_race_reuse_plan(
+        settings,
+        con,
+        seed_global_cr_id,
+        viewer_role="ADMIN",
+        allow_llm=allow_llm,
+    )

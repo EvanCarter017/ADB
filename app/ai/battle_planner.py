@@ -44,7 +44,7 @@ CHIEF_STRATEGIST_SYSTEM_PROMPT = """你是跨境科研多肽（Research Peptides
    - 若本站【已有跑赢保本线或现金毛利回报比 POAS >= 1.0 的验证赢家】：主力仓承接 60%–70% 预算（锁原帖 Post ID，单次扩量不超过 20%），剩余配额用于独立 ABO 80/20 测新。
 3. 跨站视觉排他与合规铁律：
    - 每一组新建测试计划必须严格绑定输入中已分配好的【80/20 跨站防撞处方单】（保留其锁定的「机位透视 + 前景载体 + 瓶数排布 + 瓶盖色系」与推荐高毛利 SKU 代号，绝不擅自改成与友站撞车的构图）。
-   - 促销信息必须 100% 匹配本站真实生效阶梯立减规则；严禁出现受控处方药全称、减肥增肌医疗词、针头注射器及招无效询盘的 B2B 贴牌词。
+   - 广告创意必须筛除看热闹低质散客，依据四层知识库围绕高客单复购人群动态突出源头冻干实力、>=99% HPLC COA、美仓冷链时效与本站真实生效阶梯立减；严禁出现受控处方药全称、减肥增肌医疗词、针头注射器及后台未配置的百分比假折扣。
    - Meta 后台字段说明必须严格使用官方简体中文界面词：『销量 (Sales)』、『赋能型广告系列预算』、『转化发生的位置』、『成效目标』、『切换到原始受众选项』、『手动版位』、『单图片或视频』、『多广告主广告』、『进阶赋能型创意』、『去逛逛』、『网站网址 (Website URL)』、『网址参数 (URL parameters)』。
 
 【表达规范】：
@@ -152,11 +152,11 @@ def _assemble_kb_and_board_brief(
         )
     else:
         us_rx_bundle = list_site_prescriptions(
-            settings, con, site_id=sid, user_id=buyer_uid, country_code="US", viewer_role="ADMIN", auto_generate_if_empty=True
+            settings, con, site_id=sid, user_id=buyer_uid, country_code="US", viewer_role="ADMIN", auto_generate_if_empty=True, allow_llm_on_empty=bool(allow_rx_llm)
         )
         pr_rx_bundle = (
             list_site_prescriptions(
-                settings, con, site_id=sid, user_id=buyer_uid, country_code="PR", viewer_role="ADMIN", auto_generate_if_empty=True
+                settings, con, site_id=sid, user_id=buyer_uid, country_code="PR", viewer_role="ADMIN", auto_generate_if_empty=True, allow_llm_on_empty=bool(allow_rx_llm)
             )
             if want_pr
             else {"prescriptions": []}
@@ -794,6 +794,7 @@ def overlay_cached_ai_plan_onto_blueprint(
                 bp["per_abo_adset_budget_usd"] = float(plan_obj["per_us_adset_budget_usd"])
             if plan_obj.get("us_new_adsets_cnt") is not None:
                 bp["new_abo_adsets_to_create"] = int(plan_obj["us_new_adsets_cnt"])
+                bp["new_test_campaigns_to_create"] = int(plan_obj["us_new_adsets_cnt"])
                 bp["new_ads_to_create"] = int(plan_obj["us_new_adsets_cnt"]) + int(plan_obj.get("pr_adsets_cnt") or 0)
             bp["pr_campaigns_cnt"] = 1 if pr_bgt > 0 else 0
             bp["campaigns_total_cnt"] = int(plan_obj.get("campaigns_total_cnt") or bp.get("campaigns_total_cnt") or 2)
@@ -803,6 +804,44 @@ def overlay_cached_ai_plan_onto_blueprint(
             if plan_obj.get("dual_layer_rationale_cn"):
                 bp["structure_decision_reason_cn"] = plan_obj["dual_layer_rationale_cn"]
                 bp["abo_budget_basis_cn"] = f"四层混合知识库 × {plan_obj.get('model_used')} 推演（已过跨站防撞与上限校验）"
+
+            # Synchronize `abo_distribution_rule_cn`, `step_by_step_orders_cn`, and `one_line_battle_order_cn` with exact AI-solved budgets!
+            ai_adsets = [r for r in (plan_obj.get("adset_rows") or []) if isinstance(r, dict)]
+            us_bgts = [round(float(r.get("daily_budget_usd") or 0.0), 2) for r in ai_adsets if str(r.get("country_code") or "US").upper() != "PR"]
+            pr_bgts = [round(float(r.get("daily_budget_usd") or 0.0), 2) for r in ai_adsets if str(r.get("country_code") or "US").upper() == "PR"]
+            occ_n = int(bp.get("occupied_abo_slots") or 0)
+            sched_lbl = str(bp.get("scheduled_start_time_pt") or "04:00 PT")
+            if us_bgts:
+                if len(set(us_bgts)) == 1:
+                    us_bgt_phrase = f"美区 {len(us_bgts)} 组每组填 ${us_bgts[0]:g}/天（合计 ${new_us:g}/天）"
+                    bucket_per_lbl = f"${us_bgts[0]:g}/组"
+                else:
+                    bgt_join = " + ".join(f"${b:g}" for b in us_bgts)
+                    us_bgt_phrase = f"美区 {len(us_bgts)} 组按处方后验权重填 {bgt_join}（合计 ${new_us:g}/天）"
+                    bucket_per_lbl = "/".join(f"${b:g}" for b in us_bgts)
+                pr_phrase = f"，另单独建波多黎各（PR）副仓 1 组填 ${sum(pr_bgts):g}/天" if pr_bgts else ""
+                bp["abo_distribution_rule_cn"] = (
+                    f"今日新建测试组（关闭系列预算，1组=1图）：{us_bgt_phrase}{pr_phrase}；"
+                    + (
+                        f"已在跑保护期的 {occ_n} 组维持原预算（合计 ${prot_abo:g}/天）不动。"
+                        if occ_n > 0
+                        else "跑满 48 小时保护期再看去留。"
+                    )
+                )
+                synced_steps = [
+                    st_line for st_line in (bp.get("step_by_step_orders_cn") or [])
+                    if not str(st_line).startswith("③ 今日上新：")
+                ]
+                synced_steps.append(
+                    f"③ 今日上新：按 AI 处方表创建 {us_bgt_phrase}{pr_phrase}（关闭赋能型广告系列预算，排期美西 {sched_lbl} 启动）"
+                )
+                bp["step_by_step_orders_cn"] = synced_steps
+                bp["one_line_battle_order_cn"] = " ； ".join(synced_steps)
+            else:
+                bucket_per_lbl = f"${bp['per_abo_adset_budget_usd']:g}/组"
+        else:
+            bucket_per_lbl = f"${bp['per_abo_adset_budget_usd']:g}/组"
+
         bp["buckets"] = [
             {
                 "bucket": "PRIMARY_US_CBO",
@@ -813,7 +852,7 @@ def overlay_cached_ai_plan_onto_blueprint(
             },
             {
                 "bucket": "TEST_US_ABO",
-                "label": f"2. 美区 80/20 防撞赛马 ABO 系列（1组=1图 · ${bp['per_abo_adset_budget_usd']:g}/组）",
+                "label": f"2. 美区 80/20 防撞赛马 ABO 系列（1组=1图 · {bucket_per_lbl}）",
                 "current_usd": bp["protected_abo_running_usd"],
                 "recommended_usd": round(float(bp["protected_abo_running_usd"]) + float(bp["new_abo_total_usd"]), 2),
                 "rule_note": f"在跑保护期 ${bp['protected_abo_running_usd']:g} + 今日新建 {bp['new_abo_adsets_to_create']} 组跨站排他处方（合计 ${bp['new_abo_total_usd']:g}）",

@@ -471,14 +471,14 @@ def _semantic_affinity_score(
     if any(k in blob for k in ("发货", "速度", "时效", "库存", "现货", "冷链", "shipping", "stock")):
         if carrier in ("THERMAL_COOLER_ICE", "CLEAN_BOX_LINEUP", "BLISTER_TRAY"):
             score += 3.0
-        if angle in ("UNBOXING_POV", "TOP_DOWN_45", "OVERHEAD_90"):
+        if angle in ("UNBOXING_POV", "TOP_DOWN_45", "EYE_LEVEL_FLAT"):
             score += 2.0
     if any(k in blob for k in ("纯度", "检测", "coa", "hplc", "科研", "purity")):
         if carrier in ("DARK_BENCH_COA", "LAB_TUBE_RACK", "ACRYLIC_RISER"):
             score += 3.0
         if angle in ("MACRO_CLOSEUP", "LAB_WORKFLOW_SHOT", "EYE_LEVEL_FLAT"):
             score += 2.0
-    if any(k in blob for k in ("批发", "阶梯", "折扣", "满减", "套装", "bundle")):
+    if any(k in blob for k in ("批发", "阶梯", "折扣", "满减", "套装", "源头", "厂家", "bundle", "wholesale")):
         if carrier in ("BLISTER_TRAY", "CLEAN_BOX_LINEUP", "ACRYLIC_RISER"):
             score += 2.5
         if arrangement in ("TEN_KIT_BOX", "SIX_GRID", "FIVE_ROW"):
@@ -489,6 +489,16 @@ def _semantic_affinity_score(
         score += 2.0
     elif arrangement in ("TRIO_STAGGERED", "FIVE_ROW", "TEN_KIT_BOX"):
         score += 1.2
+
+    # Enforce physical & optical coherence so locked tags never contradict real photography geometry
+    if carrier == "BLISTER_TRAY" and arrangement not in ("TEN_KIT_BOX", "DUO_PAIR", "SIX_GRID"):
+        score -= 4.5
+    if angle == "MACRO_CLOSEUP" and arrangement in ("TEN_KIT_BOX", "SIX_GRID", "FIVE_ROW"):
+        score -= 4.0
+    if angle == "OVERHEAD_90" and carrier == "ACRYLIC_RISER":
+        score -= 3.5
+    if angle == "UNBOXING_POV" and carrier in ("ACRYLIC_RISER", "LAB_TUBE_RACK"):
+        score -= 2.5
     return score
 
 
@@ -638,15 +648,15 @@ def build_english_image_gen_prompt(
     hook_tag: str = "",
     selling_point_tag: str = "",
     country_code: str = "US",
-    promo_badge_en: str = "SAVE UP TO $120 · TIERED KITS",
+    promo_badge_en: str = "99%+ HPLC COA · FACTORY-DIRECT SUPPLY",
     poster_headline_en: str = "",
     poster_subheadline_en: str = "",
+    layout_archetype_en: str = "",
 ) -> str:
-    """Build a structured 5-Zone `1:1` Commercial Meta Ad Poster Prompt for ChatGPT (`gpt-image-1`) / Gemini Imagen.
+    """Coherent 5-Zone `1:1` Commercial Meta Ad Poster fallback formatter (`gpt-image-1` / Gemini Imagen).
 
-    Modeled directly on proven high-CTR commercial ad posters (top brand lockup + bold hook headline +
-    3D promo badge + rich architectural/lab/cold-chain depth + crisp lyophilized powder vials/10-vial blister trays
-    with 3-line bold non-garbled labels + framed 4-icon bottom trust bar), while enforcing disjoint cross-site skins.
+    Guarantees 100% optical & numerical alignment with the locked 4-tuple visual skin
+    (`camera_angle_tag`, `scene_carrier_tag`, `vial_arrangement_tag`, `cap_palette_tag`) when offline or used as baseline.
     """
     ca = skin.get("camera_angle_tag") or "TOP_DOWN_45"
     sc = skin.get("scene_carrier_tag") or "BLISTER_TRAY"
@@ -655,7 +665,6 @@ def build_english_image_gen_prompt(
     clean_brand = (brand_name or "VialCove").strip()
     cc = (country_code or "US").strip().upper()
 
-    # Deduplicate SKUs while preserving order and pairing exact mg dosage
     uniq_pairs: list[tuple[str, str]] = []
     seen_codes: set[str] = set()
     if sku_items:
@@ -671,8 +680,8 @@ def build_english_image_gen_prompt(
         if code and code not in seen_codes:
             seen_codes.add(code)
             uniq_pairs.append((code, _extract_clean_dose_str(code)))
-    for fb_c, fb_d in (("RT40", "40 mg"), ("TR30", "30 mg"), ("RT20", "20 mg"), ("NAD100", "100 mg")):
-        if len(uniq_pairs) >= 4:
+    for fb_c, fb_d in (("RT40", "40 mg"), ("TR30", "30 mg"), ("RT20", "20 mg"), ("NAD100", "100 mg"), ("BPC10", "10 mg"), ("GHK50", "50 mg")):
+        if len(uniq_pairs) >= 6:
             break
         if fb_c not in seen_codes:
             seen_codes.add(fb_c)
@@ -684,98 +693,123 @@ def build_english_image_gen_prompt(
     cap_en = CAP_PALETTE_PROMPT_EN.get(cp, "cobalt-blue flip-off caps with brushed silver aluminum crimp collars")
     cam_en = CAMERA_ANGLE_PROMPT_EN.get(ca, "crisp studio perspective")
 
-    # Select foreground count matching arrangement without loose duplicate clutter
-    hero_cnt = 2 if sc == "BLISTER_TRAY" or va == "DUO_PAIR" else (3 if va in ("SINGLE_HERO", "TRIO_STAGGERED") else 4)
-    picked_skus = uniq_pairs[:hero_cnt]
+    # Exact foreground count strictly honoring `vial_arrangement_tag` (zero mismatch!)
+    arr_count_map = {
+        "SINGLE_HERO": 1,
+        "DUO_PAIR": 2,
+        "TRIO_STAGGERED": 3,
+        "FIVE_ROW": 5,
+        "SIX_GRID": 6,
+        "TEN_KIT_BOX": 10,
+    }
+    exact_n = arr_count_map.get(va, 3)
+    label_skus = [uniq_pairs[i % len(uniq_pairs)] for i in range(min(exact_n, len(uniq_pairs)))]
+    label_spec = "; ".join(f"'{clean_brand}' / '{c}' / '{d}'" for c, d in label_skus[:4])
 
-    # 6 mutually distinct poster art-direction environments + foreground carrier setups
+    if exact_n == 1:
+        arr_phrase = f"exactly 1 focal hero clear borosilicate glass vial (1/3 filled at bottom with white freeze-dried lyophilized powder cake, sealed with {cap_en})"
+    elif exact_n == 2:
+        arr_phrase = f"exactly 2 paired clear borosilicate glass vials (visible white freeze-dried lyophilized powder cake at bottom, sealed with {cap_en})"
+    elif exact_n == 3:
+        arr_phrase = f"exactly 3 staggered clear borosilicate glass vials in a balanced triangular formation (visible white freeze-dried lyophilized powder cake at bottom, sealed with {cap_en})"
+    elif exact_n == 5:
+        arr_phrase = f"exactly 5 neatly spaced clear borosilicate glass vials arranged in a stepped lineup (visible white freeze-dried lyophilized powder cake at bottom, sealed with {cap_en})"
+    elif exact_n == 6:
+        arr_phrase = f"exactly 6 clear borosilicate glass vials arranged in a crisp 2x3 matrix formation (visible white freeze-dried lyophilized powder cake at bottom, sealed with {cap_en})"
+    else:
+        arr_phrase = f"a complete 10-vial wholesale kit pack (2 rows of 5 clear borosilicate glass vials = 10 vials total, each with visible white freeze-dried lyophilized powder cake at bottom, sealed with {cap_en})"
+
+    is_macro_or_flat = ca in ("MACRO_CLOSEUP", "OVERHEAD_90")
+
     if sc == "BLISTER_TRAY":
-        s1, s2 = picked_skus[0], picked_skus[1]
+        s1 = uniq_pairs[0]
+        s2 = uniq_pairs[1 % len(uniq_pairs)]
         env_block = (
-            f"Bright daylight biotech campus under a vibrant blue sky with soft white clouds; a modern white glass-and-steel "
-            f"production building signed '{clean_brand} PEPTIDES' in the midground."
+            f"Clean clinical-silver geometric studio surface with crisp softbox rim lighting and subtle '{clean_brand}' cyan brand accents."
+            if is_macro_or_flat
+            else f"Bright daylight modern biotech supply campus with clean architectural glass depth signed '{clean_brand} PEPTIDES'."
         )
-        hero_block = (
-            f"Shot from {cam_en}: on a sleek brushed-silver foreground counter, display 2 side-by-side crystal-clear molded "
-            f"10-vial protective blister trays (each tray neatly holding 2 rows of 5 clear glass vials = 10 vials per kit, with visible "
-            f"white freeze-dried lyophilized powder cake at the bottom of every vial). Left 10-vial blister tray has {cap_en} and a "
-            f"bold centered white tray label reading '{s1[0]} · {s1[1]}'; right 10-vial blister tray has royal-blue/silver caps and a "
-            f"bold centered white tray label reading '{s2[0]} · {s2[1]}'."
-        )
+        if exact_n == 2 or exact_n == 10:
+            hero_block = (
+                f"Shot from {cam_en}: on a sleek brushed-silver counter, showcase crystal-clear molded protective medical blister tray packaging "
+                f"holding 10 clear glass lyophilized powder vials (2x5 slots = 10 vials per kit, white freeze-dried lyophilized powder cake clearly visible at the bottom, "
+                f"{cap_en}), printed with bold clean tray labels '{s1[0]} · {s1[1]}' and '{s2[0]} · {s2[1]}'."
+            )
+        else:
+            hero_block = (
+                f"Shot from {cam_en}: seated inside a crystal-clear molded protective medical blister tray, feature {arr_phrase}, "
+                f"with bold clean 3-line labels ({label_spec})."
+            )
     elif sc == "CLEAN_BOX_LINEUP":
-        label_spec = "; ".join(f"Set {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus))
         env_block = (
-            f"Deep sapphire-navy commercial studio atmosphere with dramatic cool rim lighting and an illuminated modern "
-            f"'{clean_brand} PEPTIDES' architectural fulfillment facility in lower-midground perspective depth."
+            f"Deep sapphire-navy studio surface with dramatic cool rim lighting and creamy shallow bokeh depth."
+            if is_macro_or_flat
+            else f"Deep sapphire-navy commercial studio atmosphere with cool rim lighting and a modern '{clean_brand} PEPTIDES' fulfillment center in soft midground depth."
         )
         hero_block = (
-            f"Shot from {cam_en}: across {len(picked_skus)} sleek circular brushed-metal pedestals, display {len(picked_skus)} paired sets "
-            f"(each set = 1 crisp matte-white vertical outer kit box standing behind 1 clear borosilicate glass vial 1/3 filled at the bottom "
-            f"with white freeze-dried lyophilized powder cake, sealed with {cap_en}). Exact bold clean printing ({label_spec})."
+            f"Shot from {cam_en}: standing neatly in front of crisp matte-white rigid outer 10-vial kit carton boxes branded '{clean_brand}', "
+            f"display {arr_phrase}. Razor-sharp 3-line vial & box labels ({label_spec})."
         )
     elif sc == "ACRYLIC_RISER":
-        label_spec = "; ".join(f"Vial {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus))
         env_block = (
-            f"Rich midnight-blue high-tech commercial ad background showing a modern illuminated '{clean_brand} PEPTIDES' "
-            f"clean-warehouse and dispatch bays at dusk with crisp glowing cyan light accents."
+            f"Rich midnight-blue studio backdrop with soft cyan optical bokeh and clean specular highlights (shallow macro studio depth)."
+            if is_macro_or_flat
+            else f"Rich midnight-blue high-tech commercial studio backdrop with glowing cyan edge accents and clean laboratory depth."
         )
         hero_block = (
-            f"Shot from {cam_en}: centered on a glowing cyan-edged frosted translucent acrylic display stage, line up {len(picked_skus)} "
-            f"distinct clear borosilicate glass vials (each 1/3 filled at the bottom with white freeze-dried lyophilized powder cake, "
-            f"topped with {cap_en}). Each vial has a clean high-contrast white label with ONLY 3 bold lines ({label_spec})."
+            f"Shot from {cam_en}: elevated on a two-tier frosted translucent acrylic display riser with subtle cyan edge-glow, "
+            f"feature {arr_phrase}. Clean high-contrast white matte labels with ONLY 3 bold lines ({label_spec})."
         )
     elif sc == "LAB_TUBE_RACK":
-        label_spec = "; ".join(f"Vial {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus))
         env_block = (
-            f"Luxury obsidian-black and warm amber-gold spotlight commercial poster with subtle 3D golden molecular node accents "
-            f"and a warm-lit modern '{clean_brand} PEPTIDES' facility in soft background depth."
+            f"Obsidian-charcoal analytical surface with warm amber studio rim light and creamy shallow optical bokeh."
+            if is_macro_or_flat
+            else f"Luxury obsidian-charcoal and warm amber-gold commercial studio poster with subtle 3D molecular node accents in soft background depth."
         )
         hero_block = (
-            f"Shot from {cam_en}: on a precision dark-anodized metallic display platform/rack in the foreground, showcase {len(picked_skus)} "
-            f"distinct clear glass lyophilized vials (visible white freeze-dried powder cake at bottom 1/3, sealed with {cap_en}). "
-            f"Each vial wears a crisp white matte label with ONLY 3 bold, ultra-sharp lines ({label_spec})."
+            f"Shot from {cam_en}: organized upright in a precision brushed-aluminum anodized laboratory vial rack, "
+            f"showcase {arr_phrase}. Crisp white matte labels with ONLY 3 bold lines ({label_spec})."
         )
     elif sc == "DARK_BENCH_COA":
-        label_spec = "; ".join(f"Vial {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus[:3]))
         env_block = (
-            f"Bright, high-trust sunlit analytical laboratory interior with a panoramic glass window overlooking a modern "
-            f"'{clean_brand} PEPTIDES' biotech building and soft optical microscope bokeh."
+            f"Dark matte-slate analytical laboratory benchtop with crisp studio lighting and soft optical microscope bokeh."
+            if is_macro_or_flat
+            else f"High-trust sunlit analytical laboratory interior with soft microscope bokeh and clean '{clean_brand}' glass partition depth."
         )
         hero_block = (
-            f"Shot from {cam_en}: on a sleek dark-slate lab counter, feature {min(3, len(picked_skus))} clear glass lyophilized powder vials "
-            f"(visible white freeze-dried lyophilized powder cake inside bottom, {cap_en}) + 1 white outer kit box, beside a crisp printed analytical certificate card "
-            f"titled 'HPLC PURITY >=99% · BATCH COA VERIFIED' with a sharp chromatogram peak graph and green check badge. "
+            f"Shot from {cam_en}: on a dark charcoal-slate laboratory bench beside a crisp printed analytical report card titled "
+            f"'HPLC PURITY >=99% · BATCH COA VERIFIED' (with a clean chromatogram peak graph), feature {arr_phrase}. "
             f"Exact 3-line bold vial labels ({label_spec})."
         )
     else:  # THERMAL_COOLER_ICE
-        label_spec = "; ".join(f"Vial {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus[:3]))
         env_block = (
-            f"High-contrast frost-blue temperature-controlled US cold-storage warehouse background with crisp clean-air lighting "
-            f"and organized '{clean_brand}' inventory shelving in soft perspective depth."
+            f"Frost-blue insulated cold-chain packaging interior with crisp condensation-free studio lighting."
+            if is_macro_or_flat
+            else f"High-contrast frost-blue temperature-controlled US cold-storage fulfillment background with organized inventory shelving in soft depth."
         )
         hero_block = (
-            f"Shot from {cam_en}: in the foreground, an open insulated cold-chain thermal shipping box nestled with frosted blue gel "
-            f"ice packs and {min(3, len(picked_skus))} clear lyophilized peptide vials + 10-vial kit box (visible white freeze-dried cake at "
-            f"bottom, {cap_en}). Exact 3-line bold vial labels ({label_spec})."
+            f"Shot from {cam_en}: nestled inside an open insulated cold-chain shipping cooler beside frosted blue gel ice packs, "
+            f"feature {arr_phrase}. Exact 3-line bold vial labels ({label_spec})."
         )
 
     bottom_icons = (
         '"99%+ Batch COA" | "PR Island Flat-Rate" | "5-8 Day Delivery" | "Zero Surcharges"'
         if cc == "PR"
-        else '"99%+ Batch COA" | "Cold-Chain Stock" | "5-8 Day US Shipping" | "Direct Online Order"'
+        else '"99%+ Batch COA" | "US Cold-Chain Stock" | "5-8 Day Tracked" | "Tiered Bulk Pricing"'
     )
+    layout_note = f" Poster layout archetype: {layout_archetype_en}." if layout_archetype_en else ""
 
     return (
         f"Create a high-converting 1:1 square (1024x1024) commercial Meta feed advertisement poster for '{clean_brand} PEPTIDES' "
-        f"(bold graphic ad poster layout + photorealistic 3D studio product rendering, rich depth and commercial contrast — NOT a bare empty product photo).\n"
+        f"(bold graphic ad poster layout + photorealistic 3D studio product rendering, rich depth and commercial contrast — NOT a bare empty product photo).{layout_note}\n"
         f"1. [BACKGROUND & ATMOSPHERE]: {env_block}\n"
         f"2. [TOP HEADER & BOLD AD TYPOGRAPHY]: Top brand lockup with molecular node icon + '{clean_brand} PEPTIDES'. "
         f"Large, ultra-crisp bold sans-serif headline: \"{h1}\" with clean subheadline: \"{h2}\".\n"
-        f"3. [HIGH-IMPACT OFFER BADGE]: Prominent 3D metallic-framed callout badge reading \"{promo_badge_en}\" (LIMITED-TIME DIRECT STORE OFFER).\n"
+        f"3. [HIGH-IMPACT OFFER BADGE]: Prominent 3D metallic-framed callout badge reading \"{promo_badge_en}\".\n"
         f"4. [HERO PRODUCT & RAZOR-SHARP LABELS]: {hero_block} Zero cramped micro-sentences on curved glass.\n"
         f"5. [BOTTOM 4-ICON TRUST BAR]: Clean framed horizontal bottom strip with 4 minimal vector icons and crisp text: {bottom_icons}.\n"
-        f"6. [STRICT COMPLIANCE EXCLUSIONS]: NO green WhatsApp inquiry bar, NO 'Get Price List' or 'Custom Packaging', "
-        f"NO full prescription drug names (use ONLY the short codes above), NO syringes, NO needles, NO human skin/body parts, NO garbled pseudo-text."
+        f"6. [STRICT COMPLIANCE EXCLUSIONS]: NO full prescription drug names (use ONLY the short codes above), "
+        f"NO syringes, NO needles, NO human skin/body parts, NO measuring tapes, NO garbled pseudo-text."
     )
 
 

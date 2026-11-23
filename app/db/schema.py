@@ -1239,6 +1239,18 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
 
     cleanup_and_seed_clean_playbook_rules(con)
 
+    # Align legacy overly-broad BANNED_INQUIRY_PHRASE so legitimate B2B factory-direct / no-middleman copy is never penalized
+    con.execute(
+        """
+        UPDATE compliance_and_brand_lexicon
+        SET pattern_text = ?,
+            reason_note = '纯私信问价无官网价格引导词，易招只聊不付白嫖客'
+        WHERE entry_type = 'BANNED_INQUIRY_PHRASE'
+          AND pattern_text LIKE '%middleman%'
+        """,
+        (r"\b(dm\s+for\s+price|inbox\s+for\s+price|message\s+us\s+for\s+price)\b",),
+    )
+
 
 def connect_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)

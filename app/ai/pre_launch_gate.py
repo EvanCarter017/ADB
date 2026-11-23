@@ -1107,6 +1107,21 @@ def confirm_and_issue_store_link(
             "UPDATE creative_prescriptions_log SET status = 'ADOPTED', adopted_global_cr_id = ? WHERE prescription_id = ?",
             (global_cr_id, linked_rx_id),
         )
+        rx_meta = con.execute(
+            "SELECT evidence_trace_json FROM creative_prescriptions_log WHERE prescription_id = ?",
+            (linked_rx_id,),
+        ).fetchone()
+        if rx_meta and rx_meta["evidence_trace_json"]:
+            try:
+                ev_obj = json.loads(rx_meta["evidence_trace_json"])
+                seed_parent = str((ev_obj or {}).get("parent_seed_cr_id") or "").strip()
+                if seed_parent and seed_parent != global_cr_id:
+                    con.execute(
+                        "UPDATE creatives_vault SET parent_seed_cr_id = COALESCE(parent_seed_cr_id, ?) WHERE global_cr_id = ?",
+                        (seed_parent, global_cr_id),
+                    )
+            except ValueError:
+                pass
     con.commit()
 
     setup_card = build_meta_ads_setup_card(
