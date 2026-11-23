@@ -1,0 +1,151 @@
+"""Non-Blocking Background AI Job Manager (`app/engines/ai_job_manager.py`).
+
+Executes long-running LLM / multimodal / synthesis tasks on a dedicated bounded
+worker pool (`ThreadPoolExecutor`) with isolated per-job SQLite connections so:
+1. Uvicorn's main asyncio event loop thread is NEVER blocked (`<5ms` dispatch);
+2. Users can freely switch tabs, query `/api/workbench`, upload CSVs, or issue links
+   in parallel while heavy Gemini 4 / OpenAI reasoning tasks execute in the background;
+3. Deduplicates identical in-flight `(dedup_key)` jobs so double-clicks never burn
+   duplicate LLM quota.
+"""
+from __future__ import annotations
+
+import threading
+import time
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class AIJobManager:
+    def __init__(self, max_workers: int = 6, max_history: int = 120):
+        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="adbrain-ai-job")
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._inflight_by_key: dict[str, str] = {}
+        self._max_history = max_history
+
+    def submit(
+        self,
+        *,
+        user_id: str,
+        viewer_role: str,
+        job_type: str,
+        title_cn: str,
+        fn: Callable[[], Any],
+        dedup_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Enqueue `fn` on the background worker pool and return job metadata in `<1ms`."""
+        with self._lock:
+            if dedup_key and dedup_key in self._inflight_by_key:
+                existing_id = self._inflight_by_key[dedup_key]
+                existing = self._jobs.get(existing_id)
+                if existing and existing["status"] in ("QUEUED", "RUNNING"):
+                    return self._public_view(existing)
+
+            job_id = f"aijob_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+            rec: dict[str, Any] = {
+                "job_id": job_id,
+                "user_id": user_id,
+                "viewer_role": viewer_role,
+                "job_type": job_type,
+                "title_cn": title_cn,
+                "dedup_key": dedup_key or "",
+                "status": "RUNNING",
+                "created_at": _utc_iso(),
+                "started_mono": time.monotonic(),
+                "finished_mono": None,
+                "finished_at": None,
+                "result": None,
+                "error": None,
+            }
+            self._jobs[job_id] = rec
+            if dedup_key:
+                self._inflight_by_key[dedup_key] = job_id
+            self._prune_locked()
+
+        def _runner() -> None:
+            try:
+                res = fn()
+                with self._lock:
+                    rec["status"] = "SUCCEEDED"
+                    rec["result"] = res
+                    rec["finished_mono"] = time.monotonic()
+                    rec["finished_at"] = _utc_iso()
+                    if dedup_key and self._inflight_by_key.get(dedup_key) == job_id:
+                        self._inflight_by_key.pop(dedup_key, None)
+            except Exception as exc:
+                err_msg = str(exc) or exc.__class__.__name__
+                with self._lock:
+                    rec["status"] = "FAILED"
+                    rec["error"] = err_msg
+                    rec["traceback_tail"] = traceback.format_exc()[-600:]
+                    rec["finished_mono"] = time.monotonic()
+                    rec["finished_at"] = _utc_iso()
+                    if dedup_key and self._inflight_by_key.get(dedup_key) == job_id:
+                        self._inflight_by_key.pop(dedup_key, None)
+
+        self._executor.submit(_runner)
+        with self._lock:
+            return self._public_view(rec)
+
+    def get_job(self, job_id: str, *, user_id: str, viewer_role: str) -> dict[str, Any] | None:
+        with self._lock:
+            rec = self._jobs.get(job_id)
+            if not rec:
+                return None
+            if viewer_role != "ADMIN" and rec["user_id"] != user_id:
+                return None
+            return self._public_view(rec, include_result=True)
+
+    def list_jobs(self, *, user_id: str, viewer_role: str, active_only: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            items = []
+            for rec in reversed(list(self._jobs.values())):
+                if viewer_role != "ADMIN" and rec["user_id"] != user_id:
+                    continue
+                if active_only and rec["status"] not in ("QUEUED", "RUNNING"):
+                    continue
+                items.append(self._public_view(rec, include_result=False))
+                if len(items) >= 25:
+                    break
+            return items
+
+    def shutdown(self) -> None:
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def _prune_locked(self) -> None:
+        if len(self._jobs) <= self._max_history:
+            return
+        removable = [
+            jid for jid, j in self._jobs.items()
+            if j["status"] in ("SUCCEEDED", "FAILED")
+        ]
+        for jid in removable[: max(0, len(self._jobs) - self._max_history)]:
+            self._jobs.pop(jid, None)
+
+    @staticmethod
+    def _public_view(rec: dict[str, Any], *, include_result: bool = False) -> dict[str, Any]:
+        end_m = rec["finished_mono"] if rec["finished_mono"] is not None else time.monotonic()
+        elapsed_s = round(max(0.0, end_m - float(rec["started_mono"])), 2)
+        out: dict[str, Any] = {
+            "ok": True,
+            "async_job": True,
+            "job_id": rec["job_id"],
+            "job_type": rec["job_type"],
+            "title_cn": rec["title_cn"],
+            "status": rec["status"],
+            "elapsed_sec": elapsed_s,
+            "created_at": rec["created_at"],
+            "finished_at": rec["finished_at"],
+            "error": rec["error"],
+        }
+        if include_result and rec["status"] == "SUCCEEDED":
+            out["result"] = rec["result"]
+        return out

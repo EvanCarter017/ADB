@@ -13,8 +13,10 @@ from typing import Any
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from .ai.battle_planner import generate_ai_site_battle_plan
+from .engines.ai_job_manager import AIJobManager
 from .ai.buyer_coach import (
     build_buyer_radar_and_coaching,
     evaluate_buyer_growth_contextual,
@@ -208,6 +210,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         try:
             yield
         finally:
+            _app.state.ai_jobs.shutdown()
             intel_daemon.shutdown()
             lifecycle_ctrl.shutdown()
 
@@ -218,6 +221,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.ai_jobs = AIJobManager(max_workers=6)
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -240,6 +244,60 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
 
     def current_user(request: Request, con=Depends(get_db)) -> dict[str, Any]:
         return get_current_user_context(request, app.state.settings, con)
+
+    async def _run_db_worker(fn):
+        """Run blocking LLM / HTTP / SQLite work in AnyIO worker threadpool with a dedicated thread-local DB connection."""
+        def _task():
+            wcon = connect_db(app.state.settings.db_path)
+            try:
+                return fn(wcon)
+            finally:
+                wcon.close()
+
+        return await run_in_threadpool(_task)
+
+    def _submit_db_ai_job(
+        user: dict[str, Any],
+        *,
+        job_type: str,
+        title_cn: str,
+        fn,
+        dedup_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Enqueue long-running AI work on `app.state.ai_jobs` with its own isolated SQLite connection (`<2ms` dispatch)."""
+        def _bg():
+            wcon = connect_db(app.state.settings.db_path)
+            try:
+                return fn(wcon)
+            finally:
+                wcon.close()
+
+        return app.state.ai_jobs.submit(
+            user_id=user["user_id"],
+            viewer_role=user["role"],
+            job_type=job_type,
+            title_cn=title_cn,
+            fn=_bg,
+            dedup_key=dedup_key,
+        )
+
+    @app.get("/api/ai-jobs")
+    def api_list_ai_jobs(active_only: bool = False, user=Depends(current_user)):
+        return {
+            "ok": True,
+            "jobs": app.state.ai_jobs.list_jobs(
+                user_id=user["user_id"],
+                viewer_role=user["role"],
+                active_only=active_only,
+            ),
+        }
+
+    @app.get("/api/ai-jobs/{job_id}")
+    def api_get_ai_job(job_id: str, user=Depends(current_user)):
+        job = app.state.ai_jobs.get_job(job_id, user_id=user["user_id"], viewer_role=user["role"])
+        if not job:
+            raise HTTPException(status_code=404, detail=f"未找到后台任务: {job_id}")
+        return job
 
     # ---- Frontend Entry & Health / Clock / Onboarding ----
     @app.get("/", response_class=HTMLResponse)
@@ -505,7 +563,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         if selected_sid:
             s_client = StoreLinkAPIClient(app.state.settings, con)
             try:
-                store_opts = s_client.get_link_options(selected_sid)
+                store_opts = s_client.get_link_options(selected_sid, use_cache=True)
             except StoreBridgeError as exc:
                 sel_site_obj = reg.get_site(selected_sid) or {"site_id": selected_sid, "active_clean_domain": ""}
                 store_opts = s_client._default_mock_options(sel_site_obj)
@@ -697,32 +755,33 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         account_status: str = Form(""),
         file: UploadFile = File(...),
         user=Depends(current_user),
-        con=Depends(get_db),
     ):
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
         raw = await file.read()
-        try:
+        fname = file.filename or "export.csv"
+
+        def _work(wcon):
             res = ingest_meta_csv_bytes(
-                con,
+                wcon,
                 raw_bytes=raw,
                 site_id=site_id,
                 ad_account_id=ad_account_id or None,
                 snapshot_kind=snapshot_kind,
-                filename=file.filename or "export.csv",
+                filename=fname,
                 attribution_mode=attribution_mode.strip() or None,
                 account_status_override=account_status.strip() or None,
             )
             # Iron Law #3: Only DAILY_CANONICAL refreshes leaderboard, daily report, and growth evaluation!
             if res["snapshot_kind"] == "DAILY_CANONICAL":
-                reg = DynamicRegistry(con)
+                reg = DynamicRegistry(wcon)
                 build_unified_leaderboard_view(reg, [site_id], apply_state_transitions=True, viewer_role=user["role"])
                 owner_uid = reg.resolve_buyer_at_time(site_id) or (user["user_id"] if user["role"] == "BUYER" else None)
                 if owner_uid:
                     latest_pt = res["settlement_dates_pt"][-1] if res.get("settlement_dates_pt") else None
                     rpt = generate_periodic_report(
                         app.state.settings,
-                        con,
+                        wcon,
                         user_id=owner_uid,
                         report_type="DAILY",
                         period_key=latest_pt,
@@ -735,6 +794,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                         from_csv_dates=res.get("settlement_dates_pt") or [],
                     )
             return res
+
+        try:
+            return await _run_db_worker(_work)
         except TableParseError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -769,20 +831,22 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         return {"ok": True, "ingested": len(out), "results": out}
 
     @app.post("/api/store/{site_id}/pull-bridge")
-    async def api_store_pull_bridge(site_id: str, request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_store_pull_bridge(site_id: str, request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
         if not isinstance(body, dict):
             body = {}
         try:
-            res = StoreLinkAPIClient(app.state.settings, con).pull_adbrain_bridge(
-                site_id,
-                override_payload=body.get("bridge_payload"),
-                days=int(body.get("days") or 7),
-                date_from=body.get("from") or body.get("date_from"),
-                date_to=body.get("to") or body.get("date_to"),
-                mode=str(body.get("mode") or "last"),
+            res = await _run_db_worker(
+                lambda wcon: StoreLinkAPIClient(app.state.settings, wcon).pull_adbrain_bridge(
+                    site_id,
+                    override_payload=body.get("bridge_payload"),
+                    days=int(body.get("days") or 7),
+                    date_from=body.get("from") or body.get("date_from"),
+                    date_to=body.get("to") or body.get("date_to"),
+                    mode=str(body.get("mode") or "last"),
+                )
             )
             app.state.auto_lifecycle.trigger_event()
             return res
@@ -792,28 +856,33 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/store/sync-all")
-    async def api_store_sync_all(request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_store_sync_all(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER")
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
         if not isinstance(body, dict):
             body = {}
-        reg = DynamicRegistry(con)
-        target_sites = reg.get_user_active_site_ids(user["user_id"], user["role"], operable_only=True)
-        client = StoreLinkAPIClient(app.state.settings, con)
-        results = []
-        errors = []
-        for sid in target_sites:
-            try:
-                r = client.pull_adbrain_bridge(
-                    sid,
-                    days=int(body.get("days") or 7),
-                    date_from=body.get("from") or body.get("date_from"),
-                    date_to=body.get("to") or body.get("date_to"),
-                    mode=str(body.get("mode") or "last"),
-                )
-                results.append(r)
-            except (StoreBridgeError, ValueError) as exc:
-                errors.append({"site_id": sid, "error": str(exc)})
+
+        def _sync_work(wcon):
+            reg = DynamicRegistry(wcon)
+            target_sites = reg.get_user_active_site_ids(user["user_id"], user["role"], operable_only=True)
+            client = StoreLinkAPIClient(app.state.settings, wcon)
+            results = []
+            errors = []
+            for sid in target_sites:
+                try:
+                    r = client.pull_adbrain_bridge(
+                        sid,
+                        days=int(body.get("days") or 7),
+                        date_from=body.get("from") or body.get("date_from"),
+                        date_to=body.get("to") or body.get("date_to"),
+                        mode=str(body.get("mode") or "last"),
+                    )
+                    results.append(r)
+                except (StoreBridgeError, ValueError) as exc:
+                    errors.append({"site_id": sid, "error": str(exc)})
+            return results, errors
+
+        results, errors = await _run_db_worker(_sync_work)
         app.state.auto_lifecycle.trigger_event()
         return {
             "ok": len(errors) == 0,
@@ -829,18 +898,20 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         attribution_mode: str = Form(""),
         file: UploadFile = File(...),
         user=Depends(current_user),
-        con=Depends(get_db),
     ):
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
         raw = await file.read()
+        fname = file.filename or "store_export.json"
         try:
-            res = ingest_store_export_bytes(
-                con,
-                raw,
-                site_id=site_id,
-                filename=file.filename or "store_export.json",
-                attribution_mode=attribution_mode.strip() or None,
+            res = await _run_db_worker(
+                lambda wcon: ingest_store_export_bytes(
+                    wcon,
+                    raw,
+                    site_id=site_id,
+                    filename=fname,
+                    attribution_mode=attribution_mode.strip() or None,
+                )
             )
             app.state.auto_lifecycle.trigger_event()
             return res
@@ -905,9 +976,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         from_ad_id: str = Form(""),
         call_to_action: str = Form("SHOP_NOW"),
         auto_issue: str = Form(""),
+        async_job: str = Form(""),
         file: UploadFile | None = File(None),
         user=Depends(current_user),
-        con=Depends(get_db),
     ):
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_site_scope(user, site_id)
@@ -916,10 +987,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="上传的图片/封面图文件为空")
         if not raw_img and not lab_analysis_id.strip():
             raise HTTPException(status_code=400, detail="请选择素材图片（视频素材请上传视频封面图），或从审图实验室一键挂载原图")
-        try:
+        fname = (file.filename if file else "creative.png") or "creative.png"
+
+        def _audit_work(wcon):
             audit_res = audit_and_prepare_link_package(
                 app.state.settings,
-                con,
+                wcon,
                 site_id=site_id,
                 user_id=user["user_id"],
                 target_country=target_country,
@@ -930,7 +1003,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 description_text=description_text,
                 page_name_used=page_name_used,
                 image_bytes=raw_img or None,
-                filename=(file.filename if file else "creative.png") or "creative.png",
+                filename=fname,
                 lab_analysis_id=lab_analysis_id.strip() or None,
                 l1_product_line=l1_product_line or None,
                 l1_offer_structure=l1_offer_structure or None,
@@ -948,7 +1021,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             if want_auto and audit_res.get("verdict") != "HARD_GATE_BLOCK" and audit_res.get("can_issue_link"):
                 issued_res = confirm_and_issue_store_link(
                     app.state.settings,
-                    con,
+                    wcon,
                     draft_cr_id=audit_res["draft_cr_id"],
                     user_id=user["user_id"],
                     overrides={
@@ -966,6 +1039,16 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 )
                 audit_res["issued_result"] = issued_res
             return audit_res
+
+        if async_job.strip().lower() in ("1", "true", "yes"):
+            return _submit_db_ai_job(
+                user,
+                job_type="PRE_AUDIT_LINK",
+                title_cn=f"{site_id} 上线前预审与签发链接",
+                fn=_audit_work,
+            )
+        try:
+            return await _run_db_worker(_audit_work)
         except StoreBridgeError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc))
         except PermissionError as exc:
@@ -983,13 +1066,15 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="未找到待确认的素材记录")
         enforce_site_scope(user, row["site_id"])
         try:
-            return confirm_and_issue_store_link(
-                app.state.settings,
-                con,
-                draft_cr_id=draft_id,
-                user_id=user["user_id"],
-                overrides=body.get("overrides") or {},
-                use_exploration_bypass=bool(body.get("use_exploration_bypass")),
+            return await _run_db_worker(
+                lambda wcon: confirm_and_issue_store_link(
+                    app.state.settings,
+                    wcon,
+                    draft_cr_id=draft_id,
+                    user_id=user["user_id"],
+                    overrides=body.get("overrides") or {},
+                    use_exploration_bypass=bool(body.get("use_exploration_bypass")),
+                )
             )
         except StoreBridgeError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc))
@@ -1065,20 +1150,34 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
 
     # ---- Module 6: Dual-Stream Periodic Reports (DAILY / WEEKLY / MONTHLY) ----
     @app.post("/api/reports/generate")
-    async def api_generate_report(request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_generate_report(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER")
         body = await request.json()
         target_uid = str(body.get("user_id") or user["user_id"]).strip()
         enforce_user_scope(user, target_uid)
-        rpt = generate_periodic_report(
-            app.state.settings,
-            con,
-            user_id=target_uid,
-            report_type=str(body.get("report_type") or "DAILY"),
-            period_key=body.get("period_key"),
-            viewer_role=user["role"],
-        )
-        return {"ok": True, "report": rpt}
+        rtype = str(body.get("report_type") or "DAILY")
+        pkey = body.get("period_key")
+
+        def _rpt_work(wcon):
+            rpt = generate_periodic_report(
+                app.state.settings,
+                wcon,
+                user_id=target_uid,
+                report_type=rtype,
+                period_key=pkey,
+                viewer_role=user["role"],
+            )
+            return {"ok": True, "report": rpt}
+
+        if body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="GENERATE_REPORT",
+                title_cn=f"生成 {rtype} 周期报告 ({target_uid})",
+                fn=_rpt_work,
+                dedup_key=f"rpt:{target_uid}:{rtype}:{pkey or ''}",
+            )
+        return await _run_db_worker(_rpt_work)
 
     @app.get("/api/reports/list")
     def api_list_reports(
@@ -1267,6 +1366,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         headline_text: str = Form(""),
         description_text: str = Form(""),
         source_cr_id: str = Form(""),
+        async_job: str = Form(""),
         file: UploadFile | None = File(None),
         user=Depends(current_user),
         con=Depends(get_db),
@@ -1279,10 +1379,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             if r_cr:
                 enforce_site_scope(user, r_cr["site_id"])
         img_bytes = await file.read() if file is not None else None
-        try:
+        fname = (file.filename if file else "draft.png") or "draft.png"
+
+        def _lab_work(wcon):
             return analyze_creative_standalone(
                 app.state.settings,
-                con,
+                wcon,
                 user_id=user["user_id"],
                 viewer_role=user["role"],
                 scene_mode=scene_mode,
@@ -1293,8 +1395,18 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 description_text=description_text,
                 source_cr_id=source_cr_id.strip() or None,
                 image_bytes=img_bytes,
-                filename=(file.filename if file else "draft.png") or "draft.png",
+                filename=fname,
             )
+
+        if async_job.strip().lower() in ("1", "true", "yes"):
+            return _submit_db_ai_job(
+                user,
+                job_type="CREATIVE_LAB_ANALYZE",
+                title_cn="多模态视觉拆解与同行对照",
+                fn=_lab_work,
+            )
+        try:
+            return await _run_db_worker(_lab_work)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1370,43 +1482,47 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc))
 
     @app.post("/api/review/sessions")
-    async def api_create_review_session(request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_create_review_session(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER")
         body = await request.json()
         try:
-            sess = create_review_session(
-                app.state.settings,
-                con,
-                user_ctx=user,
-                site_ids=body.get("site_ids"),
-                days=int(body.get("days") or 7),
-                selected_ad_ids=body.get("selected_ad_ids"),
-                selected_cr_ids=body.get("selected_cr_ids"),
-                preset_key=body.get("preset_key"),
-                question=body.get("question"),
-                country_code=body.get("country_code"),
-                mode=str(body.get("mode") or "deep"),
+            sess = await _run_db_worker(
+                lambda wcon: create_review_session(
+                    app.state.settings,
+                    wcon,
+                    user_ctx=user,
+                    site_ids=body.get("site_ids"),
+                    days=int(body.get("days") or 7),
+                    selected_ad_ids=body.get("selected_ad_ids"),
+                    selected_cr_ids=body.get("selected_cr_ids"),
+                    preset_key=body.get("preset_key"),
+                    question=body.get("question"),
+                    country_code=body.get("country_code"),
+                    mode=str(body.get("mode") or "deep"),
+                )
             )
             return {"ok": True, "session": sess}
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
 
     @app.post("/api/review/sessions/{session_id}/message")
-    async def api_append_review_message(session_id: str, request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_append_review_message(session_id: str, request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER")
         body = await request.json()
         q = str(body.get("question") or "").strip()
         if not q:
             raise HTTPException(status_code=400, detail="请输入追问内容")
         try:
-            sess = append_review_message(
-                app.state.settings,
-                con,
-                session_id=session_id,
-                user_ctx=user,
-                question=q,
-                preset_key=body.get("preset_key"),
-                mode=str(body.get("mode") or "deep"),
+            sess = await _run_db_worker(
+                lambda wcon: append_review_message(
+                    app.state.settings,
+                    wcon,
+                    session_id=session_id,
+                    user_ctx=user,
+                    question=q,
+                    preset_key=body.get("preset_key"),
+                    mode=str(body.get("mode") or "deep"),
+                )
             )
             return {"ok": True, "session": sess}
         except PermissionError as exc:
@@ -1420,8 +1536,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN")
         raw = await file.read()
         fx = DynamicRegistry(con).get_float("fx_usd_cny", 6.67)
+        fname = file.filename or "sku_sheet.xlsx"
         try:
-            return parse_sku_sheet_preview(raw, file.filename or "sku_sheet.xlsx", current_fx_usd_cny=fx)
+            return await run_in_threadpool(parse_sku_sheet_preview, raw, fname, fx)
         except TableParseError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1564,11 +1681,32 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
 
     # ---- Module 13: AI Contextual 5-Dimension Buyer Growth Diagnosis ----
     @app.post("/api/coaching/evaluate/{user_id}")
-    def api_coaching_evaluate(user_id: str, user=Depends(current_user), con=Depends(get_db)):
+    async def api_coaching_evaluate(user_id: str, request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER")
         enforce_user_scope(user, user_id)
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+
+        def _eval_work(wcon):
+            return {
+                "ok": True,
+                "evaluation": evaluate_buyer_growth_contextual(
+                    app.state.settings,
+                    wcon,
+                    user_id=user_id,
+                    viewer_role=user["role"],
+                ),
+            }
+
+        if isinstance(body, dict) and body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="COACHING_EVAL",
+                title_cn=f"五维能力重评 ({user_id})",
+                fn=_eval_work,
+                dedup_key=f"coach:{user_id}",
+            )
         try:
-            return {"ok": True, "evaluation": evaluate_buyer_growth_contextual(app.state.settings, con, user_id=user_id, viewer_role=user["role"])}
+            return await _run_db_worker(_eval_work)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 
@@ -1624,14 +1762,22 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         )
 
     @app.post("/api/horse-race/ai-remix-prescriptions")
-    async def api_horse_race_ai_remix_prescriptions(request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_horse_race_ai_remix_prescriptions(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN")
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
         seed_id = str((body or {}).get("seed_global_cr_id") or "").strip()
         if not seed_id:
             raise HTTPException(status_code=400, detail="缺少种子素材编号 seed_global_cr_id")
+        if isinstance(body, dict) and body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="AI_REMIX_RX",
+                title_cn=f"各站裂变处方 ({seed_id})",
+                fn=lambda wcon: generate_ai_remix_prescriptions(app.state.settings, wcon, seed_id),
+                dedup_key=f"remix:{seed_id}",
+            )
         try:
-            return generate_ai_remix_prescriptions(app.state.settings, con, seed_id)
+            return await _run_db_worker(lambda wcon: generate_ai_remix_prescriptions(app.state.settings, wcon, seed_id))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1696,30 +1842,56 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/battle-plan/generate")
-    async def api_battle_plan_generate(request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_battle_plan_generate(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER")
         body = await request.json()
         sid = str(body.get("site_id") or "").strip()
         if not sid:
             raise HTTPException(status_code=400, detail="请指定站点编号 site_id")
         enforce_site_scope(user, sid)
-        try:
-            plan = generate_ai_site_battle_plan(app.state.settings, con, sid, force=bool(body.get("force", True)))
+        force_flag = bool(body.get("force", True))
+
+        def _bp_work(wcon):
+            plan = generate_ai_site_battle_plan(app.state.settings, wcon, sid, force=force_flag)
             return {"ok": True, "site_id": sid, "plan": plan}
+
+        if body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="BATTLE_PLAN_GENERATE",
+                title_cn=f"{sid} 首席操盘官作战方案",
+                fn=_bp_work,
+                dedup_key=f"bp:{sid}",
+            )
+        try:
+            return await _run_db_worker(_bp_work)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/battle-plan/generate-all")
-    async def api_battle_plan_generate_all(user=Depends(current_user), con=Depends(get_db)):
+    async def api_battle_plan_generate_all(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN")
-        reg = DynamicRegistry(con)
-        results: dict[str, Any] = {}
-        for s in reg.list_sites(active_only=True, operable_only=True):
-            sid = s["site_id"]
-            if str(s.get("active_clean_domain") or "").endswith(".local"):
-                continue
-            results[sid] = generate_ai_site_battle_plan(app.state.settings, con, sid, force=True)
-        return {"ok": True, "count": len(results), "plans": results}
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+
+        def _bp_all_work(wcon):
+            reg = DynamicRegistry(wcon)
+            results: dict[str, Any] = {}
+            for s in reg.list_sites(active_only=True, operable_only=True):
+                sid = s["site_id"]
+                if str(s.get("active_clean_domain") or "").endswith(".local"):
+                    continue
+                results[sid] = generate_ai_site_battle_plan(app.state.settings, wcon, sid, force=True)
+            return {"ok": True, "count": len(results), "plans": results}
+
+        if isinstance(body, dict) and body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="BATTLE_PLAN_ALL",
+                title_cn="全站在投作战方案重算",
+                fn=_bp_all_work,
+                dedup_key="bp:ALL",
+            )
+        return await _run_db_worker(_bp_all_work)
 
     @app.post("/api/wa-inquiries/ingest")
     async def api_ingest_wa_inquiry(request: Request, user=Depends(current_user), con=Depends(get_db)):
@@ -1765,7 +1937,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/recommendations/generate")
-    async def api_generate_recommendations(request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_generate_recommendations(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER")
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
         sid = str(body.get("site_id") or "").strip()
@@ -1778,17 +1950,30 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         cc = str(body.get("country_code") or "US").strip().upper()
         b_size = int(body.get("batch_size") or 4)
         allow_llm = bool(body.get("allow_llm", True))
-        try:
+        target_uid = str(body.get("user_id") or user["user_id"])
+
+        def _rx_work(wcon):
             return generate_creative_prescriptions(
                 app.state.settings,
-                con,
+                wcon,
                 site_id=sid,
-                user_id=str(body.get("user_id") or user["user_id"]),
+                user_id=target_uid,
                 country_code=cc,
                 batch_size=b_size,
                 viewer_role=user["role"],
                 allow_llm=allow_llm,
             )
+
+        if body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="GENERATE_RX_BATCH",
+                title_cn=f"{sid} ({cc}) 80/20 防撞处方单",
+                fn=_rx_work,
+                dedup_key=f"rx:{sid}:{cc}",
+            )
+        try:
+            return await _run_db_worker(_rx_work)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1873,22 +2058,36 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc))
 
     @app.post("/api/voc/batch-extract")
-    async def api_voc_batch_extract(request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_voc_batch_extract(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN", "BUYER", "CS")
         body = await request.json()
         sid = str(body.get("site_id") or "").strip() or None
         if sid and user["role"] == "BUYER":
             enforce_site_scope(user, sid)
-        try:
+        raw_tr = str(body.get("raw_transcript") or "")
+        cc = str(body.get("country_code") or "US")
+        auto_app = bool(body.get("auto_approve", True))
+
+        def _voc_work(wcon):
             return extract_voc_from_chat_batch(
                 app.state.settings,
-                con,
-                raw_transcript=str(body.get("raw_transcript") or ""),
-                country_code=str(body.get("country_code") or "US"),
+                wcon,
+                raw_transcript=raw_tr,
+                country_code=cc,
                 site_id=sid,
                 user_id=user["user_id"],
-                auto_approve=bool(body.get("auto_approve", True)),
+                auto_approve=auto_app,
             )
+
+        if body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="VOC_BATCH_EXTRACT",
+                title_cn=f"WhatsApp 原声脱敏提炼 ({cc})",
+                fn=_voc_work,
+            )
+        try:
+            return await _run_db_worker(_voc_work)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -3058,12 +3257,14 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     async def api_tech_scrapers_test(request: Request, user=Depends(current_user)):
         enforce_roles(user, "TECH")
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
-        return test_scraper_provider(
-            app.state.settings,
-            provider=body.get("provider"),
-            keyword=str(body.get("keyword") or "Lyophilized Peptides"),
-            country=str(body.get("country") or "US"),
-            override_config=body.get("override_config"),
+        return await run_in_threadpool(
+            lambda: test_scraper_provider(
+                app.state.settings,
+                provider=body.get("provider"),
+                keyword=str(body.get("keyword") or "Lyophilized Peptides"),
+                country=str(body.get("country") or "US"),
+                override_config=body.get("override_config"),
+            )
         )
 
     @app.post("/api/tech/scrapers/run")
@@ -3073,10 +3274,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         if body.get("async_bg"):
             started = app.state.intel_daemon.trigger_async(trigger_source="tech_ui")
             return {"ok": True, "async_started": started, "note": "采集与去重AI打标流水线已在后台启动" if started else "当前已有采集任务正在执行"}
-        return run_collection_pipeline(
-            app.state.settings,
-            trigger_source="tech_manual",
-            max_keywords_limit=int(body["max_keywords"]) if body.get("max_keywords") else None,
+        return await run_in_threadpool(
+            lambda: run_collection_pipeline(
+                app.state.settings,
+                trigger_source="tech_manual",
+                max_keywords_limit=int(body["max_keywords"]) if body.get("max_keywords") else None,
+            )
         )
 
     @app.get("/api/ai/config")
@@ -3091,7 +3294,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     async def api_tech_llm_config(request: Request, user=Depends(current_user)):
         enforce_roles(user, "TECH")
         body = await request.json()
-        status = LLMRouter(app.state.settings).save_config(body)
+        status = await run_in_threadpool(LLMRouter(app.state.settings).save_config, body)
         return {"ok": True, "ai_status": status}
 
     @app.post("/api/ai/test")
@@ -3100,7 +3303,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     async def api_tech_llm_test(request: Request, user=Depends(current_user)):
         enforce_roles(user, "TECH")
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
-        return LLMRouter(app.state.settings).test_connection(body)
+        return await run_in_threadpool(LLMRouter(app.state.settings).test_connection, body)
 
     # ---- ADMIN Exclusive Competitor Original Image Gallery & AI Learning (`ADMIN` ONLY; `TECH` & `BUYER` -> 403) ----
     @app.get("/api/intel/gallery")
@@ -3145,15 +3348,29 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc))
 
     @app.post("/api/intel/synthesize")
-    async def api_intel_synthesize(request: Request, user=Depends(current_user), con=Depends(get_db)):
+    async def api_intel_synthesize(request: Request, user=Depends(current_user)):
         enforce_roles(user, "ADMIN")
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
-        return synthesize_intel_trends(
-            app.state.settings,
-            con,
-            min_days=int(body.get("min_days", 3)),
-            save_to_global_memory=bool(body.get("save_to_memory", True)),
-        )
+        min_d = int(body.get("min_days", 3))
+        save_mem = bool(body.get("save_to_memory", True))
+
+        def _syn_work(wcon):
+            return synthesize_intel_trends(
+                app.state.settings,
+                wcon,
+                min_days=min_d,
+                save_to_global_memory=save_mem,
+            )
+
+        if body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="INTEL_SYNTHESIZE",
+                title_cn="外部爆款趋势 AI 总结",
+                fn=_syn_work,
+                dedup_key=f"intel_syn:{min_d}:{int(save_mem)}",
+            )
+        return await _run_db_worker(_syn_work)
 
     @app.get("/intel-media/{subpath:path}")
     def api_intel_media(subpath: str, user=Depends(current_user)):

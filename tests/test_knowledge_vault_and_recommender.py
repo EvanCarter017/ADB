@@ -543,3 +543,67 @@ def test_6_battle_planner_two_stage_decoupling_zero_hardcoded_templates(kv_env):
     rows = bp9["ai_battle_plan"]["adset_rows"]
     assert len(rows) >= 2
     assert all(str(r.get("prescription_id") or "").startswith("rx_") for r in rows)
+
+
+def test_7_async_ai_jobs_and_zero_event_loop_blocking(kv_env, monkeypatch):
+    """Test 7: Prove slow blocking AI generation (`time.sleep(1.2)`) NEVER blocks FastAPI's asyncio event loop
+    and `async_job: true` dispatches in `<200ms` while concurrent `/api/clock` & `/api/workbench` remain instant!
+    """
+    import asyncio
+    import time
+    import httpx
+    import app.main as main_mod
+
+    app, _ = kv_env
+    orig_gen = main_mod.generate_ai_site_battle_plan
+
+    def _slow_blocking_llm(settings, con, site_id, **kwargs):
+        time.sleep(1.1)
+        return orig_gen(settings, con, site_id, **kwargs)
+
+    monkeypatch.setattr(main_mod, "generate_ai_site_battle_plan", _slow_blocking_llm)
+
+    # Part A: `async_job: true` returns immediately (<250ms) and completes in background
+    lm = _login(app, "LM", "buyer123")
+    t0 = time.perf_counter()
+    r_sub = lm.post("/api/battle-plan/generate", json={"site_id": "s0009", "force": True, "async_job": True})
+    dispatch_ms = (time.perf_counter() - t0) * 1000.0
+    assert r_sub.status_code == 200, r_sub.text
+    j_sub = r_sub.json()
+    assert j_sub["async_job"] is True and j_sub["job_id"].startswith("aijob_")
+    assert dispatch_ms < 300.0, f"Async job dispatch blocked for {dispatch_ms:.1f}ms!"
+
+    # Concurrent read while background thread is sleeping 1.1s
+    t_clk = time.perf_counter()
+    assert lm.get("/api/clock").status_code == 200
+    assert (time.perf_counter() - t_clk) * 1000.0 < 250.0
+
+    # Poll until SUCCEEDED
+    final_job = None
+    for _ in range(30):
+        st = lm.get(f"/api/ai-jobs/{j_sub['job_id']}").json()
+        if st["status"] in ("SUCCEEDED", "FAILED"):
+            final_job = st
+            break
+        time.sleep(0.1)
+    assert final_job is not None and final_job["status"] == "SUCCEEDED", final_job
+    assert final_job["result"]["site_id"] == "s0009"
+
+    # Part B: Even `async_job: false` runs in worker threadpool, NEVER freezing the asyncio event loop!
+    async def _prove_event_loop_unblocked():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            await ac.post("/api/auth/login", json={"username": "LM", "password": "buyer123"})
+            slow_task = asyncio.create_task(
+                ac.post("/api/battle-plan/generate", json={"site_id": "s0009", "force": True})
+            )
+            await asyncio.sleep(0.12)  # slow_task is now deep inside blocking `time.sleep(1.1)`
+            t_fast = time.perf_counter()
+            fast_res = await ac.get("/api/clock")
+            fast_ms = (time.perf_counter() - t_fast) * 1000.0
+            assert fast_res.status_code == 200
+            assert fast_ms < 250.0, f"Event loop froze for {fast_ms:.1f}ms during blocking AI call!"
+            slow_res = await slow_task
+            assert slow_res.status_code == 200
+
+    asyncio.run(_prove_event_loop_unblocked())

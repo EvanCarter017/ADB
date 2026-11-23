@@ -204,13 +204,89 @@
     `;
   }
 
+  const ACTIVE_BG_AI_JOBS = new Map();
+  let _bgPillTimer = null;
+
+  function _syncFloatingAiPill() {
+    let pill = document.getElementById("ai-bg-floating-pill");
+    if (ACTIVE_BG_AI_JOBS.size === 0) {
+      if (pill) pill.remove();
+      if (_bgPillTimer) {
+        clearInterval(_bgPillTimer);
+        _bgPillTimer = null;
+      }
+      return;
+    }
+    if (!pill) {
+      pill = document.createElement("div");
+      pill.id = "ai-bg-floating-pill";
+      pill.className = "ai-bg-floating-pill";
+      document.body.appendChild(pill);
+    }
+    const jobs = Array.from(ACTIVE_BG_AI_JOBS.values());
+    const topJob = jobs[jobs.length - 1];
+    const sec = ((performance.now() - topJob.startedAt) / 1000).toFixed(1);
+    const cntBadge = jobs.length > 1 ? ` (${jobs.length}项并行)` : "";
+    pill.innerHTML = `
+      <span class="ai-orbit-spinner"></span>
+      <span>后台 AI 异步运行中${cntBadge}：<strong>${esc(topJob.titleCn)}</strong> · ${sec}s（切页操作零阻塞）</span>
+    `;
+    if (!_bgPillTimer) {
+      _bgPillTimer = setInterval(_syncFloatingAiPill, 200);
+    }
+  }
+
+  async function callAiAsync(url, opts = {}, fallbackTitle = "AI 后台推理") {
+    const reqOpts = { ...opts };
+    if (reqOpts.body instanceof FormData) {
+      reqOpts.body.set("async_job", "1");
+    } else if (typeof reqOpts.body === "string") {
+      try {
+        const parsed = JSON.parse(reqOpts.body || "{}");
+        reqOpts.body = JSON.stringify({ ...parsed, async_job: true });
+      } catch (_) {}
+    } else if (!reqOpts.body && (reqOpts.method || "POST").toUpperCase() === "POST") {
+      reqOpts.headers = { ...(reqOpts.headers || {}), "Content-Type": "application/json" };
+      reqOpts.body = JSON.stringify({ async_job: true });
+    }
+
+    const init = await api(url, reqOpts);
+    if (!init || !init.async_job || !init.job_id) {
+      return init;
+    }
+
+    const jobId = init.job_id;
+    ACTIVE_BG_AI_JOBS.set(jobId, {
+      jobId,
+      titleCn: init.title_cn || fallbackTitle,
+      startedAt: performance.now(),
+    });
+    _syncFloatingAiPill();
+
+    try {
+      while (true) {
+        await new Promise(r => setTimeout(r, 750));
+        const st = await api(`/api/ai-jobs/${encodeURIComponent(jobId)}`);
+        if (st.status === "SUCCEEDED") {
+          return st.result;
+        }
+        if (st.status === "FAILED") {
+          throw new Error(st.error || "后台 AI 任务执行失败");
+        }
+      }
+    } finally {
+      ACTIVE_BG_AI_JOBS.delete(jobId);
+      _syncFloatingAiPill();
+    }
+  }
+
   async function withAiLoading(triggerEl, opts, asyncFn) {
     const cfg = typeof opts === "string" ? { label: opts } : (opts || {});
     const btnLabel = cfg.label || "AI 生成中…";
     const stages = Array.isArray(cfg.stages) && cfg.stages.length
       ? cfg.stages
-      : [btnLabel, "大模型正在结合四层知识库推演…", "正在校验业务红线与结构化输出…"];
-    const subHint = cfg.subHint || "请勿重复点击，完成后界面将自动刷新";
+      : [btnLabel, "大模型正在结合四层知识库后台异步推演…", "正在校验业务红线与结构化输出…"];
+    const subHint = cfg.subHint || "后台异步执行中，您可以随时切换其他页面继续操作，完成后自动提醒";
     const btn = triggerEl && triggerEl.tagName ? triggerEl : null;
     if (btn && btn.dataset.aiBusy === "1") return;
 
@@ -1248,19 +1324,20 @@
             label: `AI 生成${rptName}中`,
             stages: [
               `正在汇总 SQL 实盘准账与历史待办兑现率…`,
-              `Gemini 正在撰写${rptName}归因诊断与改进清单…`,
+              `Gemini 正在后台撰写${rptName}归因诊断与改进清单…`,
               `正在落盘归档并刷新个人看板…`,
             ],
           }, async () => {
-            await api("/api/reports/generate", {
+            const tabAtStart = STATE.activeTab;
+            await callAiAsync("/api/reports/generate", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ user_id: h.user_id, report_type: btn.dataset.genRpt }),
-            });
-            toast("AI 报告已按 SQL 准账最新数据重算生成");
+            }, `生成${rptName}`);
+            toast(`✅ AI ${rptName}已按最新准账后台生成完成`);
             const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
             STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
-            renderBuyerCockpit();
+            if (STATE.activeTab === tabAtStart) renderBuyerCockpit();
           });
         } catch (err) { toast(err.message); }
       });
@@ -1335,18 +1412,19 @@
             stages: [
               `正在读取四层进化知识库与 ${sid} 今日瞬时盘面…`,
               `正在锁定跨站排他 80/20 防撞处方槽位…`,
-              `Gemini 4 首席操盘官正在拍板预算分仓与建组指令…`,
+              `Gemini 4 首席操盘官正在后台拍板预算分仓与建组指令…`,
             ],
-            subHint: "综合 L2 经验贝叶斯后验、Cash POAS 与跨站机位排他锁实时推演",
+            subHint: "后台异步推演中，可自由切换其他页面，完成后自动通知",
           }, async () => {
-            await api("/api/battle-plan/generate", {
+            const tabAtStart = STATE.activeTab;
+            await callAiAsync("/api/battle-plan/generate", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ site_id: sid, force: true }),
-            });
+            }, `${sid} 作战方案推演`);
             await refreshWorkbenchData();
-            toast("AI 首席操盘官已完成今日预算与图文作战方案拍板");
-            renderActiveTab();
+            toast(`✅ ${sid} 今日 AI 预算与图文作战方案已在后台拍板完成`);
+            if (STATE.activeTab === tabAtStart) renderActiveTab();
           });
         } catch (err) {
           toast("重算失败：" + err.message);
@@ -1906,16 +1984,16 @@
           stages: [
             "正在提取上传图片 pHash 与视觉构图特征…",
             "正在检索外部同行长寿真图进行同品类对照…",
-            "Gemini 多模态正在拆解优劣元素并撰写改图指令…",
+            "Gemini 多模态正在后台拆解优劣元素并撰写改图指令…",
           ],
-          subHint: "多模态高清切片审图约需 5~15 秒，请稍候",
+          subHint: "后台异步审图中，可随时切换其他页面操作，完成后自动提醒",
         }, async () => {
-          const data = await api("/api/creative-lab/analyze", { method: "POST", body: fd });
+          const data = await callAiAsync("/api/creative-lab/analyze", { method: "POST", body: fd }, "多模态审图拆解");
           STATE.labLastResult = data;
           const h = await api("/api/creative-lab/history");
           STATE.labHistory = h.history || [];
-          toast("解析完成：已标出对错元素、同行真图比对与 AI 改图指令");
-          renderCreativeLab();
+          toast("✅ 审图解析完成：已标出对错元素、同行真图比对与 AI 改图指令");
+          if (STATE.activeTab === "creative_lab") renderCreativeLab();
         });
       } catch (err) {
         toast("解析失败：" + err.message);
@@ -2828,19 +2906,19 @@
             wantAuto ? "体检通过，正在向独立站签发专属 ?cr=Cxxxx 追踪链接…" : "正在输出图文合规诊断与改优建议…",
           ],
         }, async () => {
-          const res = await api("/api/creatives/pre-audit", { method: "POST", body: fd });
+          const res = await callAiAsync("/api/creatives/pre-audit", { method: "POST", body: fd }, "图文预审与签发链接");
           STATE.linkDraftAudit = res;
           if (res.issued_result) {
             STATE.linkIssuedResult = res.issued_result;
             if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
             await refreshWorkbenchData();
-            toast(`已生成独立站投放链接：${res.issued_result.store_cr_code}`);
+            toast(`✅ 已生成独立站投放链接：${res.issued_result.store_cr_code}`);
           } else {
             STATE.linkIssuedResult = null;
             if (res.verdict === "HARD_GATE_BLOCK") toast("触发封号/撞图红线拦截，请修改后重试");
           }
           if (autoInp) autoInp.value = "1";
-          renderIssueLinkPage();
+          if (STATE.activeTab === "issue_link") renderIssueLinkPage();
         });
       } catch (err) {
         if (autoInp) autoInp.value = "1";
@@ -3458,11 +3536,11 @@
     }, 100);
     try {
       const res = await withAiLoading(triggerBtn, { label: "AI 裂变中", bannerHost: false }, () =>
-        api("/api/horse-race/ai-remix-prescriptions", {
+        callAiAsync("/api/horse-race/ai-remix-prescriptions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ seed_global_cr_id: crId }),
-        })
+        }, `各站裂变处方 (${crId})`)
       );
       clearInterval(modalTick);
       const dnaHtml = (res.core_winning_dna || []).map(d => `<div class="small" style="padding:2px 0;">• ${esc(d)}</div>`).join("");
@@ -4098,16 +4176,16 @@
           label: "AI 提炼趋势中",
           stages: [
             "正在聚合全球长寿同行创意簇与承接链路分布…",
-            "Gemini 正在提炼 4 条核心选品与视觉过审打法…",
+            "Gemini 正在后台提炼 4 条核心选品与视觉过审打法…",
           ],
         }, async () => {
-          await api("/api/intel/synthesize", {
+          await callAiAsync("/api/intel/synthesize", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ min_days: 3, save_to_memory: false }),
-          });
-          await reloadGallery();
-          toast("已刷新外部大盘视觉流派与过审打法总结");
+          }, "提炼全球同行趋势");
+          if (STATE.activeTab === "adlib") await reloadGallery();
+          toast("✅ 已刷新外部大盘视觉流派与过审打法总结");
         });
       } catch (err) {
         toast(err.message);
@@ -4120,18 +4198,18 @@
         await withAiLoading(btn, {
           label: "AI 沉淀记忆中",
           stages: [
-            "正在提炼高置信外部趋势并写入团队长期记忆库…",
+            "正在后台提炼高置信外部趋势并写入团队长期记忆库…",
             "正在同步刷新工作台知识上下文…",
           ],
         }, async () => {
-          await api("/api/intel/synthesize", {
+          await callAiAsync("/api/intel/synthesize", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ min_days: 3, save_to_memory: true }),
-          });
+          }, "沉淀外部趋势至全局记忆");
           await refreshWorkbenchData();
-          await reloadGallery();
-          toast("已将最新外部同行趋势沉淀至主管全局记忆库");
+          if (STATE.activeTab === "adlib") await reloadGallery();
+          toast("✅ 已将最新外部同行趋势沉淀至主管全局记忆库");
         });
       } catch (err) { toast(err.message); }
     });
@@ -5188,13 +5266,14 @@
             label: "AI 重评五维中",
             stages: [
               "正在聚合归因规范度、止损纪律与测试产出数据…",
-              "Gemini 正在重算五维情境评分与可执行改进建议…",
+              "Gemini 正在后台重算五维情境评分与可执行改进建议…",
             ],
           }, async () => {
-            await api(`/api/coaching/evaluate/${encodeURIComponent(targetUid)}`, { method: "POST" });
+            const tabAtStart = STATE.activeTab;
+            await callAiAsync(`/api/coaching/evaluate/${encodeURIComponent(targetUid)}`, { method: "POST" }, `五维能力重评 (${targetUid})`);
             await refreshWorkbenchData();
-            toast("已完成投手五维能力 AI 实时重评");
-            renderReviewAndMemoryHub(isAdminView);
+            toast("✅ 已完成投手五维能力 AI 后台实时重评");
+            if (STATE.activeTab === tabAtStart) renderReviewAndMemoryHub(isAdminView);
           });
         } catch (err) { toast("重评失败：" + err.message); }
       });
@@ -6717,16 +6796,17 @@
           stages: [
             "正在扫描全队在投机位排他锁与封禁死户高危皮相…",
             "正在执行 80% 稳健赢家 + 20% 探索钩子分层贝叶斯抽样…",
-            "正在生成不撞车生图指令与本地化三槽位合规文案…",
+            "正在后台生成不撞车生图指令与本地化三槽位合规文案…",
           ],
         }, async () => {
-          STATE.rxBundle = await api("/api/recommendations/generate", {
+          const tabAtStart = STATE.activeTab;
+          STATE.rxBundle = await callAiAsync("/api/recommendations/generate", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ site_id: sid, country_code: STATE.rxCountry || "US", batch_size: 4 }),
-          });
-          toast(`已生成 ${STATE.rxBundle.batch_size} 张跨站防撞处方单（避让占用皮相 ${STATE.rxBundle.occupied_pairs_avoided_count} 组）`);
-          rerenderFn();
+          }, `${sid} 生成 80/20 处方单`);
+          toast(`✅ 已生成 ${STATE.rxBundle.batch_size} 张跨站防撞处方单（避让占用皮相 ${STATE.rxBundle.occupied_pairs_avoided_count} 组）`);
+          if (STATE.activeTab === tabAtStart) rerenderFn();
         });
       } catch (err) {
         toast("生成处方失败：" + err.message);
@@ -6799,14 +6879,15 @@
           bannerHost: bForm,
           stages: [
             "正在本地抹除客户邮箱、电话与西语/英语街道地址…",
-            "Gemini 正在提炼高频成交抗拒点与本地化转化钩子…",
+            "Gemini 正在后台提炼高频成交抗拒点与本地化转化钩子…",
             "正在更新 L2 探索加成并刷新原声金矿…",
           ],
         }, async () => {
-          const res = await api("/api/voc/batch-extract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const tabAtStart = STATE.activeTab;
+          const res = await callAiAsync("/api/voc/batch-extract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, "WhatsApp 原声脱敏提炼");
           STATE.vocData = await api("/api/voc/insights");
-          toast(`批量脱敏提炼完成：新增 ${res.inserted_count} 条客户异议金矿`);
-          rerenderFn();
+          toast(`✅ 批量脱敏提炼完成：新增 ${res.inserted_count} 条客户异议金矿`);
+          if (STATE.activeTab === tabAtStart) rerenderFn();
         });
       } catch (err) { toast("提炼失败：" + err.message); }
     });

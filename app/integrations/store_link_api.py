@@ -30,6 +30,7 @@ import json
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
@@ -335,6 +336,11 @@ def _extract_error_info(resp: httpx.Response) -> tuple[str, str, bool]:
         pass
     txt = (resp.text or "").strip().replace("\n", " ")[:180]
     return f"HTTP {resp.status_code}" + (f": {txt}" if txt else ""), "", False
+
+
+_OPTIONS_CACHE_LOCK = threading.Lock()
+_OPTIONS_TTL_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_OPTIONS_TTL_SEC = 300.0
 
 
 class StoreLinkAPIClient:
@@ -776,13 +782,22 @@ class StoreLinkAPIClient:
         }
 
     # 1. GET /peptide/v1/adbrain/options
-    def get_link_options(self, site_id: str) -> dict[str, Any]:
+    def get_link_options(self, site_id: str, *, use_cache: bool = False) -> dict[str, Any]:
         site = self.reg.get_site(site_id)
         if not site:
             raise ValueError(f"未知站点: {site_id}")
         if not self._is_mock_for_site(site):
+            cache_key = (str(self.settings.db_path), str(site_id), str(site.get("store_api_base_url") or ""))
+            if use_cache:
+                with _OPTIONS_CACHE_LOCK:
+                    hit = _OPTIONS_TTL_CACHE.get(cache_key)
+                    if hit and (time.monotonic() - hit[0]) < _OPTIONS_TTL_SEC:
+                        return dict(hit[1])
             data, _ = self._request_live_bridge(site, "GET", ROUTE_OPTIONS, record_telemetry=False)
-            return self._normalize_live_options(site, data)
+            norm = self._normalize_live_options(site, data)
+            with _OPTIONS_CACHE_LOCK:
+                _OPTIONS_TTL_CACHE[cache_key] = (time.monotonic(), dict(norm))
+            return norm
         return self._default_mock_options(site)
 
     def _build_tracking_url(
