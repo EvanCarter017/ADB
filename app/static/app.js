@@ -6600,53 +6600,10 @@
           </div>
         </div>
       `
-      : `
-        <div class="stage-box">
-          <div class="row-between">
-            <span class="sub-title">${esc(STATE.user.display_name)}的个人长期记忆库</span>
-            <span class="pill-ok">自动沉淀 · ${personalMems.filter(m => m.is_active).length} 条生效</span>
-          </div>
-          <div class="small muted">记录你的强项打法与易错习惯，每次复盘与日报自动结合你的个人风格给出建议。</div>
-          ${personalMems.map(m => `
-            <div class="mem-item ${m.is_active ? "" : "inactive"}">
-              <div class="mem-meta">
-                <div class="chip-row" style="gap:6px;">
-                  <span class="pill-tag">${esc(m.slot_label_cn)}</span>
-                  <span class="small muted">${esc(m.source_label_cn || memSrcLabel(m.source_type))}</span>
-                </div>
-                <button type="button" class="lumi-btn lumi-btn--small" data-toggle-mem="${m.mem_id}" data-next-act="${m.is_active ? "0" : "1"}">${m.is_active ? "停用" : "恢复"}</button>
-              </div>
-              <div style="font-weight:600;">${esc(m.title_cn)}</div>
-              <div class="small muted">${renderSimpleMd(m.content_cn)}</div>
-            </div>
-          `).join("")}
-          <details class="recessed-box" style="margin-top:4px;">
-            <summary class="small muted" style="cursor:pointer;">+ 手动补充一条个人习惯备注</summary>
-            <form id="form-add-personal-mem" style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
-              <select class="input" name="memory_slot">
-                <option value="STRENGTH_ZONE">强项舒适区</option>
-                <option value="HABIT_PITFALL">高频易错习惯</option>
-                <option value="PREFERENCE_STYLE">排期与沟通偏好</option>
-                <option value="ACTIVE_GOAL">当前突破目标</option>
-              </select>
-              <input class="input" name="title_cn" placeholder="一句话标题" required>
-              <input class="input" name="content_cn" placeholder="具体说明" required>
-              <button type="submit" class="lumi-btn lumi-btn--tonal lumi-btn--small">保存备注</button>
-            </form>
-          </details>
-        </div>
-      `;
+      : "";
 
     let proposalHtml = "";
-    if (!isAdminView && lastAi?.memory_proposal) {
-      const mp = lastAi.memory_proposal;
-      proposalHtml = `
-        <div class="recessed-box small" style="border-left:3px solid var(--positive); flex-direction:row; justify-content:space-between; align-items:center;">
-          <span>✓ 本轮结论已自动归档至个人记忆库：<strong>${esc(mp.title_cn)}</strong></span>
-          <span class="pill-ok">${esc(mp.slot_label_cn || "已归档")}</span>
-        </div>
-      `;
-    } else if (isAdminView && calStatus.ready_for_auto_tuning && lastAi?.rule_proposal) {
+    if (isAdminView && calStatus.ready_for_auto_tuning && lastAi?.rule_proposal) {
       const rp = lastAi.rule_proposal;
       proposalHtml = `
         <div class="proposal-box">
@@ -6660,7 +6617,7 @@
     }
 
     main.innerHTML = `
-      <div class="split-grid" style="align-items:start;">
+      <div class="${isAdminView ? "split-grid" : ""}" style="${isAdminView ? "align-items:start;" : ""}">
         <!-- Left: Active Multi-Turn Review Chat -->
         <div class="stage-box">
           <div class="row-between">
@@ -6709,14 +6666,14 @@
                 ` : ""}
               </div>
             `).join("") : `
-              <div class="recessed-box small muted">点击上方推荐问题、点击右上角【今日站会督办雷达】异常项一键拆解，或在下方直接输入问题。</div>
+              <div class="recessed-box small muted">${isAdminView ? "点击上方推荐问题或右侧异常项一键拆解，或在下方直接输入问题。" : "点击上方推荐问题快速复盘，或在下方直接提问。"}</div>
             `}
           </div>
 
           ${proposalHtml}
 
           <form id="form-review-ask" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            <input class="input" style="flex:1; min-width:220px;" name="question" placeholder="${sess ? "继续追问…" : "输入问题（如：各投手近期短板与待办兑现率对比）"}" required>
+            <input class="input" style="flex:1; min-width:220px;" name="question" placeholder="${sess ? "继续追问…" : (isAdminView ? "输入问题（如：各投手近期短板与待办兑现率对比）" : "输入复盘问题（如：哪条素材最值得加预算、漏斗卡在哪）")}" required>
             <select id="sel-ask-mode" class="input" style="width:auto; padding:7px 10px; font-size:12px;">
               <option value="fast" ${STATE.reviewAskMode === "fast" ? "selected" : ""}>极速</option>
               <option value="deep" ${STATE.reviewAskMode !== "fast" ? "selected" : ""}>深度</option>
