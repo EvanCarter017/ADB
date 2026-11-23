@@ -1746,8 +1746,8 @@
           ${blueprints.map(renderSiteActionPlan).join("")}
         </div>
 
-        <!-- Right Sticky Utility Rail: CSV Upload + WhatsApp VoC -->
-        <div class="bento-stack bento-sticky">
+        <!-- Right Utility Rail: CSV Upload + WhatsApp VoC -->
+        <div class="bento-stack">
           <div class="stage-box" style="gap:10px;">
             <div class="row-between" style="flex-wrap:wrap; gap:6px;">
               <h2 class="section-title" style="margin:0;">📤 上传昨日 Meta CSV</h2>
@@ -1996,7 +1996,7 @@
       </div>
 
       <div class="bento-side-main">
-        <form id="form-creative-lab" class="stage-box bento-sticky">
+        <form id="form-creative-lab" class="stage-box">
           ${stagedExt ? `
             <div class="proposal-box" style="display:flex; gap:10px; align-items:center;">
               ${stagedExt.has_image ? `<img src="${esc(stagedExt.image_data_uri)}" style="width:68px; height:68px; object-fit:cover; border-radius:8px; border:1px solid #cbd5e1;">` : ""}
@@ -2723,7 +2723,7 @@
           </div>
         </form>
 
-        <div class="stage-box bento-sticky">
+        <div class="stage-box">
           <span class="sub-title">本次生成的投放链接 & Meta 粘贴核对清单</span>
 
           ${curOpts.bridge_error_cn ? `<div class="banner-err small"><strong>⚠️ 独立站接口拉取异常：</strong>${esc(curOpts.bridge_error_cn)}（线上站严禁本地伪造假编号，请排查网络后重试）</div>` : ""}
@@ -4114,7 +4114,7 @@
           </div>
         ` : ""}
 
-        <div class="stage-box ${plans.length ? "bento-sticky" : ""}">
+        <div class="stage-box">
           <div class="row-between">
             <span class="sub-title">盘中异常巡检快照</span>
             <span class="pill-muted">${intra.ready_for_diff ? `对比批次 ${esc(intra.prev_batch?.batch_id)} → ${esc(intra.latest_batch?.batch_id)}` : "待上传盘中快照"}</span>
@@ -6671,7 +6671,7 @@
     main.innerHTML = `
       <div class="${isAdminView ? "bento-main-side" : "bento-chat-growth"}">
         <!-- Left: Active Multi-Turn Review Chat -->
-        <div class="stage-box bento-sticky">
+        <div class="stage-box">
           <div class="row-between">
             <span class="sub-title">实盘复盘对话</span>
             <div class="chip-row">
