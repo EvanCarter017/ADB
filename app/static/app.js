@@ -8256,78 +8256,73 @@
     const curTab = STATE.vocTab || "quick";
 
     return `
-      <details class="stage-box" style="gap:10px;">
-        <summary style="cursor:pointer; list-style:none;">
-          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
-            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-              <h2 class="section-title" style="margin:0;">💬 客户原声录入</h2>
-              <span class="pill-muted">${items.length} 条</span>
-            </div>
-            <span class="small muted">WhatsApp 脱敏提炼 ▾</span>
+      <div class="stage-box" style="gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <h2 class="section-title" style="margin:0;">💬 客户原声录入</h2>
+            <span class="pill-muted">${items.length} 条</span>
           </div>
-        </summary>
-
-        <div style="display:flex; flex-direction:column; gap:10px; margin-top:10px;">
-          <div class="lumi-segmented-group" style="align-self:flex-start;">
-            <button type="button" class="lumi-segmented-btn ${curTab === "quick" ? "is-active" : ""}" data-voc-tab="quick">随手记</button>
-            <button type="button" class="lumi-segmented-btn ${curTab === "batch" ? "is-active" : ""}" data-voc-tab="batch">聊天记录批量提炼</button>
+          <div class="lumi-segmented-group" style="margin:0;">
+            <button type="button" class="lumi-segmented-btn ${curTab === "quick" ? "is-active" : ""}" data-voc-tab="quick" style="padding:4px 10px; font-size:12px;">随手记</button>
+            <button type="button" class="lumi-segmented-btn ${curTab === "batch" ? "is-active" : ""}" data-voc-tab="batch" style="padding:4px 10px; font-size:12px;">批量提炼</button>
           </div>
+        </div>
 
-          ${curTab === "quick" ? `
-            <form id="form-voc-quick" class="recessed-box" style="gap:8px;">
-              <input type="hidden" name="site_id" value="${esc(siteId || "")}">
-              <div class="form-grid">
-                <div class="field">
-                  <label>市场</label>
-                  <select class="input" name="country_code">
-                    <option value="US">美国 (US)</option>
-                    <option value="PR">波多黎各 (PR)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>顾虑分类</label>
-                  <select class="input" name="objection_category">
-                    ${cats.map(c => `<option value="${esc(c.code)}">${esc(c.label_cn)}</option>`).join("")}
-                  </select>
-                </div>
-                <div class="field">
-                  <label>挽回单数</label>
-                  <input class="input" type="number" min="0" name="rescued_paid_orders_cnt" value="0">
-                </div>
-              </div>
-              <div class="form-grid">
-                <div class="field">
-                  <label>客户原话 *</label>
-                  <input class="input" name="customer_raw_quote" placeholder="例：Do you charge extra shipping to Puerto Rico?" required>
-                </div>
-                <div class="field">
-                  <label>有效回复</label>
-                  <input class="input" name="winning_rebuttal_text" placeholder="例：Flat-rate 5-8 day shipping, zero island surcharges.">
-                </div>
-              </div>
-              <button type="submit" class="lumi-btn lumi-btn--accent lumi-btn--small" style="align-self:flex-start;">+ 录入原声</button>
-            </form>
-          ` : `
-            <form id="form-voc-batch" class="recessed-box" style="gap:8px;">
-              <input type="hidden" name="site_id" value="${esc(siteId || "")}">
-              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-                <span class="small muted">粘贴对话，入库前自动剥离电话/邮箱/地址</span>
-                <select class="input" name="country_code" style="width:auto; padding:4px 10px;">
+        ${curTab === "quick" ? `
+          <form id="form-voc-quick" class="recessed-box" style="gap:8px;">
+            <input type="hidden" name="site_id" value="${esc(siteId || "")}">
+            <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(72px,0.65fr); gap:8px;">
+              <div class="field">
+                <label>市场</label>
+                <select class="input" name="country_code">
                   <option value="US">美国 (US)</option>
                   <option value="PR">波多黎各 (PR)</option>
                 </select>
               </div>
-              <textarea class="input" name="raw_transcript" rows="3" placeholder="粘贴客户与客服对话片段…" required></textarea>
-              <button type="submit" class="lumi-btn lumi-btn--accent lumi-btn--small" style="align-self:flex-start;">自动脱敏并提炼</button>
-            </form>
-          `}
+              <div class="field">
+                <label>顾虑分类</label>
+                <select class="input" name="objection_category">
+                  ${cats.map(c => `<option value="${esc(c.code)}">${esc(c.label_cn)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label>挽回单数</label>
+                <input class="input" type="number" min="0" name="rescued_paid_orders_cnt" value="0">
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px;">
+              <div class="field">
+                <label>客户原话 *</label>
+                <input class="input" name="customer_raw_quote" placeholder="例：Do you charge extra shipping to Puerto Rico?" required>
+              </div>
+              <div class="field">
+                <label>有效回复</label>
+                <input class="input" name="winning_rebuttal_text" placeholder="例：Flat-rate 5-8 day shipping, zero island surcharges.">
+              </div>
+            </div>
+            <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:34px;">+ 录入原声</button>
+          </form>
+        ` : `
+          <form id="form-voc-batch" class="recessed-box" style="gap:8px;">
+            <input type="hidden" name="site_id" value="${esc(siteId || "")}">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <span class="small muted">粘贴对话，入库前自动剥离电话/邮箱/地址</span>
+              <select class="input" name="country_code" style="width:auto; padding:4px 10px;">
+                <option value="US">美国 (US)</option>
+                <option value="PR">波多黎各 (PR)</option>
+              </select>
+            </div>
+            <textarea class="input" name="raw_transcript" rows="3" placeholder="粘贴客户与客服对话片段…" required></textarea>
+            <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:34px;">自动脱敏并提炼</button>
+          </form>
+        `}
 
-          ${items.length ? `
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>市场</th><th>分类</th><th>客户原话</th><th>钩子</th><th>频次</th><th>操作</th></tr></thead>
-                <tbody>
-                  ${items.slice(0, 8).map(v => `
+        ${items.length ? `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>市场</th><th>分类</th><th>客户原话</th><th>钩子</th><th>频次</th><th>操作</th></tr></thead>
+              <tbody>
+                ${items.slice(0, 8).map(v => `
                   <tr>
                     <td><span class="pill-tag">${esc(v.country_code)}</span></td>
                     <td class="small"><strong>${esc(v.category_label_cn || v.objection_category)}</strong></td>
@@ -8344,8 +8339,7 @@
             </table>
           </div>
         ` : ""}
-        </div>
-      </details>
+      </div>
     `;
   }
 
