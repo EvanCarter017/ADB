@@ -108,29 +108,29 @@
   };
 
   const ADMIN_TABS = [
-    { key: "overview", label: "全盘数据总览" },
-    { key: "creatives_sku", label: "全队素材与行情选品" },
-    { key: "adlib", label: "📚 外部素材库" },
-    { key: "creative_lab", label: "素材解析与改优" },
-    { key: "knowledge_vault", label: "🧠 四层知识库与进化中心" },
-    { key: "review_rules", label: "全盘复盘与规则进化" },
-    { key: "config", label: "系统与货盘配置" },
+    { key: "overview", icon: "📊", label: "全盘数据总览" },
+    { key: "creatives_sku", icon: "🏆", label: "全队素材与选品" },
+    { key: "adlib", icon: "📚", label: "外部素材库" },
+    { key: "creative_lab", icon: "🔍", label: "素材解析与改优" },
+    { key: "knowledge_vault", icon: "🧠", label: "知识库进化中心" },
+    { key: "review_rules", icon: "📝", label: "全盘复盘与规则" },
+    { key: "config", icon: "⚙️", label: "系统与货盘配置" },
   ];
 
   const TECH_TABS = [
-    { key: "tech_scrapers", label: "🔧 采集管道与密钥运维" },
-    { key: "tech_ai", label: "🤖 OpenAI 引擎配置" },
-    { key: "tech_health", label: "🩺 站点导入与埋点健康度" },
+    { key: "tech_scrapers", icon: "🔧", label: "采集管道运维" },
+    { key: "tech_ai", icon: "🤖", label: "AI 引擎配置" },
+    { key: "tech_health", icon: "🩺", label: "站点与埋点健康" },
   ];
 
   const BUYER_TABS = [
-    { key: "my_cockpit", label: "我的个人数据看板" },
-    { key: "today_tasks", label: "今日上传与任务指引" },
-    { key: "adlib", label: "📚 外部素材库" },
-    { key: "creative_lab", label: "素材解析与改优" },
-    { key: "issue_link", label: "生成投放链接" },
-    { key: "campaigns_creatives", label: "计划与素材表现" },
-    { key: "my_review_growth", label: "个人复盘与成长诊断" },
+    { key: "my_cockpit", icon: "📊", label: "个人数据看板" },
+    { key: "today_tasks", icon: "🎯", label: "今日任务指引" },
+    { key: "adlib", icon: "📚", label: "外部素材库" },
+    { key: "creative_lab", icon: "🔍", label: "素材解析改优" },
+    { key: "issue_link", icon: "🔗", label: "生成投放链接" },
+    { key: "campaigns_creatives", icon: "🏁", label: "计划与赛马表现" },
+    { key: "my_review_growth", icon: "📝", label: "复盘与成长诊断" },
   ];
 
   // ---- Utilities ----
@@ -752,7 +752,10 @@
     }
     const wrap = document.getElementById("nav-tabs");
     wrap.innerHTML = tabs.map(t => `
-      <button type="button" class="nav-tab ${STATE.activeTab === t.key ? "is-active" : ""}" data-tab="${t.key}">${esc(t.label)}</button>
+      <button type="button" class="nav-tab ${STATE.activeTab === t.key ? "is-active" : ""}" data-tab="${t.key}" title="${esc(t.label)}">
+        <span class="nav-tab-icon">${esc(t.icon || "•")}</span>
+        <span class="nav-tab-label">${esc(t.label)}</span>
+      </button>
     `).join("");
     wrap.querySelectorAll("[data-tab]").forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -8790,6 +8793,17 @@
       errEl.textContent = err.message;
       errEl.classList.remove("is-hidden");
     }
+  });
+
+  const _appBodyEl = document.getElementById("app-body");
+  if (_appBodyEl && localStorage.getItem("adbrain_sidebar_collapsed") === "1") {
+    _appBodyEl.classList.add("is-sidebar-collapsed");
+  }
+  document.getElementById("btn-toggle-sidebar")?.addEventListener("click", () => {
+    const bodyEl = document.getElementById("app-body");
+    if (!bodyEl) return;
+    const collapsed = bodyEl.classList.toggle("is-sidebar-collapsed");
+    localStorage.setItem("adbrain_sidebar_collapsed", collapsed ? "1" : "0");
   });
 
   document.getElementById("btn-logout").addEventListener("click", async () => {

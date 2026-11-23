@@ -169,31 +169,92 @@ a { color: var(--primary); text-decoration: none; }
 .clock-capsule .pt-strong { font-weight: 600; color: var(--primary); }
 .clock-capsule .sep { color: var(--stroke-strong); }
 
-.nav-ribbon {
+.sidebar-toggle-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--stroke-default);
   background: var(--surface-bright);
-  border-bottom: 1px solid var(--stroke-default);
-  padding: 8px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+  transition: all 0.15s ease;
 }
+.sidebar-toggle-btn:hover {
+  background: var(--surface-dim);
+  color: var(--on-surface);
+}
+
+.app-body {
+  display: flex;
+  align-items: flex-start;
+  min-height: calc(100vh - 53px);
+}
+
+.app-sidebar {
+  width: 204px;
+  flex-shrink: 0;
+  position: sticky;
+  top: 53px;
+  height: calc(100vh - 53px);
+  overflow-y: auto;
+  background: var(--surface-bright);
+  border-right: 1px solid var(--stroke-default);
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  transition: width 0.18s ease, padding 0.18s ease;
+}
+.app-body.is-sidebar-collapsed .app-sidebar {
+  width: 58px;
+  padding: 12px 7px;
+}
+.app-body.is-sidebar-collapsed .nav-tab-label,
+.app-body.is-sidebar-collapsed .sidebar-footer {
+  display: none;
+}
+.app-body.is-sidebar-collapsed .nav-tab {
+  justify-content: center;
+  padding: 9px 0;
+}
+
 .nav-tabs {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-direction: column;
+  gap: 4px;
 }
 .nav-tab {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
   border: 1px solid transparent;
   background: transparent;
   color: var(--on-surface-variant);
-  padding: 7px 14px;
-  border-radius: var(--r-full);
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition: all 0.15s ease;
+}
+.nav-tab-icon {
+  font-size: 15px;
+  line-height: 1;
+  flex-shrink: 0;
+  width: 18px;
+  text-align: center;
+}
+.nav-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .nav-tab:hover { background: var(--surface-dim); color: var(--on-surface); }
 .nav-tab.is-active {
@@ -202,14 +263,56 @@ a { color: var(--primary); text-decoration: none; }
   border-color: var(--accent-border);
   font-weight: 600;
 }
+.sidebar-footer {
+  padding: 8px 10px;
+  border-top: 1px dashed var(--stroke-default);
+  line-height: 1.45;
+}
 
 .app-main {
-  max-width: 1400px;
+  flex: 1;
+  min-width: 0;
+  max-width: 1460px;
   margin: 0 auto;
-  padding: 18px 20px 60px;
+  padding: 16px 20px 60px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+}
+
+@media (max-width: 860px) {
+  .app-body {
+    flex-direction: column;
+  }
+  .app-sidebar,
+  .app-body.is-sidebar-collapsed .app-sidebar {
+    position: static;
+    width: 100%;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--stroke-default);
+    padding: 8px 12px;
+  }
+  .app-body.is-sidebar-collapsed .nav-tab-label {
+    display: inline;
+  }
+  .nav-tabs {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .nav-tab,
+  .app-body.is-sidebar-collapsed .nav-tab {
+    width: auto;
+    padding: 7px 12px;
+  }
+  .sidebar-footer {
+    display: none;
+  }
+  .app-main {
+    width: 100%;
+    padding: 14px 12px 48px;
+  }
 }
 
 /* ---- Core Card & Surface Components (from ad_brain_v3_1.html) ---- */
