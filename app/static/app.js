@@ -406,17 +406,48 @@
     return `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-evid="${id}">${esc(label)}</button>`;
   }
 
-  function copyText(text) {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(() => toast("已复制到剪贴板"));
-    } else {
+  function _flashCopyBtnState(btn) {
+    if (!btn || !(btn instanceof HTMLElement)) return;
+    if (!btn.dataset.origLabel) {
+      btn.dataset.origLabel = btn.textContent || "复制";
+    }
+    if (btn._copyResetTimer) {
+      clearTimeout(btn._copyResetTimer);
+    }
+    btn.textContent = "✅ 已复制";
+    btn.style.background = "rgba(22, 163, 74, 0.14)";
+    btn.style.color = "#15803d";
+    btn.style.borderColor = "rgba(22, 163, 74, 0.45)";
+    btn._copyResetTimer = setTimeout(() => {
+      btn.textContent = btn.dataset.origLabel || "复制";
+      btn.style.background = "";
+      btn.style.color = "";
+      btn.style.borderColor = "";
+      btn._copyResetTimer = null;
+    }, 2200);
+  }
+
+  function copyText(text, triggerBtn = null) {
+    const _fallbackCopy = () => {
       const ta = document.createElement("textarea");
       ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
       document.execCommand("copy");
       ta.remove();
+      _flashCopyBtnState(triggerBtn);
       toast("已复制到剪贴板");
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(() => {
+        _flashCopyBtnState(triggerBtn);
+        toast("已复制到剪贴板");
+      }).catch(_fallbackCopy);
+    } else {
+      _fallbackCopy();
     }
   }
 
@@ -3659,20 +3690,20 @@
               </div>
             </div>
             <div class="small muted">${esc(p.layout_guardrail)}</div>
-            <div class="grid-2" style="gap:10px;">
-              <div class="stage-box" style="padding:10px; gap:6px;">
-                <div class="row-between">
-                  <strong class="small">独立文生图英文商业海报指令（严禁传原图，直发 GPT/Gemini）</strong>
-                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(p.image_gen_prompt_en || p.image_prompt)}">复制生图指令</button>
+            <div class="stage-box" style="padding:10px; gap:8px;">
+              <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                <div class="small">
+                  <strong>🎨 独立文生图商业海报指令</strong>
+                  <span class="muted">（已按本站排他机位生成 · 严禁传原图，复制直发 ChatGPT / Gemini）</span>
                 </div>
-                <div class="small mono" style="white-space:pre-wrap; line-height:1.5; max-height:190px; overflow:auto;">${esc(p.image_gen_prompt_en || p.image_prompt)}</div>
+                <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(p.image_gen_prompt_en || p.image_prompt)}">📋 复制生图指令</button>
               </div>
-              <div class="stage-box" style="padding:10px; gap:6px;">
-                <div class="row-between">
+              <div style="border-top:1px dashed var(--stroke-default); padding-top:8px;">
+                <div class="row-between" style="margin-bottom:4px;">
                   <strong class="small">目标站专属三槽位英文文案（已换本站品牌与真实促销）</strong>
-                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(fullCopyTxt)}">复制全套文案</button>
+                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(fullCopyTxt)}">📋 复制全套文案</button>
                 </div>
-                <div class="small mono" style="white-space:pre-wrap; line-height:1.5; max-height:190px; overflow:auto;">${esc(cp.primary_text || p.ad_copy || "")}\n\nHeadline: ${esc(cp.headline || "")}\nDesc: ${esc(cp.description || "")}</div>
+                <div class="small mono" style="white-space:pre-wrap; line-height:1.5; max-height:140px; overflow:auto;">${esc(cp.primary_text || p.ad_copy || "")}\n\nHeadline: ${esc(cp.headline || "")}\nDesc: ${esc(cp.description || "")}</div>
               </div>
             </div>
           </div>
@@ -3718,16 +3749,18 @@
                 <div class="small mono" style="white-space:pre-wrap; background:rgba(15,23,42,0.04); padding:8px; border-radius:6px; max-height:130px; overflow:auto;">${esc(prPack.primary_text || "")}\nHeadline: ${esc(prPack.headline || "")}</div>
               </div>
 
-              <div class="recessed-box" style="gap:6px;">
-                <div class="row-between" style="flex-wrap:wrap; gap:6px;">
-                  <strong class="small">♻️ 同站单变量防疲劳衍生（新机位接力）</strong>
-                  <div class="chip-row">
-                    <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(deriv.image_gen_prompt_en || "")}">复制生图指令</button>
-                    <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" id="btn-dispatch-same-deriv">采用衍生单去领新 C 码 →</button>
+              <div class="recessed-box" style="gap:8px; justify-content:space-between;">
+                <div>
+                  <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                    <strong class="small">♻️ 同站单变量防疲劳衍生（新机位接力）</strong>
+                    <span class="pill-ok">生图指令已就绪</span>
                   </div>
+                  <div class="small muted" style="margin-top:4px; line-height:1.55;">${esc(deriv.rationale_cn || "")}（锁定：${esc(derivSkin.camera_angle_cn || "")} + ${esc(derivSkin.scene_carrier_cn || "")}）</div>
                 </div>
-                <div class="small muted">${esc(deriv.rationale_cn || "")}（锁定：${esc(derivSkin.camera_angle_cn || "")} + ${esc(derivSkin.scene_carrier_cn || "")}）</div>
-                <div class="small mono" style="white-space:pre-wrap; background:rgba(15,23,42,0.04); padding:8px; border-radius:6px; max-height:130px; overflow:auto;">${esc(deriv.image_gen_prompt_en || "")}</div>
+                <div class="chip-row" style="margin-top:4px;">
+                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-rx-copy="${esc(deriv.image_gen_prompt_en || "")}">📋 复制生图指令</button>
+                  <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" id="btn-dispatch-same-deriv">采用衍生单去领新 C 码 →</button>
+                </div>
               </div>
             </div>
           </div>
@@ -3752,7 +3785,7 @@
       `;
 
       bodyEl.querySelectorAll("[data-rx-copy]").forEach(btn => {
-        btn.addEventListener("click", () => copyText(btn.dataset.rxCopy || ""));
+        btn.addEventListener("click", () => copyText(btn.dataset.rxCopy || "", btn));
       });
 
       document.getElementById("btn-modal-promote-postid")?.addEventListener("click", () => {
@@ -8157,17 +8190,20 @@
                     ${bullets.map(b => `<div class="muted">• ${esc(b)}</div>`).join("")}
                   </div>
 
+                  <div class="row-between" style="padding:7px 10px; border-radius:8px; background:rgba(15,23,42,0.04); border:1px solid var(--stroke-default); gap:8px; flex-wrap:wrap;">
+                    <div class="small">
+                      <strong>🎨 AI 生图英文提示词</strong>
+                      <span class="muted">（1:1 商业海报 · 直投 ChatGPT / Gemini）</span>
+                    </div>
+                    <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-rx-txt="${esc(rx.image_gen_prompt_en || "")}">📋 复制生图指令</button>
+                  </div>
+
                   <details class="small">
-                    <summary style="cursor:pointer; color:var(--primary); font-weight:600;">展开 AI 生图英文指令 & 分市场三槽位文案包</summary>
+                    <summary style="cursor:pointer; color:var(--primary); font-weight:600;">展开分市场三槽位直购文案（${esc(rx.country_code)}）</summary>
                     <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
                       <div class="row-between">
-                        <strong>英文 1:1 商业广告海报生图提示词（直投 ChatGPT / Gemini）：</strong>
-                        <button type="button" class="lumi-btn lumi-btn--small" data-copy-rx-txt="${esc(rx.image_gen_prompt_en || "")}">复制生图指令</button>
-                      </div>
-                      <div class="mono" style="background:rgba(15,23,42,0.05); padding:8px 10px; border-radius:6px; white-space:pre-wrap; line-height:1.55; word-break:break-word;">${esc(rx.image_gen_prompt_en || "")}</div>
-                      <div class="row-between" style="margin-top:4px;">
-                        <strong>三槽位直购文案（${esc(rx.country_code)}）：</strong>
-                        <button type="button" class="lumi-btn lumi-btn--small" data-copy-rx-txt="${esc(`Primary: ${cp.primary_text || ""}\nHeadline: ${cp.headline || ""}\nDescription: ${cp.description || ""}`)}">复制全套文案</button>
+                        <strong>三槽位文案（${esc(rx.country_code)}）：</strong>
+                        <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-rx-txt="${esc(`Primary: ${cp.primary_text || ""}\nHeadline: ${cp.headline || ""}\nDescription: ${cp.description || ""}`)}">📋 复制全套文案</button>
                       </div>
                       <div style="white-space:pre-wrap;"><strong>正文：</strong>${esc(cp.primary_text || "")}</div>
                       <div><strong>标题：</strong>${esc(cp.headline || "")}</div>
@@ -8294,7 +8330,7 @@
 
   function bindPrescriptionAndVocEvents(root, siteId, rerenderFn) {
     root.querySelectorAll("[data-copy-rx-txt]").forEach(btn => {
-      btn.addEventListener("click", () => copyText(btn.dataset.copyRxTxt));
+      btn.addEventListener("click", () => copyText(btn.dataset.copyRxTxt, btn));
     });
 
     root.querySelector("#sel-rx-country")?.addEventListener("change", async e => {
