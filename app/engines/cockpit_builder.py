@@ -144,42 +144,42 @@ def build_buyer_cockpit(
     kpis = [
         {
             "key": "spend",
-            "label": "今日实时花费" if rk == "today_pt" else ("本月累计总花费" if rk == "month_pt" else "区间个人总花费"),
+            "label": "今日广告花费" if rk == "today_pt" else ("本月广告花费" if rk == "month_pt" else "近 7 天广告花费"),
             "value": f"${total_spend:,.2f}",
             "raw_value": total_spend,
-            "sub_text": f"今日站点上限 ${total_site_cap:g} · 剩余可用 ${budget_rem:g}" + (" · 0 超支" if today_sp <= total_site_cap else " · ⚠️ 接近上限"),
+            "sub_text": f"今日预算上限 ${total_site_cap:g} · 还能花 ${budget_rem:g}" + ("" if today_sp <= total_site_cap else " · ⚠️ 接近上限"),
             "status": "ok" if today_sp <= total_site_cap else "warn",
         },
         {
             "key": "paid_orders",
-            "label": "实际付款单数",
+            "label": "实际成交单数",
             "value": f"{paid_n} 单",
             "raw_value": paid_n,
-            "sub_text": f"另有发起结账未付款 {unpaid_uniq_users} 人 + 有效批发询盘 {wa_leads} 人",
+            "sub_text": f"还有 {unpaid_uniq_users} 人填单未付款 · {wa_leads} 人加 WhatsApp 询价",
             "status": "ok" if paid_n > 0 else "neutral",
         },
         {
             "key": "avg_cpa",
-            "label": "个人单均付款成本",
-            "value": f"${avg_paid_cpa:.1f}" if avg_paid_cpa is not None else ("待导消耗" if paid_n > 0 else "暂无实付"),
+            "label": "平均每单广告费",
+            "value": f"${avg_paid_cpa:.1f}" if avg_paid_cpa is not None else ("待传报表" if paid_n > 0 else "暂无成交"),
             "raw_value": avg_paid_cpa,
             "sub_text": (
-                f"比保本线(${be_cpa:.0f})省 ${cpa_delta:.1f}/单"
+                f"比保本线(${be_cpa:.0f})每单多赚 ${cpa_delta:.1f}"
                 if (cpa_delta is not None and cpa_delta >= 0)
                 else (
-                    f"超保本线(${be_cpa:.0f}) ${abs(cpa_delta):.1f}/单"
+                    f"超出保本线(${be_cpa:.0f}) ${abs(cpa_delta):.1f}/单"
                     if cpa_delta is not None
-                    else (f"站内已实付 {paid_n} 单 · 上传花费表后自动算单均成本" if paid_n > 0 else f"目标国参考保本线 ${be_cpa:.0f}/单")
+                    else (f"已有 {paid_n} 单成交 · 上传报表后自动算每单广告费" if paid_n > 0 else f"控制在 ${be_cpa:.0f}/单以内即盈利")
                 )
             ),
             "status": "ok" if (cpa_delta is not None and cpa_delta >= 0) else ("err" if cpa_delta is not None else "neutral"),
         },
         {
             "key": "growth_score",
-            "label": "个人综合成长分",
+            "label": "综合表现分",
             "value": f"{latest_score:.0f} 分",
             "raw_value": latest_score,
-            "sub_text": f"较上次评估 {'+' if score_delta >= 0 else ''}{score_delta:g} 分（点击下方查看高低因解读）",
+            "sub_text": f"较上次 {'+' if score_delta >= 0 else ''}{score_delta:g} 分 · 去左侧【复盘与成长诊断】看详情",
             "status": "ok" if score_delta >= 0 else "warn",
         },
     ]
@@ -254,61 +254,61 @@ def build_buyer_cockpit(
         visits_count: int | None = 0
         visits_rate_label = "暂无数据"
         visits_bar_pct = 0
-        visits_tip = "当前时间区间暂无广告流量数据，导表同步后自动统计"
+        visits_tip = "当前时间段暂无广告数据，上传报表后自动显示"
 
-        chk_rate_label = "待导流量数据" if uniq_checkout_users > 0 else "暂无数据"
+        chk_rate_label = "待传报表" if uniq_checkout_users > 0 else "暂无数据"
         chk_bar_pct = 0
-        chk_tip = "当前时间区间暂无广告流量数据，导表同步后自动统计"
+        chk_tip = "当前时间段暂无广告数据，上传报表后自动显示"
     elif is_legacy_only_traffic:
         visits_count = None
-        visits_rate_label = "未绑探针（老站基线）"
+        visits_rate_label = "老网站暂未统计"
         visits_bar_pct = 0
-        visits_tip = "未绑探针（老站基线）：缺失探针不计 0%，不拉低漏斗均值"
+        visits_tip = "历史老网站未统计进站人数，不拉低平均值"
 
-        chk_rate_label = "未绑探针（老站基线）"
+        chk_rate_label = "老网站暂未统计"
         chk_bar_pct = 0
-        chk_tip = "老站基线按实付订单计，缺失探针不计入进站结账率分母"
+        chk_tip = "历史老网站按实付订单统计"
     else:
         visits_count = clean_lpv
-        visits_rate_label = f"洁净进站率 {visit_pct:.1f}%"
+        visits_rate_label = f"打开率 {visit_pct:.1f}%"
         visits_bar_pct = max(8, min(100, int(round(visit_pct)))) if clean_lpv > 0 else 0
         visits_tip = (
-            "进站率 <75% 属于链路/斗篷排障信号，严禁盲目砍广告，请先排查落地页加载与斗篷规则"
+            "打开率偏低，先别急着关广告，找技术排查网页打开速度"
             if weakest_key == "visits"
-            else "进站链路正常"
+            else "网页打开正常"
         )
 
         if visit_to_chk_pct is not None:
-            chk_rate_label = f"进站结账率 {visit_to_chk_pct:.1f}%"
+            chk_rate_label = f"结账率 {visit_to_chk_pct:.1f}%"
             chk_bar_pct = max(8, min(100, int(round(min(100.0, visit_to_chk_pct * 5.0))))) if uniq_checkout_users > 0 else 0
             chk_tip = (
-                "当前最薄弱环节：进了网站但很少发起结账，建议强化透明阶梯价与质检背书"
+                "点进来的人多，但很少去结账，建议检查价格或换更有吸引力的图"
                 if weakest_key == "checkouts"
-                else "进站转化健康"
+                else "进站结账正常"
             )
         else:
-            chk_rate_label = "暂无进站样本"
+            chk_rate_label = "暂无进站人数"
             chk_bar_pct = 0
-            chk_tip = "当前区间尚无有效进站样本，暂不计算进站结账率"
+            chk_tip = "当前区间尚无有效进站人数"
 
     four_step_funnel = [
         {
             "step_key": "clicks",
-            "title_cn": "1. 广告链接点击",
+            "title_cn": "1. 看到广告点进来",
             "count": total_clicks,
             "unit_cn": "次",
-            "rate_label_cn": f"点击率 {ctr_pct:.2f}%" if total_impr > 0 else "暂无流量数据",
+            "rate_label_cn": f"点击率 {ctr_pct:.2f}%" if total_impr > 0 else "暂无数据",
             "bar_pct": 100 if has_traffic else 0,
             "is_weakest": weakest_key == "clicks",
             "tip_cn": (
-                "当前时间区间暂无广告流量数据，导表同步后自动统计"
+                "当前时间段暂无广告数据，上传报表后自动显示"
                 if not has_traffic
-                else ("点击率偏低说明首图构图或前两行钩子不够吸引人" if weakest_key == "clicks" else "前端吸引力正常")
+                else ("点广告的人偏少，建议换更吸睛的新图" if weakest_key == "clicks" else "图片吸引力正常")
             ),
         },
         {
             "step_key": "visits",
-            "title_cn": "2. 成功打开网页（洁净进站率）",
+            "title_cn": "2. 成功打开网站",
             "count": visits_count,
             "unit_cn": "人",
             "rate_label_cn": visits_rate_label,
@@ -318,7 +318,7 @@ def build_buyer_cockpit(
         },
         {
             "step_key": "checkouts",
-            "title_cn": "3. 发起结账人数（进站结账率）",
+            "title_cn": "3. 去填单准备结账",
             "count": uniq_checkout_users,
             "unit_cn": "人",
             "rate_label_cn": chk_rate_label,
@@ -328,16 +328,16 @@ def build_buyer_cockpit(
         },
         {
             "step_key": "paid",
-            "title_cn": "4. 实际付款单数（结账付款率）",
+            "title_cn": "4. 真正付完钱成交",
             "count": paid_n,
             "unit_cn": "单",
-            "rate_label_cn": f"结账付款率 {chk_to_paid_pct:.1f}%" if chk_denom > 0 else ("暂无数据" if not has_traffic else "暂无结账样本"),
+            "rate_label_cn": f"付款率 {chk_to_paid_pct:.1f}%" if chk_denom > 0 else ("暂无数据" if not has_traffic else "暂无结账人数"),
             "bar_pct": max(8, min(100, int(round(chk_to_paid_pct)))) if paid_n > 0 else 0,
             "is_weakest": weakest_key == "paid",
             "tip_cn": (
-                "当前时间区间暂无结账与付款数据"
+                "当前时间段暂无结账与付款数据"
                 if chk_denom == 0
-                else ("结账到付款流失较大，注意核查目标区支付通道承接是否顺畅" if weakest_key == "paid" else "付款承接正常")
+                else ("填单了但没付成，先排查网站收款是否正常" if weakest_key == "paid" else "收款付款正常")
             ),
         },
     ]

@@ -6,7 +6,7 @@
   <title>广告投放工作台 · V3.1</title>
   <link rel="preload" href="/static/fonts/HarmonyOS_Sans_SC_Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/static/fonts/HarmonyOS_Sans_SC_Medium.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/styles.css?v=373">
+  <link rel="stylesheet" href="/static/styles.css?v=374">
 </head>
 <body>
   <!-- Login View -->
@@ -16,7 +16,7 @@
         <div class="login-badge">AB</div>
         <div>
           <div style="font-size: 17px; font-weight: 600;">广告投放工作台 · V3.1</div>
-          <div class="small muted">美西统一结算 · 双流周期报告 · 本地双螺旋记忆</div>
+          <div class="small muted">每天下午 4 点导表 → 领图生链 → 照单建广告</div>
         </div>
       </div>
 
@@ -63,7 +63,7 @@
           <option value="">切换预览投手视角…</option>
         </select>
 
-        <button type="button" id="btn-sync-site-truth" class="lumi-btn lumi-btn--tonal lumi-btn--small is-hidden" title="立即调用独立站双桥拉取最新洁净访客、四分层意向、收银台与脱敏订单真值">🔄 同步站点真值</button>
+        <button type="button" id="btn-sync-site-truth" class="lumi-btn lumi-btn--tonal lumi-btn--small is-hidden" title="立即刷新店铺最新访客与成交订单">🔄 刷新网站订单</button>
         <button type="button" id="btn-open-onboarding" class="lumi-btn lumi-btn--tonal lumi-btn--small">操作指南</button>
         <button type="button" id="btn-logout" class="lumi-btn lumi-btn--small">退出</button>
       </div>
@@ -72,7 +72,7 @@
     <div id="app-body" class="app-body">
       <aside id="app-sidebar" class="app-sidebar" aria-label="主导航">
         <div id="nav-tabs" class="nav-tabs" role="tablist"></div>
-        <div class="sidebar-footer">
+        <div class="sidebar-footer is-hidden">
           <div id="anchor-hint-bar" class="small muted"></div>
         </div>
       </aside>
@@ -87,7 +87,7 @@
       <div class="drawer-header">
         <div>
           <div class="section-title">判断依据与源数据明细</div>
-          <div class="small muted">每条结论均可追溯至原始报表、订单与访客记录</div>
+          <div class="small muted">每条建议都能查到对应的真实订单和报表数据</div>
         </div>
         <button type="button" id="btn-close-evidence" class="lumi-btn lumi-btn--small">关闭</button>
       </div>
@@ -122,6 +122,6 @@
 
   <div id="toast" class="toast is-hidden"></div>
 
-  <script src="/static/app.js?v=373"></script>
+  <script src="/static/app.js?v=374"></script>
 </body>
 </html>

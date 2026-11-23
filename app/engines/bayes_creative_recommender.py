@@ -500,9 +500,9 @@ def generate_creative_prescriptions(
     buyer_mems = list_personal_memories(con, user_id, active_only=True, limit=6)
     pitfall_mems = [m for m in buyer_mems if m["memory_slot"] == "HABIT_PITFALL"]
     buyer_guardrail_cn = (
-        f"个人防呆提醒（{pitfall_mems[0]['title_cn']}）：{pitfall_mems[0]['content_cn']}"
+        f"提醒：{pitfall_mems[0]['title_cn']}"
         if pitfall_mems
-        else "个人防呆提醒：上新务必通过本处方一键申领专属 ?cr=Cxxxx 链接，并在美西 04:00 排期启动，跑满 48h 保护窗前切勿手痒改预算。"
+        else "图上别出现针头、注射器或真人皮肤，新图跑满 2 天前别乱改预算。"
     )
 
     promo_cn, promo_en, promo_badge_en = _extract_site_promo_summary(site)
@@ -618,16 +618,16 @@ def generate_creative_prescriptions(
                 '  "prescriptions": [\n'
                 "    {\n"
                 '      "slot_index": 0,\n'
-                '      "chosen_target_tier_cn": "诊所/实验室 B2B | 批发二道经销商 | 高净值科研直采",\n'
-                '      "chosen_layout_type_cn": "上下背书条海报 | 10支盒装矩阵 | 去中间商分栏对照 | 阶梯价目表",\n'
-                '      "ai_strategy_reason_cn": "1句简短精炼中文说明为何选此定位（严格不超过36字，不重复机位名）",\n'
+                '      "chosen_target_tier_cn": "适合诊所实验室采购 | 适合整盒批发进货 | 适合科研直购",\n'
+                '      "chosen_layout_type_cn": "上下背书条海报 | 10支装主图 | 痛点对比图 | 阶梯价目卡",\n'
+                '      "ai_strategy_reason_cn": "1句大白话告诉新手为什么推荐这张图（严格 <=18 字，严禁出现 CPS/POAS/后验胜率/槽位/B2B/防封号等行话）",\n'
                 '      "poster_headline_en": "3~5个全大写英文吸睛主标题词",\n'
                 '      "poster_subheadline_en": "6~10个词的清晰英文利益副标题",\n'
                 '      "image_gen_prompt_en": "完整的英文 1:1 square (1024x1024) commercial Meta feed advertisement poster 生图提示词，包含 1. [BACKGROUND & ATMOSPHERE]: ... 2. [TOP HEADER & BOLD AD TYPOGRAPHY]: ... 3. [HIGH-IMPACT OFFER BADGE]: ... 4. [HERO PRODUCT & RAZOR-SHARP LABELS]: ... 5. [BOTTOM 4-ICON TRUST BAR]: ... 6. [STRICT COMPLIANCE EXCLUSIONS]: ... 六段完整描述，且机位/载体/精确瓶数/瓶盖色与 mandatory_locked_skin 100% 吻合",\n'
                 '      "primary_text": "高转化英文主文案（分段清晰，不重复同一SKU代号）",\n'
                 '      "headline": "Meta 标题槽英文",\n'
                 '      "description": "Meta 描述槽英文",\n'
-                '      "guardrail_note_cn": "1句简短避坑提醒（严格不超过32字）"\n'
+                '      "guardrail_note_cn": "1句大白话拍照避坑提醒（严格 <=20 字，如：图上别出现针头、注射器或真人皮肤）"\n'
                 "    }\n"
                 "  ]\n"
                 "}"
@@ -691,24 +691,22 @@ def generate_creative_prescriptions(
         if ai_dec.get("ai_strategy_reason_cn"):
             ev_bullets.append(ai_dec["ai_strategy_reason_cn"])
         if runs_n >= 0.5:
-            cps_str = f" · CPS ${cps_val:.2f}" if cps_val is not None else ""
-            poas_str = f" · POAS {poas_val:.2f}x" if poas_val is not None else ""
-            ev_bullets.append(f"实测 {runs_n:g} 组：胜率 {post_pct}%{cps_str}{poas_str}")
+            cps_str = f"（约 ${cps_val:.0f}/单）" if cps_val is not None else ""
+            ev_bullets.append(f"老客户验证过，容易出单{cps_str}")
         else:
-            ev_bullets.append(f"冷启动探索：先验胜率 {post_pct}%")
+            ev_bullets.append("参考同行热投的新卖点，小预算试水")
         if matched_vocs:
             top_v = matched_vocs[0]
-            ev_bullets.append(f"客服原声 ×{top_v['hit_count']}：「{top_v['customer_raw_quote'][:42]}」")
+            ev_bullets.append(f"客户常问：「{top_v['customer_raw_quote'][:36]}」")
         if float(slot.get("adlib_longevity_boost") or 0.0) > 0:
-            ev_bullets.append(f"同行长寿验证：{adlib_30d_cnt} 组跑满 30 天+ (+{float(slot['adlib_longevity_boost']):.2f})")
+            ev_bullets.append(f"同行热投参考：{adlib_30d_cnt} 条跑满 30 天以上")
 
-        personal_tip = f"习惯提醒：{pitfall_mems[0]['title_cn']}" if pitfall_mems else ""
         if ai_dec.get("guardrail_note_cn"):
-            combined_guardrail_cn = ai_dec["guardrail_note_cn"] + (f" · {personal_tip}" if personal_tip else "")
+            combined_guardrail_cn = ai_dec["guardrail_note_cn"]
         elif neg_cases:
-            combined_guardrail_cn = f"避坑：{neg_cases[0]['title_cn']}" + (f" · {personal_tip}" if personal_tip else "")
+            combined_guardrail_cn = f"避坑：{neg_cases[0]['title_cn']}"
         else:
-            combined_guardrail_cn = personal_tip or "促销对齐站内真实阶梯，勿用处方药全称。"
+            combined_guardrail_cn = "图上别出现针头、注射器或真人皮肤，价格与店铺保持一致。"
 
         ai_full_prompt = ai_dec.get("image_gen_prompt_en") or ""
         if _is_ai_poster_prompt_safe(ai_full_prompt, max_allowed_pct=max_allowed_pct):

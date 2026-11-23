@@ -351,11 +351,11 @@ def _evaluate_five_dimensions_contextual(dossier: dict[str, Any], viewer_role: s
     ]
 
     dims_spec = [
-        ("stop_loss_judgment", "止损与留观判断力", s1, d1_high, d1_low, d1_steps, overburn_ads[:3] or smart_hold_ads[:3] or ads[:3]),
-        ("creative_craft", "新素材打磨质量", s2, d2_high, d2_low, d2_steps, winning_ads[:3] or ads[:3]),
-        ("traffic_precision", "引流人群精准度", s3, d3_high, d3_low, d3_steps, ads[:4]),
-        ("execution_discipline", "日常执行与待办兑现度", s4, d4_high, d4_low, d4_steps, ads[:3]),
-        ("scaling_rhythm", "主力放量节奏感", s5, d5_high, d5_low, d5_steps, winning_ads[:3] or ads[:3]),
+        ("stop_loss_judgment", "及时止损能力", s1, d1_high, d1_low, d1_steps, overburn_ads[:3] or smart_hold_ads[:3] or ads[:3]),
+        ("creative_craft", "做图抓人能力", s2, d2_high, d2_low, d2_steps, winning_ads[:3] or ads[:3]),
+        ("traffic_precision", "引流精准度", s3, d3_high, d3_low, d3_steps, ads[:4]),
+        ("execution_discipline", "按时导表与规范", s4, d4_high, d4_low, d4_steps, ads[:3]),
+        ("scaling_rhythm", "加预算节奏", s5, d5_high, d5_low, d5_steps, winning_ads[:3] or ads[:3]),
     ]
 
     out_dims: list[dict[str, Any]] = []
@@ -377,14 +377,45 @@ def _evaluate_five_dimensions_contextual(dossier: dict[str, Any], viewer_role: s
                 "dimension_key": key,
                 "label_cn": label,
                 "score": sc,
+                "short_summary_cn": _first_short_clause(hi if sc >= 75 else lo, 20),
+                "short_action_cn": _first_short_clause(steps[0] if steps else "保持当前节奏", 20),
                 "why_high_analysis": hi,
                 "why_low_analysis": lo,
                 "actionable_next_steps": steps,
-                "review_jump_prompt": f"针对我的短板维度【{label}】（当前 {sc} 分，问题：{lo}），请结合我的实盘广告记录手把手带我制定明天的改进步骤。",
+                "review_jump_prompt": f"针对我的「{label}」（当前 {sc} 分），请用大白话告诉我明天具体第一步该怎么做？",
                 "evidence_trace": dim_trace,
             }
         )
     return out_dims
+
+
+BEGINNER_DIM_LABELS: dict[str, str] = {
+    "stop_loss_judgment": "及时止损能力",
+    "creative_craft": "做图抓人能力",
+    "traffic_precision": "引流精准度",
+    "execution_discipline": "按时导表与规范",
+    "scaling_rhythm": "加预算节奏",
+}
+
+
+def _first_short_clause(text: str, max_len: int = 20) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    for sep in ("。", "！", "!", "；", ";", "\n"):
+        if sep in raw:
+            part = raw.split(sep, 1)[0].strip()
+            if 4 <= len(part) <= max_len + 4:
+                raw = part
+                break
+    if len(raw) > max_len:
+        for sep in ("，", ",", "：", ":"):
+            if sep in raw:
+                part = raw.split(sep, 1)[0].strip()
+                if 4 <= len(part) <= max_len + 2:
+                    return part
+        return raw[:max_len].rstrip("，,、：:；;（(")
+    return raw
 
 
 def evaluate_buyer_growth_contextual(
@@ -404,13 +435,17 @@ def evaluate_buyer_growth_contextual(
     router = LLMRouter(settings)
     if router.public_status()["active"]:
         prompt = (
-            "你是资深跨境独立站广告团队教练。请全程用干脆直白的大白话（绝对禁止出现 `is_operable`、`LEGACY_UNBOUND`、`BOUND_VERIFIED`、`CPQI`、股市操盘词或一长串 18 位广告 ID），"
-            "基于以下近 7 天真实实盘数据与投手历史记录，对这位投手五个维度进行客观打分与针对性点评（若已有站内实付订单但广告花费为 $0，代表尚未导入在投户 CSV 花费表，提醒按时导表即可，严禁写单均成本 $0.00）。\n"
+            "你是跨境广告带教老师，面对的是完全零基础的新手投手。请全程用大白话（严禁出现 `is_operable`、`LEGACY_UNBOUND`、`BOUND_VERIFIED`、`CPQI`、`POAS`、`ABO`、`CBO`、`探针`、`UTC-8`、股市词或一长串 18 位广告 ID），"
+            "基于以下近 7 天真实实盘数据，对 5 个维度打分并输出极简总结与详细说明（若已有站内实付订单但广告花费为 $0，说明还没上传报表，提醒按时导表即可，严禁写单均成本 $0.00）。\n"
             f"{LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN}\n\n"
             f"{dossier['memory_block']}\n"
             f"实盘数据 JSON: {json.dumps(scrub_pii_payload({k: v for k, v in dossier.items() if k != 'memory_block'}), ensure_ascii=False)[:6000]}\n"
             f"基准初评: {json.dumps([{'dimension_key': d['dimension_key'], 'label_cn': d['label_cn'], 'score': d['score']} for d in dims], ensure_ascii=False)}\n"
-            "请返回严格 JSON: {\"dimensions\": [{\"dimension_key\":..., \"score\": 0-100, \"why_high_analysis\":..., \"why_low_analysis\":..., \"actionable_next_steps\": [\"...\", \"...\"]}]}"
+            "请返回严格 JSON: {\"dimensions\": [{\"dimension_key\":..., \"score\": 0-100, "
+            "\"short_summary_cn\": \"1句极简大白话说明好在哪或差在哪（严格<=18字，不堆数字和缩写）\", "
+            "\"short_action_cn\": \"1句极简大白话说明天第一步干啥（严格<=18字）\", "
+            "\"why_high_analysis\": \"简明原因（<=60字）\", \"why_low_analysis\": \"简明问题（<=60字）\", "
+            "\"actionable_next_steps\": [\"步骤1（<=36字）\", \"步骤2（<=36字）\"]}]}"
         )
         ai_res = router.generate_json(prompt, use_pro=True, reasoning_effort="low")
         if ai_res and isinstance(ai_res.get("dimensions"), list):
@@ -423,12 +458,20 @@ def evaluate_buyer_growth_contextual(
                             d["score"] = round(max(0.0, min(100.0, float(upd["score"]))), 1)
                         except (TypeError, ValueError):
                             pass
+                    if upd.get("short_summary_cn"):
+                        d["short_summary_cn"] = str(upd["short_summary_cn"]).strip()[:24]
+                    if upd.get("short_action_cn"):
+                        d["short_action_cn"] = str(upd["short_action_cn"]).strip()[:24]
                     if upd.get("why_high_analysis"):
                         d["why_high_analysis"] = str(upd["why_high_analysis"])
                     if upd.get("why_low_analysis"):
                         d["why_low_analysis"] = str(upd["why_low_analysis"])
                     if isinstance(upd.get("actionable_next_steps"), list) and upd["actionable_next_steps"]:
                         d["actionable_next_steps"] = [str(s) for s in upd["actionable_next_steps"][:3]]
+                    if not upd.get("short_summary_cn"):
+                        d["short_summary_cn"] = _first_short_clause(d["why_high_analysis"] if d["score"] >= 75 else d["why_low_analysis"], 20)
+                    if not upd.get("short_action_cn") and d.get("actionable_next_steps"):
+                        d["short_action_cn"] = _first_short_clause(d["actionable_next_steps"][0], 20)
             engine_mode = f"AI_CONTEXTUAL ({router.public_status()['engine_mode']})"
 
     overall = round(sum(d["score"] for d in dims) / len(dims), 1)
@@ -504,13 +547,22 @@ def evaluate_buyer_growth_contextual(
 
 
 def _scrub_dimensions_for_role(dims: list[Any], viewer_role: str = "BUYER") -> list[Any]:
-    if str(viewer_role or "").upper() == "ADMIN":
-        return dims
+    is_admin = str(viewer_role or "").upper() == "ADMIN"
     cleaned_dims: list[Any] = []
     for item in dims or []:
         if isinstance(item, dict):
             dc = dict(item)
-            if isinstance(dc.get("evidence_trace"), dict):
+            dk = str(dc.get("dimension_key") or "")
+            if dk in BEGINNER_DIM_LABELS:
+                dc["label_cn"] = BEGINNER_DIM_LABELS[dk]
+            sc = float(dc.get("score") or 0)
+            if not dc.get("short_summary_cn"):
+                src = dc.get("why_high_analysis") if sc >= 75 else dc.get("why_low_analysis")
+                dc["short_summary_cn"] = _first_short_clause(str(src or ""), 20)
+            if not dc.get("short_action_cn"):
+                steps = dc.get("actionable_next_steps") or []
+                dc["short_action_cn"] = _first_short_clause(str(steps[0] if steps else "保持当前节奏"), 20)
+            if (not is_admin) and isinstance(dc.get("evidence_trace"), dict):
                 dc["evidence_trace"] = scrub_evidence_for_role(dc["evidence_trace"], viewer_role)
             cleaned_dims.append(dc)
         else:

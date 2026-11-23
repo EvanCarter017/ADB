@@ -279,7 +279,7 @@ def test_dod_2_cold_start_zero_ctr_weight_clean_visit_cap_and_persona_ranking(hr
     assert b2b_card["b2b_persona_score"] >= 85.0
     assert cb_card["b2b_persona_score"] < 25.0
     assert b2b_card["score_personal"] > cb_card["score_personal"] + 15.0
-    assert "B2B高潜苗子" in b2b_card["verdict_sub_tag"]
+    assert "访客质量好" in b2b_card["verdict_sub_tag"]
     # Note: `cb_card` had 8 AWS bots scrubbed + 10 hits deduplicated to 5 clean visits on 50 clicks (10% < 75%) -> triggers S-tier Cloak/Bot Sentinel!
     assert cb_card["verdict_code"] == "LINK_ANOMALY_HOLD"
 

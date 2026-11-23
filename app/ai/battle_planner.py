@@ -356,59 +356,71 @@ def _build_kb_deterministic_plan(ctx: dict[str, Any], det_bp: dict[str, Any]) ->
     for i in range(us_sets_cnt):
         rx = us_rxs[i]
         c_tok = codes[i]
-        sk_str = " / ".join(s["sku_code"] for s in (rx.get("recommended_skus") or []) if isinstance(s, dict) and s.get("sku_code"))
+        sk_list = [s["sku_code"] for s in (rx.get("recommended_skus") or []) if isinstance(s, dict) and s.get("sku_code")]
+        sk_str = " / ".join(sk_list[:3])
         sl = rx["locked_skin_labels_cn"]
-        cp = rx["ad_copy_pack"]
+        skin_chips = [
+            sl["camera_angle_cn"].split(" (")[0].strip(),
+            sl["scene_carrier_cn"].split(" (")[0].strip(),
+            sl["vial_arrangement_cn"].split(" (")[0].strip(),
+            sl["cap_palette_cn"].split(" (")[0].strip(),
+        ]
         rows.append(
             {
                 "prescription_id": rx["prescription_id"],
                 "allocation_bucket": rx["allocation_bucket"],
-                "series_and_budget_type": f"系列 1: {us_series}（赋能型广告系列预算=关 Off，按广告组控预算）",
+                "series_and_budget_type": "新建广告组 · 按组设日预算",
                 "adset_standard_name": f"{bcode}_US_ABO_{c_tok}_SingleMedia_{mmdd}",
                 "daily_budget_usd": us_per_set,
                 "country_code": "US",
-                "target_geo_cn": f"仅美国 (US) · 移动设备 · {ctx['age_range']}",
-                "creative_and_probe_cn": f"{sname} {c_tok} · [{rx['allocation_badge_cn']}] {rx['recommended_hook_tag']}+{rx['recommended_selling_tag']}（处方 {rx['prescription_id']}）",
-                "visual_and_copy_mandate_cn": (
-                    f"{sl['camera_angle_cn'].split(' (')[0]} + {sl['scene_carrier_cn'].split(' (')[0]} + {sl['vial_arrangement_cn'].split(' (')[0]} · "
-                    f"SKU `{sk_str}` · 标题 `{cp.get('headline')}`"
-                ),
+                "target_geo_cn": f"美国 · 仅手机端 · {ctx['age_range']}",
+                "creative_and_probe_cn": f"{rx['recommended_hook_tag']} × {rx['recommended_selling_tag']}",
+                "hook_selling_label_cn": f"{rx['recommended_hook_tag']} × {rx['recommended_selling_tag']}",
+                "locked_skin_chips": [c for c in skin_chips if c],
+                "sku_codes_label": sk_str,
+                "visual_and_copy_mandate_cn": f"{' · '.join(skin_chips[:3])} · {sk_str}" if sk_str else " · ".join(skin_chips[:3]),
             }
         )
 
     if pr_usd > 0 and pr_rxs:
         prx = pr_rxs[0]
         sl_p = prx["locked_skin_labels_cn"]
-        cp_p = prx["ad_copy_pack"]
         pr_code = codes[us_sets_cnt] if us_sets_cnt < len(codes) else "C0004"
+        sk_p_list = [s["sku_code"] for s in (prx.get("recommended_skus") or []) if isinstance(s, dict) and s.get("sku_code")]
+        sk_p_str = " / ".join(sk_p_list[:3])
+        skin_p_chips = [
+            sl_p["camera_angle_cn"].split(" (")[0].strip(),
+            sl_p["scene_carrier_cn"].split(" (")[0].strip(),
+            sl_p["vial_arrangement_cn"].split(" (")[0].strip(),
+            sl_p["cap_palette_cn"].split(" (")[0].strip(),
+        ]
         rows.append(
             {
                 "prescription_id": prx["prescription_id"],
                 "allocation_bucket": prx["allocation_bucket"],
-                "series_and_budget_type": f"系列 2: {pr_series}（赋能型广告系列预算=关 Off，独立副仓）",
+                "series_and_budget_type": "波多黎各单独建系列 · 按组设日预算",
                 "adset_standard_name": f"{bcode}_PR_ABO_{pr_code}_SingleMedia_{mmdd}",
                 "daily_budget_usd": pr_usd,
                 "country_code": "PR",
-                "target_geo_cn": f"仅波多黎各 (PR) · 移动设备 · {ctx['age_range']}",
-                "creative_and_probe_cn": f"{sname} {pr_code} · 波多黎各海岛平价直邮处方（{prx['prescription_id']}）",
-                "visual_and_copy_mandate_cn": (
-                    f"【跨站三必改锁定】：{sl_p['camera_angle_cn']} + {sl_p['scene_carrier_cn']}；"
-                    f"英文文案明确点出 Puerto Rico 5-8 天标准平价运费、零海岛附加费；标题：`{cp_p.get('headline')}`"
-                ),
+                "target_geo_cn": f"波多黎各 · 仅手机端 · {ctx['age_range']}",
+                "creative_and_probe_cn": f"{prx['recommended_hook_tag']} × {prx['recommended_selling_tag']}",
+                "hook_selling_label_cn": f"{prx['recommended_hook_tag']} × {prx['recommended_selling_tag']}",
+                "locked_skin_chips": [c for c in skin_p_chips if c],
+                "sku_codes_label": sk_p_str,
+                "visual_and_copy_mandate_cn": f"主打平价直邮不加运费 · {sk_p_str}" if sk_p_str else "主打平价直邮不加运费",
             }
         )
 
     tot = round(main_cbo_usd + prot_usd + us_sets_cnt * us_per_set + pr_usd, 2)
     return {
         "headline_summary_cn": (
-            f"今日推荐总预算 ${tot:g} / 上限 ${site_cap:g}：美区 {us_sets_cnt} 组 80/20 防撞测试组（${us_per_set:g}/组）"
-            + (f" + 波多黎各独立副仓 1 组（${pr_usd:g}）" if pr_usd > 0 else "")
+            f"今日新建 {us_sets_cnt + (1 if pr_usd > 0 else 0)} 组新图测试（共 ${tot:g}），排期 04:00 起跑"
         ),
         "dual_layer_rationale_cn": (
-            f"①【四层知识库抽样与分仓逻辑】：基于 L2 分层经验贝叶斯后验矩阵与本站美区目标成本锚点（${ctx['target_us']:.2f}），"
-            f"单组配置 ${us_per_set:g}/天以保障 48h 测试窗点击样本充足，并按 80/20 比例分配稳健复用槽与新钩子探索槽；"
-            f"L1 跨站排他锁已为每组锁定互不重叠的机位与载体，避免跨户 PDQ/SSCD 撞图内耗。\n"
-            f"②【止损与现金毛利标尺】：跑满 48h 保护期前锁手不改预算；重点考核高意向提交 CPA、实收单均 CPS 与现金毛利回报比 (POAS >= 1.0x 达标晋升)。"
+            f"1. 预算分配：目前没有在跑的老主力，今天把预算留给新图测款（美区 {us_sets_cnt} 组"
+            + (f" + 波多黎各 1 组" if pr_usd > 0 else "")
+            + f"），总花费控制在上限 ${site_cap:g} 以内。\n"
+            f"2. 操作纪律：新广告组跑满 2 天前先别改预算；每组只放 1 张图，画面风格系统已自动错开不撞图。"
         ),
         "main_cbo_usd": main_cbo_usd,
         "adset_rows": rows,
@@ -418,47 +430,42 @@ def _build_kb_deterministic_plan(ctx: dict[str, Any], det_bp: dict[str, Any]) ->
 
 def _build_default_meta_setup_steps(ctx: dict[str, Any], *, us_per_set: float, pr_usd: float) -> list[dict[str, str]]:
     has_pr = pr_usd > 0
-    cloak_note = (
-        f"本站已启用斗篷防护，进入右上角高级预览展开『进阶赋能型创意』，务必将网站精选、文本改写、AI 扩图等全部设为关闭 (Off)，防止抓取 {ctx['domain']} 白页元素穿帮；"
-        if ctx["has_cloak"]
-        else "进入『进阶赋能型创意』将全部自动改图/改字增强项设为关闭 (Off)，防止篡改西林瓶贴代号；"
-    )
     return [
         {
             "step_no": "①",
-            "title_cn": "广告系列层：选销量目标，测新阶段关闭赋能型广告系列预算",
-            "sub_badge_cn": "美区与波多黎各物理拆分为独立系列，切勿同系列混投",
+            "title_cn": "第 1 步：建广告系列",
+            "sub_badge_cn": "美国和波多黎各分开建系列，别混在一起",
             "body_cn": (
-                "购买类型选『竞拍』→ 目标选『销量 (Sales)』→ 手动销量广告系列；"
-                "特殊广告类别保持不选，目录广告关闭，测试系列将『赋能型广告系列预算』设为关闭 (Off)，由广告组层独立控预算。"
+                "目标选「销量 (Sales)」→ 手动销量广告系列；"
+                "把「赋能型广告系列预算」关掉（Off），让每个广告组自己控日预算。"
             ),
         },
         {
             "step_no": "②",
-            "title_cn": "广告组层上半区：网站购物事件与排期保护",
-            "sub_badge_cn": f"单组日预算：美区 ${us_per_set:g}/天" + (f" · 波多黎各 ${pr_usd:g}/天" if has_pr else ""),
+            "title_cn": "第 2 步：设转化和启动时间",
+            "sub_badge_cn": f"单组日预算：美国 ${us_per_set:g}" + (f" · 波多黎各 ${pr_usd:g}" if has_pr else ""),
             "body_cn": (
-                "『转化发生的位置』选网站 (Website) → 『成效目标』选最大化转化量 → 转化事件选『购物 (Purchase)』（单次成效费用目标留空）；"
-                "若当前距广告账户所在时区午夜不足 5 小时，请排期在次日 00:05 或美西 04:00 启动，防止睡前几小时突击烧光全天预算。"
+                "转化位置选「网站」→ 事件选「购物 (Purchase)」；"
+                "如果快到美西半夜了，把开始时间定在次日 00:05 或 04:00，避免半夜几小时把全天预算花光。"
             ),
         },
         {
             "step_no": "③",
-            "title_cn": "广告组层下半区：原始受众硬边界与手动移动端版位",
-            "sub_badge_cn": f"年龄锁定 {ctx['age_range']} · 细分定位留空",
+            "title_cn": "第 3 步：选人群和展示位置（最重要）",
+            "sub_badge_cn": f"年龄 {ctx['age_range']} · 只投手机端",
             "body_cn": (
-                f"地区分别单选美国" + ("（副仓单选波多黎各）" if has_pr else "") +
-                f"，点击『切换到原始受众选项』锁死年龄 {ctx['age_range']}（兴趣词留空）；"
-                "版位切为『手动版位』，设备仅勾移动设备（取消桌面设备），平台仅保留 Facebook 与 Instagram（并在已排除版位折叠项中取消 5% 预算分配）。"
+                "国家只选美国" + ("（另一系列只选波多黎各）" if has_pr else "") +
+                f"，切到「原始受众选项」把年龄设为 {ctx['age_range']}（兴趣词不填）；"
+                "版位选「手动版位」→ 设备只勾「移动设备」（取消电脑端）→ 平台只勾「Facebook + Instagram」（并取消已排除版位的 5% 预算分配）。"
             ),
         },
         {
             "step_no": "④",
-            "title_cn": "广告层：单图片或视频三槽位直购卡 + 双桥探针防丢参",
-            "sub_badge_cn": "优先点击表格内『一键采用处方』直通生链工作台",
+            "title_cn": "第 4 步：放图、粘链接、关 AI 美化",
+            "sub_badge_cn": "必须关掉「进阶赋能型创意」",
             "body_cn": (
-                f"格式选『单图片或视频』，取消勾选『多广告主广告』，填满正文、标题与描述，行动号召选『去逛逛』；{cloak_note}"
-                "将【生成投放链接】签发的完整带 ?cr=Cxxxx 链接粘贴进『网站网址 (Website URL)』，底下的『网址参数 (URL parameters)』框保持留空防重复拼接。"
+                "格式选「单图片或视频」，取消勾选「多广告主广告」，把「进阶赋能型创意」里的网站精选、自动改图/改字全关掉；"
+                "把【生成投放链接】给你的完整网址粘进「网站网址」，底下的「网址参数」留空不填。"
             ),
         },
     ]
@@ -508,30 +515,42 @@ def _enforce_hard_budget_cage(
             us_idx += 1
 
         c_tok = ctx["code_slots"][min(idx, len(ctx["code_slots"]) - 1)]
-        probe_txt = (
-            str(r.get("creative_and_probe_cn") or r.get("creative_and_probe_label") or "").strip()
-            or (
-                f"{ctx['site_display_name'].split('·')[0].strip()} {c_tok} · [{bound_rx['allocation_badge_cn']}] "
-                f"{bound_rx['recommended_hook_tag']}+{bound_rx['recommended_selling_tag']}（{bound_rx['prescription_id']}）"
-                if bound_rx
-                else f"{ctx['site_display_name'].split('·')[0].strip()} 探针 {c_tok}"
-            )
-        )
+        skin_chips: list[str] = []
+        sku_codes_lbl = ""
+        hook_sell_lbl = ""
+        if bound_rx:
+            sl = bound_rx.get("locked_skin_labels_cn") or {}
+            skin_chips = [
+                str(sl.get(k) or "").split(" (")[0].strip()
+                for k in ("camera_angle_cn", "scene_carrier_cn", "vial_arrangement_cn", "cap_palette_cn")
+                if str(sl.get(k) or "").strip()
+            ]
+            sk_list = [
+                (s["sku_code"] if isinstance(s, dict) else str(s))
+                for s in (bound_rx.get("recommended_skus") or [])
+                if (isinstance(s, dict) and s.get("sku_code")) or (isinstance(s, str) and s.strip())
+            ]
+            sku_codes_lbl = " / ".join(dict.fromkeys(sk_list[:3]))
+            hook_sell_lbl = f"{bound_rx.get('recommended_hook_tag') or ''} × {bound_rx.get('recommended_selling_tag') or ''}".strip(" ×")
+
+        probe_txt = hook_sell_lbl or str(r.get("creative_and_probe_cn") or r.get("creative_and_probe_label") or f"新图 {c_tok}").strip()
         mandate_txt = str(r.get("visual_and_copy_mandate_cn") or "").strip()
-        if bound_rx and not mandate_txt:
-            sl = bound_rx["locked_skin_labels_cn"]
-            mandate_txt = f"跨站三必改锁定：{sl['camera_angle_cn']} + {sl['scene_carrier_cn']} + {sl['vial_arrangement_cn']}"
+        if not mandate_txt and skin_chips:
+            mandate_txt = " · ".join(skin_chips[:3]) + (f" · {sku_codes_lbl}" if sku_codes_lbl else "")
 
         clean_rows.append(
             {
                 "prescription_id": bound_rx["prescription_id"] if bound_rx else (rx_id or ""),
                 "allocation_bucket": bound_rx["allocation_bucket"] if bound_rx else str(r.get("allocation_bucket") or "EXPLOIT_80"),
-                "series_and_budget_type": str(r.get("series_and_budget_type") or f"系列: {ctx['buyer_code']}_{cc}_ABO_{ctx['mmdd']}"),
+                "series_and_budget_type": "波多黎各单独建系列 · 按组设日预算" if cc == "PR" else "新建广告组 · 按组设日预算",
                 "adset_standard_name": str(r.get("adset_standard_name") or f"{ctx['buyer_code']}_{cc}_ABO_{c_tok}_SingleMedia_{ctx['mmdd']}"),
                 "daily_budget_usd": bgt,
                 "country_code": cc,
-                "target_geo_cn": str(r.get("target_geo_cn") or (f"仅波多黎各 (PR) · 移动设备 · {ctx['age_range']}" if cc == "PR" else f"仅美国 (US) · 移动设备 · {ctx['age_range']}")),
+                "target_geo_cn": f"波多黎各 · 仅手机端 · {ctx['age_range']}" if cc == "PR" else f"美国 · 仅手机端 · {ctx['age_range']}",
                 "creative_and_probe_cn": probe_txt,
+                "hook_selling_label_cn": hook_sell_lbl or probe_txt,
+                "locked_skin_chips": skin_chips,
+                "sku_codes_label": sku_codes_lbl,
                 "visual_and_copy_mandate_cn": mandate_txt,
             }
         )
@@ -647,35 +666,35 @@ def generate_ai_site_battle_plan(
 
 {brief_md}
 
-请严格返回以下 JSON 结构（金额必须由你根据简报中的目标成本标尺、槽位与站点总上限 ${ctx['site_cap']:.0f} 独立推算，总和严禁超上限）：
+请严格返回以下 JSON 结构（金额必须由你独立推算，总和严禁超上限 ${ctx['site_cap']:.0f}；所有中文面向完全零基础的新手投手，严禁出现 ABO/CBO/POAS/CPS/CPQI/探针/副仓/物理拆分/拍板/锁死/跨站三必改/【】套（）等专业黑话与算式）：
 {{
-  "headline_summary_cn": "一句话精炼拍板今日总预算、系列拆分与单组金额（严格 <=45 字）",
-  "dual_layer_rationale_cn": "精炼分 2 点（总字数 <=130 字）：① 分仓与后验胜率依据；② 止损标尺与盯盘纪律。",
+  "headline_summary_cn": "一句大白话总结今日新建几组（严格 <=24 字，不写算式）",
+  "dual_layer_rationale_cn": "用大白话写 2 条极简说明（总字数 <=80 字）：1. 为什么这样分预算；2. 新图跑满 2 天前别乱动。",
   "main_cbo_usd": 0,
   "adset_rows": [
     {{
       "prescription_id": "原样填入第五节对应的 rx_... 处方单编号",
-      "series_and_budget_type": "系列名称（关闭系列预算）",
+      "series_and_budget_type": "新建广告组 · 按组设日预算",
       "adset_standard_name": "标准广告组名称",
       "daily_budget_usd": "数字类型单组日预算",
       "country_code": "US 或 PR",
-      "target_geo_cn": "US · 移动 · 30-65+（或 PR）",
-      "creative_and_probe_cn": "探针编号 + 钩子×卖点（<=24字）",
-      "visual_and_copy_mandate_cn": "简短执行要点（<=42字：机位+载体+SKU+核心卖点，严禁写长篇大论）"
+      "target_geo_cn": "美国 · 仅手机端 · 30-65+（或 波多黎各）",
+      "creative_and_probe_cn": "钩子 × 卖点（<=14字，不写探针/编号）",
+      "visual_and_copy_mandate_cn": "极简画面提示（<=20字，大白话，严禁出现括号和口号）"
     }}
   ],
   "meta_setup_steps": [
     {{
       "step_no": "①",
-      "title_cn": "广告系列层设置要点",
-      "sub_badge_cn": "核心排雷提示",
-      "body_cn": "结合本站实际系列数给出官方简体中文字段填法"
+      "title_cn": "第 1 步：建广告系列",
+      "sub_badge_cn": "一句话核心提醒（<=16字）",
+      "body_cn": "用 Facebook 简体中文后台原词写明怎么勾选（<=45字，不写黑话）"
     }},
     {{
       "step_no": "②",
-      "title_cn": "广告组层转化与排期要点",
-      "sub_badge_cn": "结合今日实际单组预算与时区保护",
-      "body_cn": "写明『转化发生的位置』、『成效目标』、购物事件及排期要求"
+      "title_cn": "第 2 步：设转化和启动时间",
+      "sub_badge_cn": "写明单组日预算（<=18字）",
+      "body_cn": "写明网站购物事件与 04:00 排期要求（<=45字）"
     }},
     {{
       "step_no": "③",

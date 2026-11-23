@@ -1894,50 +1894,44 @@ def build_horse_race_war_room(
                 cohort = "legacy_winner"
                 lc_state = "TOP10_ACTIVE"
                 verdict_code = "MAIN_SERVING"
-                verdict_badge_cn = "🏅 历史实盘验证赢家（Legacy Proven Seed）"
+                verdict_badge_cn = "🏆 已验证好出单"
                 verdict_style = "ok"
                 falsified_tag = ""
-                action_guide_cn = (
-                    f"老站实盘跑出 {paid_cnt} 单且 CPA ${realized_cpa:.2f} <= 保本线 ${b_cpa:.2f}（私域漏记只会让真实 ROI 更高），"
-                    "可提取视觉与文案在活跃在投新户绑 Cxxxx 探针翻拍上新"
-                )
+                action_guide_cn = f"每单成本约 ${realized_cpa:.0f}，点右侧按钮翻拍新图"
             elif paid_cnt == 0:
                 if impr >= 500 and ctr_pct < min_stage1_ctr:
                     cohort = "legacy_unbound"
                     lc_state = "LEGACY_FRONTEND_FAILED"
                     verdict_code = "LEGACY_LOW_CTR_FAILED"
-                    falsified_tag = f"前端钩子不及格(CTR {ctr_pct:.2f}% < {min_stage1_ctr:g}%)"
-                    verdict_badge_cn = f"📉 前端钩子不及格 (CTR {ctr_pct:.2f}%)"
+                    falsified_tag = f"点击率偏低 ({ctr_pct:.1f}%)"
+                    verdict_badge_cn = f"📉 点广告的人少 ({ctr_pct:.1f}%)"
                     verdict_style = "muted"
-                    action_guide_cn = f"老站归因虽缺失，但 Meta 前端展示 {impr} 次外链点击率仅 {ctr_pct:.2f}%（<{min_stage1_ctr:g}%），属前端首图钩子吸引力不足"
+                    action_guide_cn = "图片吸引力不够，不建议照搬"
                 elif ctr_pct >= min_stage1_ctr and not has_lex_viol:
                     cohort = "legacy_unbound"
                     lc_state = "LEGACY_UNVERIFIED_POTENTIAL"
                     verdict_code = "LEGACY_UNVERIFIED_POTENTIAL"
                     falsified_tag = ""
-                    verdict_badge_cn = "🧪 老站未绑码·高点击待重测潜力图"
+                    verdict_badge_cn = "🧪 高点击潜力老图"
                     verdict_style = "tag"
-                    verdict_sub_tag = "🧪 私域漏记保护·可绑Cxxxx重测"
-                    action_guide_cn = (
-                        f"老站未绑探针（约70%拒付转WhatsApp成交未回传），前端外链 CTR 达 {ctr_pct:.2f}%（>={min_stage1_ctr:g}%）且无违规/询盘词，"
-                        "严禁打入转化废片黑名单！可纳入每周 20% 探索额度绑新站 Cxxxx 探针小预算重测"
-                    )
+                    verdict_sub_tag = f"点击率 {ctr_pct:.1f}% · 可小预算重测"
+                    action_guide_cn = "以前点击率不错，可以换新图领链接小预算重测"
                 else:
                     cohort = "legacy_unbound"
                     lc_state = "LEGACY_UNVERIFIED"
                     verdict_code = "LEGACY_UNVERIFIED"
                     falsified_tag = ""
-                    verdict_badge_cn = "📦 老站未绑码基线样本"
+                    verdict_badge_cn = "📦 以前的老广告"
                     verdict_style = "muted"
-                    action_guide_cn = "老站历史未绑探针样本（含违规/询盘词或展示未满 500），仅计入国家竞价水位基线，不判转化死刑"
+                    action_guide_cn = "旧记录留底参考，不用操作"
             else:
                 cohort = "legacy_unbound"
                 lc_state = "LEGACY_UNVERIFIED"
                 verdict_code = "LEGACY_UNVERIFIED"
                 falsified_tag = ""
-                verdict_badge_cn = f"📦 老站单笔/待核验样本 ({paid_cnt}单)"
+                verdict_badge_cn = f"📦 以前的老广告 ({paid_cnt}单)"
                 verdict_style = "muted"
-                action_guide_cn = "老站未绑探针孤立样本，仅计入国家竞价水位与总消耗基线"
+                action_guide_cn = "旧记录留底参考，不用操作"
         elif cohort == "legacy_winner" or lc_state == "TOP10_ACTIVE":
             if is_pure_messaging:
                 over_breakeven = spend >= 25.0 and (msg_cpr_usd is None or msg_cpr_usd > 15.0 * 1.25)
@@ -1949,127 +1943,128 @@ def build_horse_race_war_room(
             if over_breakeven:
                 verdict_code = "COST_OVER_CAP_TRIM"
                 cost_txt = (
-                    f"单次对话 ${msg_cpr_usd:.2f} > $15"
+                    f"单次咨询 ${msg_cpr_usd:.0f} 偏贵"
                     if (is_pure_messaging and msg_cpr_usd is not None)
                     else (
-                        f"单均成交 ${realized_cpa:.2f} > 保本线 ${b_cpa:.2f}"
+                        f"每单 ${realized_cpa:.0f} 超保本线"
                         if (paid_cnt > 0 and realized_cpa is not None)
-                        else (f"CPQI ${cpqi_usd:.2f} 超标" if cpqi_usd is not None else "高花费0转化")
+                        else "成本偏贵"
                     )
                 )
-                verdict_badge_cn = f"⚠️ 成本超标 ({cost_txt})"
+                verdict_badge_cn = f"⚠️ 成本偏贵 ({cost_txt})"
                 verdict_style = "warn"
-                action_guide_cn = f"虽有历史表现但当前{cost_txt}，严禁继续加预算，建议下调预算或上新图接替"
+                action_guide_cn = "别加预算，建议先降预算或换新图"
             else:
                 verdict_code = "MAIN_SERVING"
-                verdict_badge_cn = "💬 互动稳投素材" if is_pure_messaging else ("🚀 主力服役赢家" if lc_state == "TOP10_ACTIVE" else "🏅 历史验证赢家")
+                verdict_badge_cn = "💬 私信稳跑中" if is_pure_messaging else ("🚀 主力稳跑中" if lc_state == "TOP10_ACTIVE" else "🏆 已验证好出单")
                 verdict_style = "ok"
-                action_guide_cn = "独立互动轨道成本达标（严禁并入网站销量CBO）" if is_pure_messaging else "单均成本稳定跑赢保本线，在主力池稳产服役"
+                action_guide_cn = "私信成本健康，保持单独继续跑" if is_pure_messaging else "每单成本健康，保持预算稳跑"
         elif cohort == "legacy_falsified" or lc_state == "BLACKLISTED":
             verdict_code = "FALSIFIED_STOP"
-            falsified_tag = falsified_tag or ("24h低CTR熔断" if ctr_pct < low_ctr_fuse_pct else ("C端夜间泛流" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40) else "满窗0意向"))
-            verdict_badge_cn = f"🪦 已证伪避坑 · {falsified_tag}"
+            falsified_tag = falsified_tag or ("几乎没人点" if ctr_pct < low_ctr_fuse_pct else ("不精准散客" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40) else "测完不出单"))
+            verdict_badge_cn = f"🛑 已淘汰 · {falsified_tag}"
             verdict_style = "err"
-            action_guide_cn = "已确认空烧证伪并锁定指纹避坑，严禁改款复用"
+            action_guide_cn = "已避坑，别再用类似画面重投"
         elif cohort == "legacy_unverified":
             verdict_code = "LEGACY_UNVERIFIED"
-            verdict_badge_cn = "📦 历史未确权隔离"
+            verdict_badge_cn = "📦 以前的老广告"
             verdict_style = "muted"
-            action_guide_cn = "历史缺追踪归因/非美小额测试，已物理隔离不参与站点基线 μ_s"
+            action_guide_cn = "旧记录留底参考，不用操作"
         elif sentinel_link_anomaly:
             verdict_code = "LINK_ANOMALY_HOLD"
-            verdict_badge_cn = "⚡ 链路异常挂起"
+            verdict_badge_cn = "⚡ 网页打不开·先别关"
             verdict_style = "warn"
-            action_guide_cn = f"严禁砍计划！花费 ${spend:.1f} 但洁净进站率仅 {clean_visit_rate_pct:.1f}%（<75%），请先通知技术排查斗篷误拦或落地页测速"
+            action_guide_cn = f"打开率仅 {clean_visit_rate_pct:.0f}%，先找技术排查网页速度"
         elif early_low_ctr:
             verdict_code = "EARLY_LOW_CTR_FUSE"
-            verdict_badge_cn = "🛑 24h 极低点击熔断"
+            verdict_badge_cn = "🛑 几乎没人点·关停"
             verdict_style = "err"
-            falsified_tag = "24h低CTR熔断"
-            action_guide_cn = f"首屏钩子失效（花费 ${spend:.1f}，外链 CTR {ctr_pct:.2f}% < 0.8%），建议立即关停归入避坑库"
+            falsified_tag = "几乎没人点"
+            action_guide_cn = f"点击率仅 {ctr_pct:.1f}%，建议直接关掉换新图"
         elif is_pure_messaging:
             if (hours_elapsed >= 72.0 or (spend >= 25.0 and msg_conv_cnt >= 2)) and msg_cpr_beaten:
                 verdict_code = "CHAMPION_PROMOTE"
-                verdict_badge_cn = f"🏆 互动达标 (${msg_cpr_usd:.1f}/对话 <= $15)"
+                verdict_badge_cn = f"🏆 咨询达标 (${msg_cpr_usd:.0f}/人)"
                 verdict_style = "ok"
-                action_guide_cn = f"消息对话成本 ${msg_cpr_usd:.2f} <= $15，保持独立互动广告组稳投（严禁并入网站销量CBO）"
+                action_guide_cn = "咨询成本划算，保持单独广告继续跑"
             elif hours_elapsed < 48.0 and spend < 25.0:
                 verdict_code = "PROTECTED_48H"
-                verdict_badge_cn = f"🛡️ 保护期 {int(hours_elapsed)}h/48h"
+                verdict_badge_cn = f"🛡️ 刚上新·先别动 ({int(hours_elapsed)}h)"
                 verdict_style = "tag"
-                verdict_sub_tag = "⏳ 互动测款采样中"
+                verdict_sub_tag = "⏳ 跑满 2 天再看"
             elif hours_elapsed >= 72.0 and spend >= 20.0 and not msg_cpr_beaten:
                 if msg_conv_cnt >= 1:
                     verdict_code = "COST_OVER_CAP_TRIM"
-                    verdict_badge_cn = f"⚠️ 互动成本超标 (${msg_cpr_usd:.2f} > $15)"
+                    verdict_badge_cn = f"⚠️ 咨询偏贵 (${msg_cpr_usd:.0f}/人)"
                     verdict_style = "warn"
-                    action_guide_cn = f"消息对话单次成本 ${msg_cpr_usd:.2f} > $15，禁止扩量，建议降预算或替换钩子"
+                    action_guide_cn = "别加预算，先降预算或换新图"
                 else:
                     verdict_code = "FALSIFIED_STOP"
-                    falsified_tag = "互动满窗0对话"
-                    verdict_badge_cn = f"❌ 满窗证伪·关停止损 ({falsified_tag})"
+                    falsified_tag = "没人发消息"
+                    verdict_badge_cn = "🛑 没人咨询·建议关停"
                     verdict_style = "err"
-                    action_guide_cn = f"互动计划已花费 ${spend:.1f} 仍 0 对话，建议立即关停止损"
+                    action_guide_cn = f"已花 ${spend:.0f} 还没人问，建议关掉"
             elif spend >= 25.0 and msg_conv_cnt == 0:
                 verdict_code = "FALSIFIED_STOP"
-                falsified_tag = "互动满额0对话"
-                verdict_badge_cn = f"❌ 满窗证伪·关停止损 ({falsified_tag})"
+                falsified_tag = "没人发消息"
+                verdict_badge_cn = "🛑 没人咨询·建议关停"
                 verdict_style = "err"
-                action_guide_cn = f"互动计划花费 ${spend:.1f} 仍 0 对话，建议立即关停止损"
+                action_guide_cn = f"已花 ${spend:.0f} 还没人问，建议关掉"
             else:
                 verdict_code = "SETTLING_72H"
-                verdict_badge_cn = "⏳ 满48h·等24h归因落袋"
+                verdict_badge_cn = "⏳ 跑满 2 天·再观察 1 天"
                 verdict_style = "tag"
-                action_guide_cn = "已过 48h 投放窗，正等待延迟对话与私域询盘落袋后终裁"
+                action_guide_cn = "等客户延迟回传后再决定去留"
         elif ((hours_elapsed >= 72.0 or (spend >= s2_spend and intent_cnt >= 2) or profitable_paid) and (cpqi_beaten or profitable_paid)):
             verdict_code = "CHAMPION_PROMOTE"
-            verdict_badge_cn = "🏆 赛马胜出·准予晋升"
+            verdict_badge_cn = "🏆 跑出来了·可加预算"
             verdict_style = "ok"
-            action_guide_cn = f"CPQI ${cpqi_usd:.1f} 达标（<=${cpqi_target:g}），请锁 Post ID 晋升本站主力并可加入跨站克隆候选" if cpqi_usd is not None else "实付 CPA 跑赢保本线，准予锁 Post ID 晋升主力"
+            action_guide_cn = "成本达标，可升为主力广告或翻拍新图"
         elif hours_elapsed < 48.0 and spend < 50.0:
             verdict_code = "PROTECTED_48H"
-            verdict_badge_cn = f"🛡️ 保护期 {int(hours_elapsed)}h/48h"
+            verdict_badge_cn = f"🛡️ 刚上新·先别动 ({int(hours_elapsed)}h)"
             verdict_style = "tag"
             if b2b_persona >= 65.0 and v_sa and v_sa["has_probe_data"]:
-                verdict_sub_tag = "🟢 B2B高潜苗子·耐心跑满48h"
-                action_guide_cn = "A级画像显示美东办公时段与PC/iOS高净值终端占比优异，严禁因首日 0 单误杀"
+                verdict_sub_tag = "🟢 访客质量好·放心跑满 2 天"
+                action_guide_cn = "进站访客质量不错，跑满 2 天前别动预算"
             elif b2b_persona < 40.0 and ctr_pct > 2.5 and v_sa and v_sa["has_probe_data"]:
-                verdict_sub_tag = "🟡 C端标题党嫌疑·满窗无结账必砍"
-                action_guide_cn = "外链点击率虽高但多为夜间廉价机型秒退泛流量（CTR 加分为 0），满窗无结账立即止损"
+                verdict_sub_tag = "🟡 散客偏多·满2天不出单就关"
+                action_guide_cn = "点的人多但不精准，跑满 2 天没结账就关"
             else:
-                verdict_sub_tag = "⏳ 保护期采样中"
+                verdict_sub_tag = "⏳ 刚跑不久，满 2 天再判断"
+                action_guide_cn = "刚上新不久，跑满 2 天前先别动预算"
         elif hours_elapsed >= 72.0 and spend >= s2_spend and not cpqi_beaten and not profitable_paid:
             if paid_cnt >= 1 or (has_vip_signal and hours_elapsed < 120.0):
                 verdict_code = "COST_OVER_CAP_TRIM"
                 cost_txt = (
-                    f"单均成交 ${realized_cpa:.2f} > 保本线 ${b_cpa:.2f}"
+                    f"每单 ${realized_cpa:.0f} 超保本线"
                     if (paid_cnt > 0 and realized_cpa is not None)
-                    else (f"CPQI ${cpqi_usd:.2f} 超标·大客询盘待落袋" if cpqi_usd is not None else "大客询盘暂未实付")
+                    else "大客询价待成交"
                 )
-                verdict_badge_cn = f"⚠️ 成本超标 ({cost_txt})"
+                verdict_badge_cn = f"⚠️ 成本偏贵 ({cost_txt})"
                 verdict_style = "warn"
-                action_guide_cn = f"已过 72h 结算窗但{cost_txt}，严禁加预算，建议下调预算或上新图接替"
+                action_guide_cn = "先别加预算，建议下调预算或换新图"
             else:
                 verdict_code = "FALSIFIED_STOP"
                 falsified_tag = (
-                    "大客询盘超120h未转化"
+                    "询盘超期未付款"
                     if has_vip_signal
-                    else ("C端夜间泛流" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40.0) else "满窗0意向")
+                    else ("不精准散客" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40.0) else "测完不出单")
                 )
-                verdict_badge_cn = f"❌ 满窗证伪·关停止损 ({falsified_tag})"
+                verdict_badge_cn = f"🛑 不出单·建议关停 ({falsified_tag})"
                 verdict_style = "err"
-                action_guide_cn = f"已跑满观察窗（花费 ${spend:.1f}，CPQI {'无意向' if cpqi_usd is None else '$'+str(cpqi_usd)} > ${cpqi_target:g} 且 0 实付），请确认关停移入避坑库（禁改款）"
+                action_guide_cn = f"已花 ${spend:.0f} 没出单，建议关掉省预算"
         elif (hours_elapsed >= 72.0 or spend >= 55.0 or (spend >= 50.0 and intent_cnt == 0)) and not cpqi_beaten and paid_cnt == 0 and not has_vip_signal:
             verdict_code = "FALSIFIED_STOP"
-            falsified_tag = "C端夜间泛流" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40.0) else "满窗0意向"
-            verdict_badge_cn = f"❌ 满窗证伪·关停止损 ({falsified_tag})"
+            falsified_tag = "不精准散客" if (v_sa and v_sa["has_probe_data"] and b2b_persona < 40.0) else "测完不出单"
+            verdict_badge_cn = f"🛑 不出单·建议关停 ({falsified_tag})"
             verdict_style = "err"
-            action_guide_cn = f"已跑满观察窗（花费 ${spend:.1f}，CPQI {'无意向' if cpqi_usd is None else '$'+str(cpqi_usd)} > ${cpqi_target:g} 且 0 实付），请确认关停移入避坑库（禁改款）"
+            action_guide_cn = f"已花 ${spend:.0f} 没出单，建议关掉省预算"
         else:
             verdict_code = "SETTLING_72H"
-            verdict_badge_cn = "⏳ 满48h·等24h归因落袋"
+            verdict_badge_cn = "⏳ 跑满 2 天·再观察 1 天"
             verdict_style = "tag"
-            action_guide_cn = "已过 48h 投放窗，正等待最后 24h 延迟回传与私域询盘落袋后终裁"
+            action_guide_cn = "等客户延迟付款回传后再决定去留"
 
         # Two-stage Cashier & Card-Step Bottleneck Shield: NEVER blacklist a creative with high cashier/payment-info drop-off below 2.0x Target CPA!
         if cashier_diagnosis:

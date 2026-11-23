@@ -323,24 +323,24 @@ def test_3_legacy_unbound_80_20_isolation_three_uses_three_blocks(iso_env):
     assert leg_win["is_positive_seed"] is True
     assert leg_win["seed_type"] == "LEGACY_PROVEN_SEED"
     assert leg_win["cohort_mode"] == "legacy_winner"
-    assert "历史实盘验证赢家" in leg_win["verdict_badge_cn"]
+    assert "已验证好出单" in leg_win["verdict_badge_cn"]
 
     # (c) 2.8% CTR $90 0-purchase `LEGACY_UNBOUND` ad is `LEGACY_UNVERIFIED_POTENTIAL` (NOT `BLACKLISTED`!)
     leg_pot = next(c for c in all_crs if c["attribution_mode"] == "LEGACY_UNBOUND" and c["spend_usd"] == 90.0)
     assert leg_pot["ctr_pct"] == 2.8
     assert leg_pot["verdict_code"] == "LEGACY_UNVERIFIED_POTENTIAL"
     assert leg_pot["lifecycle_state"] == "LEGACY_UNVERIFIED_POTENTIAL"
-    assert "老站未绑码·高点击待重测潜力图" in leg_pot["verdict_badge_cn"]
+    assert "高点击潜力老图" in leg_pot["verdict_badge_cn"]
     assert leg_pot["can_blacklist"] is False
     assert leg_pot["global_cr_id"] not in {x["global_cr_id"] for x in war["tab4_falsified_and_archive"]["falsified_blacklist"]}
     # Hard API guard blocks manual blacklisting of `LEGACY_UNBOUND` creative
     blk_attempt = gh.post("/api/horse-race/blacklist", json={"global_cr_id": leg_pot["global_cr_id"]})
     assert blk_attempt.status_code == 400
 
-    # Meanwhile >=500 impr + 0.6% CTR (< 1.5%) IS classified as frontend hook failure (`前端钩子不及格`)
+    # Meanwhile >=500 impr + 0.6% CTR (< 1.5%) IS classified as frontend hook failure (`点广告的人少`)
     leg_low = next(c for c in all_crs if c["attribution_mode"] == "LEGACY_UNBOUND" and c["spend_usd"] == 30.0)
     assert leg_low["verdict_code"] == "LEGACY_LOW_CTR_FAILED"
-    assert "前端钩子不及格" in leg_low["verdict_badge_cn"]
+    assert "点广告的人少" in leg_low["verdict_badge_cn"]
 
     # (d) Probe metrics on `LEGACY_UNBOUND` rows remain `None` (`null`), and funnel average stays strictly 85.0%!
     for leg_c in (leg_pot, leg_win, leg_low):
