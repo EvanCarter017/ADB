@@ -155,17 +155,18 @@ COUNTRY_NAME_TO_ISO: dict[str, str] = {
 }
 
 DEFAULT_SCRAPERS_CONFIG: dict[str, Any] = {
-    "default_provider": "searchapi",
+    "default_provider": "scrapecreators",
     "auto_fallback": False,
+    "media_proxy_url": os.environ.get("ADBRAIN_MEDIA_PROXY", "http://127.0.0.1:8800"),
     "providers": {
         "scrapecreators": {
-            "enabled": False,
-            "api_key": "",
+            "enabled": True,
+            "api_key": os.environ.get("SCRAPECREATORS_API_KEY", ""),
             "base_url": "https://api.scrapecreators.com/v1/facebook/adLibrary/search/ads",
         },
         "searchapi": {
-            "enabled": True,
-            "api_key": os.environ.get("SEARCHAPI_API_KEY", ""),
+            "enabled": False,
+            "api_key": "",
             "base_url": "https://www.searchapi.io/api/v1/search",
             "engine": "meta_ad_library",
         },
@@ -177,7 +178,7 @@ DEFAULT_SCRAPERS_CONFIG: dict[str, Any] = {
         },
     },
     "collection_plan": {
-        "schedule_enabled": True,
+        "schedule_enabled": False,
         "interval_hours": 12,
         "countries": ["ALL"],
         "active_status": "active",
@@ -310,21 +311,22 @@ def get_masked_scrapers_config(settings: AppSettings) -> dict[str, Any]:
     ap = provs.get("apify") or {}
     ta = cfg.get("tech_account") or {}
     return {
-        "default_provider": cfg.get("default_provider", "searchapi"),
+        "default_provider": cfg.get("default_provider", "scrapecreators"),
         "auto_fallback": bool(cfg.get("auto_fallback", False)),
+        "media_proxy_url": str(cfg.get("media_proxy_url") or "http://127.0.0.1:8800"),
         "providers": {
-            "searchapi": {
-                "enabled": bool(sa.get("enabled", True)),
-                "has_key": bool((sa.get("api_key") or "").strip()),
-                "masked_key": mask_secret(sa.get("api_key") or ""),
-                "base_url": sa.get("base_url") or DEFAULT_SCRAPERS_CONFIG["providers"]["searchapi"]["base_url"],
-                "engine": sa.get("engine") or "meta_ad_library",
-            },
             "scrapecreators": {
-                "enabled": bool(sc.get("enabled", False)),
+                "enabled": bool(sc.get("enabled", True)),
                 "has_key": bool((sc.get("api_key") or "").strip()),
                 "masked_key": mask_secret(sc.get("api_key") or ""),
                 "base_url": sc.get("base_url") or DEFAULT_SCRAPERS_CONFIG["providers"]["scrapecreators"]["base_url"],
+            },
+            "searchapi": {
+                "enabled": False,
+                "has_key": False,
+                "masked_key": "",
+                "base_url": sa.get("base_url") or DEFAULT_SCRAPERS_CONFIG["providers"]["searchapi"]["base_url"],
+                "engine": sa.get("engine") or "meta_ad_library",
             },
             "apify": {
                 "enabled": bool(ap.get("enabled", False)),
@@ -345,8 +347,10 @@ def get_masked_scrapers_config(settings: AppSettings) -> dict[str, Any]:
 def save_scrapers_config(settings: AppSettings, updates: dict[str, Any], con: sqlite3.Connection | None = None) -> dict[str, Any]:
     """Update `config/scrapers.local.json` without clobbering existing secrets when input fields are left blank."""
     cur = ensure_scrapers_config(settings)
-    if updates.get("default_provider") in ("searchapi", "scrapecreators", "apify"):
+    if updates.get("default_provider") in ("scrapecreators", "apify", "searchapi"):
         cur["default_provider"] = str(updates["default_provider"])
+    if "media_proxy_url" in updates and updates["media_proxy_url"] is not None:
+        cur["media_proxy_url"] = str(updates["media_proxy_url"]).strip()
     if "auto_fallback" in updates:
         cur["auto_fallback"] = bool(updates["auto_fallback"])
 
@@ -2162,11 +2166,9 @@ class IntelScraperDaemon:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
+        """Automatic scheduled background polling is disabled by design; interactive search & manual triggers only."""
         ensure_scrapers_config(self.settings)
-        if self.settings.seed_demo_records:
-            return
-        self._thread = threading.Thread(target=self._loop, name="adbrain-intel-scraper", daemon=True)
-        self._thread.start()
+        return
 
     def _loop(self) -> None:
         while not self.stop_event.wait(60.0):

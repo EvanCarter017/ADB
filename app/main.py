@@ -6,10 +6,12 @@ Peptides Ad Brain V3.1 — Plain-Language UI · Pacific Time Settlement · Dual-
 from __future__ import annotations
 
 import json
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -132,6 +134,30 @@ from .engines.horse_race_engine import (
 )
 from .engines.sku_market_demand import rank_skus_by_market_demand_and_margin
 from .engines.topology_auditor import audit_data_topology_health
+from .ingestors.adlib_monitor_engine import (
+    UA_DESKTOP,
+    _get_active_media_proxy,
+    _make_monitoring_scope_key,
+    capture_landing_fullpage_screenshot,
+    compare_collection_against_latest_baseline,
+    fetch_and_cache_fb_image,
+    get_ad_detail_and_audience,
+    get_ad_video_transcript,
+    get_company_ads_matrix,
+    get_fb_page_profile,
+    get_independent_site_recon,
+    get_landing_page_info,
+    get_uk_audience_reference,
+    ingest_external_ad_into_adbrain_kb,
+    is_fb_cdn_url,
+    is_safe_public_http_url,
+    list_monitoring_baselines,
+    list_shared_curated_adlib_vault,
+    save_monitoring_baseline,
+    search_ad_library,
+    search_companies,
+    stage_external_ad_for_creative_lab,
+)
 from .ingestors.fb_csv_parser import ingest_meta_csv_bytes
 from .ingestors.intel_scraper import (
     IntelScraperDaemon,
@@ -2663,6 +2689,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             con.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (uid,))
         con.execute("DELETE FROM creative_prescriptions_log WHERE target_user_id = ?", (uid,))
         con.execute("UPDATE whatsapp_voc_insights SET submitted_by_user_id = NULL WHERE submitted_by_user_id = ?", (uid,))
+        con.execute("UPDATE adlib_monitoring_baselines SET created_by_user_id = NULL WHERE created_by_user_id = ?", (uid,))
         con.execute("DELETE FROM ai_review_messages WHERE session_id IN (SELECT session_id FROM ai_review_sessions WHERE user_id = ?)", (uid,))
         con.execute("DELETE FROM ai_review_sessions WHERE user_id = ?", (uid,))
         con.execute("UPDATE creatives_vault SET created_by_user_id = NULL WHERE created_by_user_id = ?", (uid,))
@@ -3380,6 +3407,380 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         if not target.is_relative_to(base_dir) or not _is_within_allowed_roots(target) or not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="未找到同行原图文件")
         return FileResponse(str(target), headers=_safe_media_headers)
+
+    # ---- Team-Wide External Meta Ad Library Monitoring & 8-Dimension Penetration (`ADMIN` + `BUYER`; `TECH` -> 403) ----
+    @app.get("/api/adlib/companies")
+    async def api_adlib_companies(q: str = "", user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            return await run_in_threadpool(
+                lambda: search_companies(app.state.settings, q, viewer_role=user["role"])
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/adlib/search")
+    async def api_adlib_search(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+
+        def _search_work(wcon):
+            return search_ad_library(
+                app.state.settings,
+                wcon,
+                mode=str(body.get("mode") or "keyword"),
+                query=str(body.get("query") or body.get("q") or ""),
+                company_page_id=str(body.get("companyPageId") or body.get("company_page_id") or ""),
+                company_name=str(body.get("companyName") or body.get("company_name") or ""),
+                country=str(body.get("country") or "US"),
+                status=str(body.get("status") or "ACTIVE"),
+                media_type=str(body.get("media_type") or "ALL"),
+                sort_by=str(body.get("sortBy") or body.get("sort_by") or "total_impressions"),
+                exact_phrase=bool(body.get("exact")),
+                feed_in=body.get("feed") if isinstance(body.get("feed"), dict) else None,
+                compare_baseline=bool(body.get("compare_baseline", True)),
+                viewer_role=user["role"],
+            )
+
+        if body.get("async_job"):
+            return _submit_db_ai_job(
+                user,
+                job_type="ADLIB_LIVE_SEARCH",
+                title_cn="外部素材库实时检索",
+                fn=_search_work,
+            )
+        try:
+            return await _run_db_worker(_search_work)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/baselines")
+    def api_adlib_list_baselines(user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        return {"ok": True, "baselines": list_monitoring_baselines(con, limit=25)}
+
+    @app.post("/api/adlib/baselines")
+    async def api_adlib_save_baseline(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        try:
+            return await _run_db_worker(
+                lambda wcon: save_monitoring_baseline(
+                    wcon,
+                    mode=str(body.get("mode") or "keyword"),
+                    query=str(body.get("query") or ""),
+                    company_page_id=str(body.get("companyPageId") or body.get("company_page_id") or ""),
+                    company_name=str(body.get("companyName") or body.get("company_name") or ""),
+                    country=str(body.get("country") or "US"),
+                    status=str(body.get("status") or "ACTIVE"),
+                    media_type=str(body.get("media_type") or "ALL"),
+                    ads=body.get("ads") or [],
+                    user_id=user["user_id"],
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/adlib/baselines/compare")
+    async def api_adlib_compare_baseline(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        mode = str(body.get("mode") or "keyword")
+        query = str(body.get("query") or "")
+        pid = str(body.get("companyPageId") or body.get("company_page_id") or "")
+        cname = str(body.get("companyName") or body.get("company_name") or "")
+        cc = str(body.get("country") or "US")
+        st_f = str(body.get("status") or "ACTIVE")
+        m_type = str(body.get("media_type") or "ALL")
+        s_key = _make_monitoring_scope_key(mode=mode, query=query, company_page_id=pid, country=cc, status=st_f)
+        return await _run_db_worker(
+            lambda wcon: {
+                "ok": True,
+                "report": compare_collection_against_latest_baseline(
+                    wcon,
+                    scope_key=s_key,
+                    mode=mode,
+                    query=query,
+                    company_page_id=pid,
+                    company_name=cname,
+                    country=cc,
+                    status=st_f,
+                    media_type=m_type,
+                    current_ads=body.get("ads") or [],
+                    baseline_id=body.get("baseline_id"),
+                ),
+            }
+        )
+
+    @app.get("/api/adlib/detail")
+    async def api_adlib_detail(id: str = "", refresh: int = 0, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            return await _run_db_worker(
+                lambda wcon: get_ad_detail_and_audience(
+                    app.state.settings,
+                    wcon,
+                    id,
+                    force_refresh=bool(refresh),
+                    viewer_role=user["role"],
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/ukref")
+    async def api_adlib_ukref(pageId: str = "", refresh: int = 0, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            return await _run_db_worker(
+                lambda wcon: get_uk_audience_reference(
+                    app.state.settings,
+                    wcon,
+                    pageId,
+                    force_refresh=bool(refresh),
+                    viewer_role=user["role"],
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/page")
+    async def api_adlib_page(url: str = "", pageId: str = "", refresh: int = 0, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            return await _run_db_worker(
+                lambda wcon: get_fb_page_profile(
+                    app.state.settings,
+                    wcon,
+                    url or pageId,
+                    force_refresh=bool(refresh),
+                    viewer_role=user["role"],
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/company")
+    async def api_adlib_company(
+        pageId: str = "",
+        country: str = "US",
+        cursor: str = "",
+        refresh: int = 0,
+        user=Depends(current_user),
+    ):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            return await _run_db_worker(
+                lambda wcon: get_company_ads_matrix(
+                    app.state.settings,
+                    wcon,
+                    pageId,
+                    country=country,
+                    cursor=cursor or None,
+                    force_refresh=bool(refresh),
+                    viewer_role=user["role"],
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/transcript")
+    async def api_adlib_transcript(id: str = "", refresh: int = 0, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            return await _run_db_worker(
+                lambda wcon: get_ad_video_transcript(
+                    app.state.settings,
+                    wcon,
+                    id,
+                    force_refresh=bool(refresh),
+                    viewer_role=user["role"],
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/landing")
+    async def api_adlib_landing(url: str = "", refresh: int = 0, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            return await _run_db_worker(
+                lambda wcon: get_landing_page_info(
+                    app.state.settings,
+                    wcon,
+                    url,
+                    force_refresh=bool(refresh),
+                )
+            )
+        except (ValueError, httpx.HTTPError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/site")
+    async def api_adlib_site(url: str = "", refresh: int = 0, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            return await _run_db_worker(
+                lambda wcon: get_independent_site_recon(
+                    app.state.settings,
+                    wcon,
+                    url,
+                    force_refresh=bool(refresh),
+                )
+            )
+        except (ValueError, httpx.HTTPError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/landing-shot")
+    async def api_adlib_landing_shot(url: str = "", refresh: int = 0, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        try:
+            shot_p = await run_in_threadpool(
+                lambda: capture_landing_fullpage_screenshot(
+                    app.state.settings,
+                    url,
+                    force_refresh=bool(refresh),
+                )
+            )
+            return FileResponse(
+                str(shot_p),
+                media_type="image/jpeg",
+                headers={**_safe_media_headers, "Cache-Control": "private, max-age=86400"},
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/adlib/media")
+    async def api_adlib_media(
+        request: Request,
+        u: str = "",
+        dl: int = 0,
+        name: str = "",
+        user=Depends(current_user),
+    ):
+        enforce_roles(user, "ADMIN", "BUYER")
+        if not u or not is_fb_cdn_url(u):
+            raise HTTPException(status_code=400, detail="仅支持公开 Meta CDN 媒体代理")
+
+        range_hdr = request.headers.get("range")
+        looks_video = bool(re.search(r"\.mp4(\?|$)|video", u, re.I))
+        if not dl and not range_hdr and not looks_video:
+            cached = await run_in_threadpool(fetch_and_cache_fb_image, app.state.settings, u)
+            if cached:
+                bin_p, ct = cached
+                return FileResponse(
+                    str(bin_p),
+                    media_type=ct,
+                    headers={**_safe_media_headers, "Cache-Control": "private, max-age=86400"},
+                )
+
+        proxy_u = await run_in_threadpool(_get_active_media_proxy, app.state.settings)
+        req_headers = {"User-Agent": UA_DESKTOP}
+        if range_hdr:
+            req_headers["Range"] = range_hdr
+
+        client = httpx.AsyncClient(proxy=proxy_u, timeout=35.0, follow_redirects=True, headers=req_headers)
+        try:
+            upstream = await client.send(client.build_request("GET", u), stream=True)
+        except httpx.HTTPError:
+            await client.aclose()
+            if proxy_u:
+                client = httpx.AsyncClient(timeout=35.0, follow_redirects=True, headers=req_headers)
+                upstream = await client.send(client.build_request("GET", u), stream=True)
+            else:
+                raise HTTPException(status_code=502, detail="海外 CDN 媒体拉取超时，请确认本机代理可用")
+
+        media_ct = upstream.headers.get("content-type") or "application/octet-stream"
+        out_headers: dict[str, str] = {"Cache-Control": "private, max-age=3600"}
+        for hk in ("content-length", "content-range", "accept-ranges"):
+            if upstream.headers.get(hk):
+                out_headers[hk.title()] = upstream.headers[hk]
+        if dl:
+            ext = ".mp4" if "video" in media_ct else (".png" if "png" in media_ct else (".webp" if "webp" in media_ct else ".jpg"))
+            safe_stem = re.sub(r"[^\w\-]+", "_", name or "fb_ad")[:60]
+            out_headers["Content-Disposition"] = f'attachment; filename="{safe_stem}{ext}"'
+
+        async def _stream_chunks():
+            try:
+                async for chunk in upstream.aiter_bytes(65536):
+                    yield chunk
+            finally:
+                await upstream.aclose()
+                await client.aclose()
+
+        return StreamingResponse(_stream_chunks(), status_code=upstream.status_code, media_type=media_ct, headers=out_headers)
+
+    @app.get("/api/adlib/ext-img")
+    async def api_adlib_ext_img(u: str = "", user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        if not u or not is_safe_public_http_url(u):
+            raise HTTPException(status_code=400, detail="无效的公开商品图地址")
+        proxy_u = await run_in_threadpool(_get_active_media_proxy, app.state.settings)
+        for p_try in ([proxy_u, None] if proxy_u else [None]):
+            try:
+                async with httpx.AsyncClient(proxy=p_try, timeout=15.0, follow_redirects=True, headers={"User-Agent": UA_DESKTOP}) as c:
+                    r = await c.get(u)
+                    ct = (r.headers.get("content-type") or "").lower()
+                    if r.is_success and ct.startswith("image/") and len(r.content) <= 12 * 1024 * 1024:
+                        return Response(content=r.content, media_type=ct, headers={**_safe_media_headers, "Cache-Control": "private, max-age=86400"})
+            except httpx.HTTPError:
+                continue
+        raise HTTPException(status_code=502, detail="外部商品图加载失败")
+
+    @app.post("/api/adlib/ingest-to-kb")
+    async def api_adlib_ingest_to_kb(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        ad_obj = body.get("ad") if isinstance(body.get("ad"), dict) else body
+        try:
+            return await _run_db_worker(
+                lambda wcon: ingest_external_ad_into_adbrain_kb(app.state.settings, wcon, ad_obj)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/adlib/stage-for-lab")
+    async def api_adlib_stage_for_lab(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        ad_obj = body.get("ad") if isinstance(body.get("ad"), dict) else body
+        return await run_in_threadpool(
+            lambda: stage_external_ad_for_creative_lab(app.state.settings, ad_obj)
+        )
+
+    @app.get("/api/adlib/curated-vault")
+    def api_adlib_curated_vault(
+        visual_category: str = "",
+        funnel_type: str = "",
+        q: str = "",
+        starred_only: bool = False,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
+        enforce_roles(user, "ADMIN", "BUYER")
+        return list_shared_curated_adlib_vault(
+            con,
+            visual_category=visual_category,
+            funnel_type=funnel_type,
+            q=q,
+            starred_only=starred_only,
+        )
+
+    @app.post("/api/adlib/curated-vault/star")
+    async def api_adlib_curated_vault_star(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json()
+        cid = int(body.get("id") or 0)
+        if cid <= 0:
+            raise HTTPException(status_code=400, detail="缺少有效标杆素材 id")
+        try:
+            return toggle_intel_creative_star(
+                con,
+                cid,
+                starred=body.get("starred"),
+                archived=body.get("archived") if user["role"] == "ADMIN" else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
 
     # ---- Strict RBAC Guards on Financial / Executive Alias Routes (`TECH` strictly 403!) ----
     @app.get("/api/data")

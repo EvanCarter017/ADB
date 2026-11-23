@@ -86,7 +86,7 @@ def test_1_topology_auditor_zero_islands_and_tech_desensitization(topo_env):
 
     assert topo["ok"] is True
     assert topo["healthy"] is True, f"Topology unhealthy: {json.dumps(topo, ensure_ascii=False, indent=2)}"
-    assert topo["active_tables_count"] == 34
+    assert topo["active_tables_count"] == 36
     assert "cross_site_clone_workorders" in topo["retired_tables_absent"]
     assert topo["retired_dead_tables_purged"] is True
     assert topo["retired_dual_engines_purged"] is True
@@ -109,7 +109,7 @@ def test_1_topology_auditor_zero_islands_and_tech_desensitization(topo_env):
     adm_topo = admin.get("/api/admin/topology-audit")
     assert adm_topo.status_code == 200
     assert adm_topo.json()["healthy"] is True
-    assert adm_topo.json()["active_tables_count"] == 34
+    assert adm_topo.json()["active_tables_count"] == 36
 
 
 def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env, monkeypatch):

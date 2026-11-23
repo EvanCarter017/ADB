@@ -1182,6 +1182,38 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
             approved_by              TEXT,
             applied_at               TEXT
         );
+
+        -- 37. Meta Ad Library Monitoring Baselines (ScrapeCreators Skill Reproducible Snapshots)
+        CREATE TABLE IF NOT EXISTS adlib_monitoring_baselines (
+            baseline_id              TEXT PRIMARY KEY,
+            mode                     TEXT NOT NULL DEFAULT 'keyword',
+            scope_key                TEXT NOT NULL,
+            query_text               TEXT,
+            company_page_id          TEXT,
+            company_name             TEXT,
+            country_code             TEXT NOT NULL DEFAULT 'US',
+            status_filter            TEXT NOT NULL DEFAULT 'ACTIVE',
+            media_type               TEXT NOT NULL DEFAULT 'ALL',
+            ads_count                INTEGER NOT NULL DEFAULT 0,
+            ads_snapshot_json        TEXT NOT NULL DEFAULT '[]',
+            created_by_user_id       TEXT REFERENCES users_and_buyers(user_id),
+            created_at               TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_amb_scope_created
+        ON adlib_monitoring_baselines(scope_key, created_at DESC);
+
+        -- 38. External Ad Library 8-Dimension Deep Penetration Shared Cache
+        CREATE TABLE IF NOT EXISTS adlib_deep_cache (
+            cache_key                TEXT PRIMARY KEY,
+            cache_kind               TEXT NOT NULL,
+            target_id                TEXT NOT NULL,
+            payload_json             TEXT NOT NULL,
+            fetched_at               TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_adc_kind_target
+        ON adlib_deep_cache(cache_kind, target_id);
         """
     )
 

@@ -346,15 +346,14 @@ def test_1_scrapers_config_defaults_and_static_anti_association_scan(intel_env):
     settings = load_settings(tmp_path)
     cfg = ensure_scrapers_config(settings)
 
-    assert cfg["default_provider"] == "searchapi"
+    assert cfg["default_provider"] == "scrapecreators"
     assert cfg["auto_fallback"] is False
-    assert cfg["providers"]["searchapi"]["enabled"] is True
-    assert cfg["providers"]["searchapi"]["engine"] == "meta_ad_library"
-    assert cfg["providers"]["scrapecreators"]["enabled"] is False
+    assert cfg["providers"]["scrapecreators"]["enabled"] is True
+    assert cfg["providers"]["searchapi"]["enabled"] is False
     assert cfg["providers"]["apify"]["enabled"] is False
 
     plan = cfg["collection_plan"]
-    assert plan["schedule_enabled"] is True
+    assert plan["schedule_enabled"] is False
     assert plan["interval_hours"] == 12
     assert plan["countries"] == ["ALL"]
     assert plan["media_type"] == "all"

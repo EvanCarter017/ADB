@@ -71,13 +71,47 @@
     kvCountry: "US",
     kvSubtab: "l1_heatmap",
     kvOverview: null,
+    // Team-Wide External Meta Ad Library Monitoring + 8-Dimension Penetration
+    adlibSubview: "search",
+    adlibMode: "keyword",
+    adlibQuery: "Peptides",
+    adlibCompanyId: "",
+    adlibCompanyName: "",
+    adlibCompaniesSuggest: [],
+    adlibCountry: "US",
+    adlibStatus: "ACTIVE",
+    adlibSortBy: "total_impressions",
+    adlibExact: false,
+    adlibAds: [],
+    adlibFeed: {},
+    adlibTotal: {},
+    adlibCreditsRemaining: null,
+    adlibMonitoringReport: null,
+    adlibBaselines: [],
+    adlibFilterTier: "",
+    adlibFilterType: "",
+    adlibFilterDest: "",
+    adlibFilterText: "",
+    adlibMergeVariants: true,
+    adlibRelevantOnly: false,
+    adlibActiveAdId: "",
+    adlibActiveAdSeed: null,
+    adlibAdvDir: {},
+    adlibAdvFilter: "",
+    adlibVault: null,
+    adlibVaultCat: "",
+    adlibVaultFunnel: "",
+    adlibVaultQ: "",
+    adlibVaultStarred: false,
+    labStagedExternal: null,
     clockTimer: null,
   };
 
   const ADMIN_TABS = [
     { key: "overview", label: "全盘数据总览" },
     { key: "creatives_sku", label: "全队素材与行情选品" },
-    { key: "adlib", label: "🖼️ 外部爆款情报库" },
+    { key: "adlib", label: "📚 外部素材库" },
+    { key: "creative_lab", label: "素材解析与改优" },
     { key: "knowledge_vault", label: "🧠 四层知识库与进化中心" },
     { key: "review_rules", label: "全盘复盘与规则进化" },
     { key: "config", label: "系统与货盘配置" },
@@ -92,6 +126,7 @@
   const BUYER_TABS = [
     { key: "my_cockpit", label: "我的个人数据看板" },
     { key: "today_tasks", label: "今日上传与任务指引" },
+    { key: "adlib", label: "📚 外部素材库" },
     { key: "creative_lab", label: "素材解析与改优" },
     { key: "issue_link", label: "生成投放链接" },
     { key: "campaigns_creatives", label: "计划与素材表现" },
@@ -594,14 +629,26 @@
 
   async function loadIntelGalleryData() {
     const qs = new URLSearchParams();
-    if (STATE.intelFilterCat) qs.set("visual_category", STATE.intelFilterCat);
-    if (STATE.intelFilterFunnel) qs.set("funnel_type", STATE.intelFilterFunnel);
-    if (STATE.intelFilterCountry) qs.set("country", STATE.intelFilterCountry);
-    if (STATE.intelFilterMinDays > 0) qs.set("min_days", String(STATE.intelFilterMinDays));
-    if (STATE.intelFilterStarred) qs.set("starred_only", "true");
-    if (STATE.intelSearch) qs.set("q", STATE.intelSearch);
-    qs.set("sort_by", STATE.intelSortBy || "days");
-    STATE.intelGallery = await api(`/api/intel/gallery?${qs.toString()}`);
+    if (STATE.adlibVaultCat) qs.set("visual_category", STATE.adlibVaultCat);
+    if (STATE.adlibVaultFunnel) qs.set("funnel_type", STATE.adlibVaultFunnel);
+    if (STATE.adlibVaultStarred) qs.set("starred_only", "true");
+    if (STATE.adlibVaultQ) qs.set("q", STATE.adlibVaultQ);
+    const [vaultRes, baseRes] = await Promise.all([
+      api(`/api/adlib/curated-vault?${qs.toString()}`).catch(() => ({ items: [], categories: [], total_count: 0 })),
+      api("/api/adlib/baselines").catch(() => ({ baselines: [] })),
+    ]);
+    STATE.adlibVault = vaultRes;
+    STATE.adlibBaselines = baseRes.baselines || [];
+  }
+
+  function checkAdHashDeepLink() {
+    const m = String(window.location.hash || "").match(/^#\/?ad\/(\d{8,22})/);
+    if (m && STATE.user && STATE.user.role !== "TECH") {
+      STATE.adlibActiveAdId = m[1];
+      STATE.adlibSubview = "pen8d";
+      return true;
+    }
+    return false;
   }
 
   async function bootstrapWorkspace() {
@@ -627,9 +674,13 @@
     } else {
       await refreshWorkbenchData();
       renderNavTabs();
-      const defaultTab = STATE.user.role === "ADMIN" ? "overview" : "my_cockpit";
-      const validTab = STATE.activeTab && !STATE.activeTab.startsWith("tech_") ? STATE.activeTab : defaultTab;
-      await switchTab(validTab);
+      if (checkAdHashDeepLink()) {
+        await switchTab("adlib");
+      } else {
+        const defaultTab = STATE.user.role === "ADMIN" ? "overview" : "my_cockpit";
+        const validTab = STATE.activeTab && !STATE.activeTab.startsWith("tech_") ? STATE.activeTab : defaultTab;
+        await switchTab(validTab);
+      }
     }
 
     refreshClock();
@@ -1848,8 +1899,19 @@
   }
 
   // =========================================================================
-  // BUYER TAB 3: 素材解析与改优（并排对标 SearchAPI 同行真图 · 对错清单 · AI 改图提示词）
+  // BUYER & ADMIN TAB: 素材解析与改优（并排对标外部素材库真图 · 对错清单 · AI 改图提示词）
   // =========================================================================
+  function dataUriToBlob(dataUri) {
+    const parts = String(dataUri || "").split(",");
+    if (parts.length < 2) return null;
+    const mimeMatch = parts[0].match(/:(.*?);/);
+    const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+    const binStr = atob(parts[1]);
+    const arr = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) arr[i] = binStr.charCodeAt(i);
+    return new Blob([arr], { type: mime });
+  }
+
   function renderCreativeLab() {
     const main = document.getElementById("app-main");
     const sites = STATE.wb.sites || [];
@@ -1859,12 +1921,13 @@
       return am !== "LEGACY_UNBOUND" && lc !== "LEGACY_ARCHIVED";
     });
     const res = STATE.labLastResult;
+    const stagedExt = STATE.labStagedExternal;
 
     main.innerHTML = `
       <div class="row-between">
         <div>
           <h2 class="section-title">素材解析与改优（对标同行爆款找茬 + AI 改图指令）</h2>
-          <div class="small muted">上传主管给你的图或草稿图，AI 自动调出同品类存活最久的 SearchAPI 同行真图做比对，直接标出<strong>什么元素是对的、什么是错的、怎么用 AI 工具改图</strong>，并生成 3 套投放文案。</div>
+          <div class="small muted">上传草稿图或从【📚 外部素材库】一键送入公开同行广告，AI 自动调出同品类长寿真图比对，标出<strong>什么元素是对的、什么是错的、怎么用 AI 工具生成原创改图</strong>，并生成 3 套投放文案。</div>
         </div>
         <span class="pill-ok">不扣名额 · 免重传直通生链</span>
       </div>
@@ -1879,6 +1942,17 @@
 
       <div class="split-grid">
         <form id="form-creative-lab" class="stage-box">
+          ${stagedExt ? `
+            <div class="proposal-box" style="display:flex; gap:10px; align-items:center;">
+              ${stagedExt.has_image ? `<img src="${esc(stagedExt.image_data_uri)}" style="width:68px; height:68px; object-fit:cover; border-radius:8px; border:1px solid #cbd5e1;">` : ""}
+              <div style="flex:1; min-width:0;">
+                <div class="small"><strong>已从【📚 外部素材库】载入公开同行广告：</strong>${esc(stagedExt.page_name || "-")} <span class="mono muted">#${esc(stagedExt.ad_archive_id || "")}</span></div>
+                <div class="small muted" style="margin-top:2px;">${esc(stagedExt.epistemic_note_cn || "用于拆解视觉构图与转化钩子，请勿原图直接照搬投放。")}</div>
+              </div>
+              <button type="button" id="btn-clear-staged-ext" class="lumi-btn lumi-btn--small">清除</button>
+            </div>
+          ` : ""}
+
           <div class="form-grid">
             <div class="field">
               <label>投放站点（用于核对站内在售 SKU 与价格）</label>
@@ -1889,8 +1963,8 @@
             <div class="field">
               <label>目标地区与文案语言</label>
               <select class="input" name="target_country">
-                <option value="US">US 美国（英文文案）</option>
-                <option value="PR">PR 波多黎各（西语文案）</option>
+                <option value="US" ${stagedExt?.country !== "PR" ? "selected" : ""}>US 美国（英文文案）</option>
+                <option value="PR" ${stagedExt?.country === "PR" ? "selected" : ""}>PR 波多黎各（西语文案）</option>
               </select>
             </div>
           </div>
@@ -1905,16 +1979,16 @@
           ` : ""}
 
           <div class="field">
-            <label>${STATE.labMode === "LIVE_CREATIVE_DIAGNOSIS" ? "上传新改对比图（可选，不传则读取该素材原图）" : (STATE.labMode === "COMPETITOR_TEARDOWN" ? "上传同行广告原图 / 截图" : "上传待审图片")}</label>
-            <input class="input" type="file" name="file" accept="image/*" ${STATE.labMode !== "LIVE_CREATIVE_DIAGNOSIS" ? "required" : ""}>
+            <label>${STATE.labMode === "LIVE_CREATIVE_DIAGNOSIS" ? "上传新改对比图（可选，不传则读取该素材原图）" : (stagedExt?.has_image ? "更换本地图片（可选，留空直接使用上方外部素材库原图）" : (STATE.labMode === "COMPETITOR_TEARDOWN" ? "上传同行广告原图 / 截图" : "上传待审图片"))}</label>
+            <input class="input" type="file" name="file" accept="image/*" ${(STATE.labMode !== "LIVE_CREATIVE_DIAGNOSIS" && !stagedExt?.has_image) ? "required" : ""}>
           </div>
           <div class="field">
             <label>草稿主文案（可选，留空则自动生成 3 套现成文案）</label>
-            <textarea class="input" name="primary_text" placeholder="可粘贴你准备用的文案让 AI 一起核对，或直接留空"></textarea>
+            <textarea class="input" name="primary_text" placeholder="可粘贴你准备用的文案让 AI 一起核对，或直接留空">${esc(stagedExt?.primary_text || "")}</textarea>
           </div>
           <div class="form-grid">
-            <div class="field"><label>卡片标题 Headline（可选）</label><input class="input" name="headline_text" placeholder="可选"></div>
-            <div class="field"><label>副标题 Description（可选）</label><input class="input" name="description_text" placeholder="可选"></div>
+            <div class="field"><label>卡片标题 Headline（可选）</label><input class="input" name="headline_text" placeholder="可选" value="${esc(stagedExt?.headline_text || "")}"></div>
+            <div class="field"><label>副标题 Description（可选）</label><input class="input" name="description_text" placeholder="可选" value="${esc(stagedExt?.description_text || "")}"></div>
           </div>
           <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">开始比对同行素材并生成改图方案</button>
         </form>
@@ -1929,8 +2003,8 @@
               <div><strong>上传图片后，这里只给你 4 样最实在的结果：</strong></div>
               <div>1. 🟢 <strong>这张图做对了什么</strong>（哪些元素要保留）</div>
               <div>2. 🔴 <strong>这张图错在哪里 & 怎么改</strong>（核对站内真实 SKU、价格与同行经验）</div>
-              <div>3. 🖼️ <strong>同行长寿真图与原文案并排比对</strong>（直接看 SearchAPI 抓到的百天真图怎么拍、怎么写）</div>
-              <div>4. 🪄 <strong>一键复制 AI 改图提示词 + 3 套投放文案</strong>（发给 ChatGPT/Gemini/MJ 改完图后，一键带去领追踪链接）</div>
+              <div>3. 🖼️ <strong>同行长寿真图与原文案并排比对</strong>（直接对照外部素材库长寿真图怎么拍、怎么写）</div>
+              <div>4. 🪄 <strong>一键复制 AI 改图提示词 + 3 套投放文案</strong>（发给 ChatGPT/Gemini/MJ 改完原创图后，一键带去领追踪链接）</div>
             </div>
           `}
         </div>
@@ -1964,6 +2038,11 @@
       ` : ""}
     `;
 
+    document.getElementById("btn-clear-staged-ext")?.addEventListener("click", () => {
+      STATE.labStagedExternal = null;
+      renderCreativeLab();
+    });
+
     main.querySelectorAll("[data-lab-mode]").forEach(btn => {
       btn.addEventListener("click", () => {
         STATE.labMode = btn.dataset.labMode;
@@ -1976,6 +2055,11 @@
       const formTarget = e.target;
       const fd = new FormData(formTarget);
       fd.set("scene_mode", STATE.labMode);
+      const pickedFile = fd.get("file");
+      if ((!pickedFile || !pickedFile.size) && STATE.labStagedExternal?.has_image) {
+        const blob = dataUriToBlob(STATE.labStagedExternal.image_data_uri);
+        if (blob) fd.set("file", blob, STATE.labStagedExternal.filename || "ext_ref.jpg");
+      }
       const subBtn = formTarget.querySelector('button[type="submit"]');
       try {
         await withAiLoading(subBtn, {
@@ -2937,7 +3021,7 @@
           await withAiLoading(cfBtn, {
             label: "正在签发专属链接",
             bannerHost: cf,
-            stages: ["正在向独立站登记 Cxxxx 探针与免死探索签配置…"],
+            stages: ["正在向独立站登记 Cxxxx 追踪探针与探索测试配额…"],
           }, async () => {
             STATE.linkIssuedResult = await api("/api/creatives/confirm-link", {
               method: "POST",
@@ -3922,296 +4006,1565 @@
   }
 
   // =========================================================================
-  // ADMIN TAB 3: 🖼️ 外部爆款情报库（纯同行原图画廊 + 4条极简简报 · 零密钥零OA派单）
+  // TEAM-WIDE TAB (`ADMIN` + ALL `BUYER`s): 📚 外部素材库
+  // ScrapeCreators Live Monitoring + Skill Baseline Diff + 8-Dimension Penetration
   // =========================================================================
-  function renderAdminAdLibrary() {
-    const main = document.getElementById("app-main");
-    const g = STATE.intelGallery || { total_count: 0, starred_count: 0, visual_categories: [], category_counts: {}, sync_health: {}, ai_summary: null, items: [] };
-    const cats = g.visual_categories?.length ? g.visual_categories : [
-      "源头工厂与冻干产线",
-      "西林瓶与整盒Kit实拍",
-      "HPLC与第三方COA谱图背书",
-      "美仓现货与冷链包装",
-      "B2B批发阶梯与询盘转化",
-    ];
-    const lastSync = g.sync_health?.last_synced_at
-      ? g.sync_health.last_synced_at.slice(0, 16).replace("T", " ") + " UTC"
-      : "等待后台首轮自动采集完成";
+  let _pen8dToken = 0;
 
-    const availCountries = g.available_countries?.length ? g.available_countries : ["GLOBAL", "US", "CA", "GB", "AU"];
-    const fCounts = g.funnel_counts || {};
-    const funnelBadgeStyle = (ft, badge) => {
-      if (String(badge || "").includes("斗篷")) return "background:#fef3c7; color:#92400e; border:1px solid #fcd34d;";
-      if (ft === "STOREFRONT_LP") return "background:#dcfce7; color:#166534; border:1px solid #86efac;";
-      if (ft === "WHATSAPP_DIRECT") return "background:#dbeafe; color:#1e40af; border:1px solid #93c5fd;";
-      return "background:#f3e8ff; color:#6b21a8; border:1px solid #d8b4fe;";
+  function adlibMediaUrl(rawUrl, dl = false, fname = "fb_ad") {
+    if (!rawUrl) return "";
+    let u = `/api/adlib/media?u=${encodeURIComponent(rawUrl)}`;
+    if (dl) u += `&dl=1&name=${encodeURIComponent(fname)}`;
+    return u;
+  }
+
+  function adlibExtImgUrl(rawUrl) {
+    if (!rawUrl) return "";
+    return `/api/adlib/ext-img?u=${encodeURIComponent(rawUrl)}`;
+  }
+
+  function adlibCitationUrl(ad) {
+    if (ad?.libraryUrl) return ad.libraryUrl;
+    const aid = ad?.id || ad?.ad_archive_id || "";
+    return aid ? `https://www.${"facebook.com"}/ads/library/?id=${encodeURIComponent(aid)}` : "";
+  }
+
+  const ADLIB_FLUFF_SET = new Set([
+    "direct", "directly", "source", "sourcing", "manufacturer", "manufacturers", "factory", "factories",
+    "supplier", "suppliers", "supply", "wholesale", "bulk", "best", "top", "buy", "sale", "shop", "store",
+    "online", "official", "price", "discount", "free", "shipping", "quality", "premium", "high", "pure",
+    "purity", "oem", "odm", "usa", "us", "lab", "labs", "company", "brand", "the", "for", "and", "with",
+  ]);
+
+  function isAdRelevantLocal(ad) {
+    const kwRaw = String(ad.keyword || STATE.adlibQuery || "").toLowerCase();
+    const words = kwRaw.split(/[^a-z0-9+]+/).filter(w => w.length >= 2 && !ADLIB_FLUFF_SET.has(w));
+    if (!words.length) return true;
+    const hay = [
+      ad.page, ad.title, ad.body, ad.linkDesc, ad.domain, ad.link,
+      ...((ad.cards || []).map(c => `${c.title || ""} ${c.body || ""} ${c.desc || ""}`)),
+    ].join(" ").toLowerCase();
+    return words.some(w => {
+      const stem = w.length >= 5 && w.endsWith("s") ? w.slice(0, -1) : w;
+      return hay.includes(stem);
+    });
+  }
+
+  function getFilteredAdlibAds() {
+    let list = (STATE.adlibAds || []).slice();
+    if (STATE.adlibRelevantOnly && STATE.adlibMode === "keyword") {
+      list = list.filter(isAdRelevantLocal);
+    }
+    if (STATE.adlibFilterTier) {
+      list = list.filter(a => a.tier === STATE.adlibFilterTier);
+    }
+    if (STATE.adlibFilterType === "video") {
+      list = list.filter(a => a.type === "video" || Boolean(a.video));
+    } else if (STATE.adlibFilterType === "image") {
+      list = list.filter(a => a.type !== "video" && !a.video);
+    }
+    if (STATE.adlibFilterDest === "web") {
+      list = list.filter(a => a.dest === "web");
+    } else if (STATE.adlibFilterDest === "dm") {
+      list = list.filter(a => ["whatsapp", "messenger", "instagram"].includes(a.dest));
+    } else if (STATE.adlibFilterDest === "platform") {
+      list = list.filter(a => a.dest === "platform");
+    }
+    if (STATE.adlibFilterText.trim()) {
+      const q = STATE.adlibFilterText.trim().toLowerCase();
+      list = list.filter(a =>
+        `${a.id} ${a.page} ${a.host} ${a.title} ${a.body} ${a.cta}`.toLowerCase().includes(q)
+      );
+    }
+    if (STATE.adlibMergeVariants) {
+      const grouped = new Map();
+      for (const ad of list) {
+        const sig = `${ad.pageId || ad.page}|${(ad.body || "").slice(0, 80)}|${ad.host || ad.dest}`;
+        if (!grouped.has(sig)) {
+          grouped.set(sig, { ...ad, mergedGroupCount: 1 });
+        } else {
+          const cur = grouped.get(sig);
+          cur.mergedGroupCount += 1;
+          if ((ad.days || 0) > (cur.days || 0)) {
+            const cnt = cur.mergedGroupCount;
+            Object.assign(cur, ad, { mergedGroupCount: cnt });
+          }
+        }
+      }
+      list = Array.from(grouped.values());
+    }
+    return list;
+  }
+
+  async function sendExternalAdToCreativeLab(btn, ad) {
+    try {
+      await withAiLoading(btn, {
+        label: "载入审图室中",
+        stages: ["正在缓存高清原图并预填文案至【素材解析与改优】…"],
+      }, async () => {
+        const res = await api("/api/adlib/stage-for-lab", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ad }),
+        });
+        STATE.labMode = "COMPETITOR_TEARDOWN";
+        STATE.labStagedExternal = res;
+        toast("✅ 已载入【素材解析与改优】：可一键拆解构图并生成原创改图指令");
+        await switchTab("creative_lab");
+      });
+    } catch (err) {
+      toast("送入审图室失败：" + err.message);
+    }
+  }
+
+  async function ingestExternalAdToKb(btn, ad) {
+    try {
+      await withAiLoading(btn, {
+        label: "沉淀入库中",
+        stages: ["正在永久缓存原图并同步反哺四层知识库长寿先验权重…"],
+      }, async () => {
+        const res = await api("/api/adlib/ingest-to-kb", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ad: { ...ad, country: STATE.adlibCountry || "US" } }),
+        });
+        await loadIntelGalleryData();
+        toast(`✅ 已永久沉淀至团队共享标杆库（流派：${res.visual_category} · 已刷新知识库长寿先验）`);
+      });
+    } catch (err) {
+      toast("沉淀失败：" + err.message);
+    }
+  }
+
+  function openAdlib8DPenetration(adId, seedAd = null) {
+    const cleanId = String(adId || "").trim();
+    if (!cleanId) return;
+    STATE.adlibActiveAdId = cleanId;
+    STATE.adlibActiveAdSeed = seedAd || (STATE.adlibAds || []).find(x => String(x.id) === cleanId) || null;
+    STATE.adlibSubview = "pen8d";
+    try {
+      history.replaceState(null, "", `#/ad/${encodeURIComponent(cleanId)}`);
+    } catch {}
+    renderAdminAdLibrary();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function openSkillMonitoringReportModal(report) {
+    if (!report) {
+      toast("暂无对比数据，请先执行一次检索");
+      return;
+    }
+    const cs = report.collection_settings || {};
+    const sc = report.summary_counts || {};
+    const changes = report.what_changed || [];
+    const patterns = report.creative_patterns || [];
+    const limits = report.limits_and_review_flags || [];
+
+    const html = `
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <div class="recessed-box small" style="line-height:1.65;">
+          <div><strong>1. 采集设置与样本范围声明（Collection Settings）</strong></div>
+          <div>检索模式：<span class="mono">${esc(cs.mode || "-")}</span> · 国家/地区：<span class="mono">${esc(cs.country || "US")}</span> · 状态：<span class="mono">${esc(cs.status || "ACTIVE")}</span> · 媒体：<span class="mono">${esc(cs.media_type || "ALL")}</span> · 当前样本数：<strong>${cs.current_count ?? 0}</strong> 条</div>
+          <div class="muted">样本边界声明：${esc(cs.sample_assumption_cn || "")}</div>
+          ${report.has_prior_baseline
+            ? `<div style="color:#166534; font-weight:600;">已对比历史基线 <span class="mono">${esc(report.prior_baseline_id)}</span>（保存于 ${esc((report.prior_created_at || "").slice(0, 19).replace("T", " "))} · 基线样本 ${report.prior_count} 条）</div>`
+            : `<div style="color:#92400e; font-weight:600;">当前检索条件尚无历史基线记录。点击页面上方【📌 存为监控基线】后，下次同参数检索将自动输出增量可见变动对比！</div>`
+          }
+        </div>
+
+        <div class="stage-box" style="padding:12px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+            <strong>2. 可见创意变动明细（What Changed）</strong>
+            <div class="chip-row small">
+              <span class="pill-ok">新增公开广告 ${sc.new_public_ad ?? 0}</span>
+              <span class="pill-warn">可见要素变更 ${sc.creative_modified ?? 0}</span>
+              <span class="pill-tag">本次未出现/已停 ${sc.inactive_or_absent ?? 0}</span>
+              <span class="muted">无显著变化 ${sc.unchanged ?? 0}</span>
+            </div>
+          </div>
+          ${changes.length ? `
+            <div class="table-wrap" style="max-height:280px; overflow-y:auto;">
+              <table class="data-table">
+                <thead><tr><th>广告编号</th><th>广告主主页</th><th>变动分类</th><th>可见事实描述</th><th>公开源链接</th></tr></thead>
+                <tbody>
+                  ${changes.map(c => `
+                    <tr>
+                      <td class="mono small"><button type="button" class="lumi-btn lumi-btn--small" data-modal-jump-8d="${esc(c.ad_archive_id)}">#${esc(c.ad_archive_id)}</button></td>
+                      <td class="small"><strong>${esc(c.page_name || "-")}</strong></td>
+                      <td><span class="${c.change_type === "new_public_ad" ? "pill-ok" : (c.change_type === "creative_modified" ? "pill-warn" : "pill-tag")}">${esc(c.change_badge_cn || c.change_type)}</span></td>
+                      <td class="small">${esc(c.visible_change || "")}</td>
+                      <td class="small"><a href="${esc(c.source_url)}" target="_blank" rel="noopener">原帖 ↗</a></td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : `<div class="small muted">${report.has_prior_baseline ? "与上次基线相比，当前样本未检出可见创意或状态变动。" : "保存首次监控基线后，此处自动列出新增广告、改文案/换按钮/换落地页及本次未出现项。"}</div>`}
+        </div>
+
+        <div class="stage-box" style="padding:12px;">
+          <strong>3. 跨样本创意主题归纳（Creative Patterns）</strong>
+          <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
+            ${patterns.length ? patterns.map(p => `
+              <div class="recessed-box small">
+                <div class="row-between">
+                  <strong>${esc(p.theme_cn)}（命中 ${p.count} 条）</strong>
+                  <span class="${p.count >= 2 ? "pill-ok" : "pill-tag"}">${esc(p.observation_tier_cn)}</span>
+                </div>
+                <div class="muted">关联公开样本：${(p.examples || []).map(ex => `<a href="${esc(ex.source_url)}" target="_blank" rel="noopener" class="mono">${esc(ex.page_name || ex.ad_archive_id)} (#${esc(ex.ad_archive_id)})</a>`).join(" · ")}</div>
+              </div>
+            `).join("") : `<div class="small muted">当前样本较少，暂无明显重复出现的主题模式。</div>`}
+          </div>
+        </div>
+
+        <div class="recessed-box small" style="border-left:3px solid #f59e0b;">
+          <strong>4. 公开数据证明边界与人工复核标记（Limits & Review Flags）</strong>
+          <ul style="margin:6px 0 0 18px; padding:0; line-height:1.65;">
+            ${limits.map(l => `<li>${esc(l)}</li>`).join("")}
+          </ul>
+        </div>
+      </div>
+    `;
+    openModal("📊 公开广告资料库监控变动报告（meta-ad-library-monitoring）", html);
+    document.getElementById("modal-body")?.querySelectorAll("[data-modal-jump-8d]").forEach(b => {
+      b.addEventListener("click", () => {
+        closeModal();
+        openAdlib8DPenetration(b.dataset.modalJump8d);
+      });
+    });
+  }
+
+  function openExportCopyForAiModal(filteredAds) {
+    if (!filteredAds.length) {
+      toast("当前无可导出的公开广告列表");
+      return;
+    }
+    const buildExportStr = (fmt, list, transcriptsMap = {}) => {
+      if (fmt === "jsonl") {
+        return list.map(a => JSON.stringify({
+          ad_archive_id: a.id,
+          page_name: a.page,
+          running_days: a.days,
+          variants: a.variants,
+          media_type: a.type,
+          cta: a.cta,
+          destination_host: a.host,
+          headline: a.title,
+          primary_text: a.body,
+          transcript: transcriptsMap[a.id] || undefined,
+          source_url: adlibCitationUrl(a),
+        })).join("\n");
+      }
+      if (fmt === "txt") {
+        return list.map((a, idx) => [
+          `=== [${idx + 1}] ${a.page || "未知主页"} | 存活 ${a.days} 天 | 变体 ${a.variants} | #${a.id} ===`,
+          `承接: ${a.destLabel || a.dest} (${a.host || "-"}) | 按钮: ${a.cta || "-"}`,
+          a.title ? `标题: ${a.title}` : "",
+          `正文:\n${a.body || "(无正文)"}`,
+          transcriptsMap[a.id] ? `视频口播稿:\n${transcriptsMap[a.id]}` : "",
+          `公开链接: ${adlibCitationUrl(a)}`,
+        ].filter(Boolean).join("\n")).join("\n\n");
+      }
+      const header = [
+        `# 公开同行广告样本整理（共 ${list.length} 条 · 采集地区 ${STATE.adlibCountry}）`,
+        `> 说明：以下为公开广告资料库可见文案与承接结构，仅供归纳行业钩子与卖点参考，严禁逐字照搬。`,
+        "",
+      ].join("\n");
+      const blocks = list.map((a, idx) => [
+        `## ${idx + 1}. ${a.page || "未知主页"}（存活 ${a.days} 天 · 同素材 ${a.variants} 组 · \`#${a.id}\`）`,
+        `- **媒体与去向**：${a.type === "video" ? "视频" : "图片/轮播"} · ${a.destLabel || a.dest}（\`${a.host || "-"}\`） · 按钮 \`${a.cta || "-"}\``,
+        a.title ? `- **卡片标题**：${a.title}` : "",
+        `- **公开源链接**：${adlibCitationUrl(a)}`,
+        `- **正文文案**：\n\`\`\`text\n${a.body || "(无正文)"}\n\`\`\``,
+        transcriptsMap[a.id] ? `- **视频口播逐字稿**：\n\`\`\`text\n${transcriptsMap[a.id]}\n\`\`\`` : "",
+      ].filter(Boolean).join("\n"));
+      return header + blocks.join("\n\n");
     };
 
-    main.innerHTML = `
-      <div class="stage-box">
+    const transcriptsCache = {};
+    let curFmt = "md";
+    openModal(`📝 批量导出同行文案喂给 AI 分析（当前筛选 ${filteredAds.length} 条）`, `
+      <div style="display:flex; flex-direction:column; gap:10px;">
         <div class="row-between" style="flex-wrap:wrap; gap:8px;">
           <div class="chip-row">
-            <span class="${g.sync_health?.healthy !== false ? "pill-ok" : "pill-warn"}">● 全球 ALL 监控中</span>
-            <span class="small">
-              已收录全球去重爆款原图 <strong>${g.total_count || 0}</strong> 张 · 覆盖范围 <strong>${esc((g.sync_health?.covered_countries || ["ALL"]).join(" / "))}</strong> · 绑定我方真实在售货盘 · 最近更新 <span class="mono">${esc(lastSync)}</span>
-            </span>
+            <button type="button" class="lumi-chip is-active" data-exp-fmt="md">Markdown（推荐喂给 AI）</button>
+            <button type="button" class="lumi-chip" data-exp-fmt="txt">纯文本 TXT</button>
+            <button type="button" class="lumi-chip" data-exp-fmt="jsonl">JSONL 结构化</button>
           </div>
           <div class="chip-row">
-            <button type="button" id="btn-intel-refresh-summary" class="lumi-btn lumi-btn--tonal lumi-btn--small">🧠 刷新全球链路与赛马选题简报</button>
-            <button type="button" id="btn-intel-pin-memory" class="lumi-btn lumi-btn--accent lumi-btn--small">📌 一键沉淀入主管全局记忆库</button>
+            <button type="button" id="btn-exp-pull-tr" class="lumi-btn lumi-btn--tonal lumi-btn--small">🎙 补拉前 6 条视频口播逐字稿</button>
+            <button type="button" id="btn-exp-copy" class="lumi-btn lumi-btn--accent lumi-btn--small">📋 一键复制全部</button>
+            <button type="button" id="btn-exp-dl" class="lumi-btn lumi-btn--small">💾 下载文件</button>
           </div>
         </div>
+        <textarea id="txt-adlib-export-preview" class="input mono small" rows="16" readonly></textarea>
+      </div>
+    `);
+    const mBody = document.getElementById("modal-body");
+    const txtArea = document.getElementById("txt-adlib-export-preview");
+    const refreshText = () => {
+      if (txtArea) txtArea.value = buildExportStr(curFmt, filteredAds, transcriptsCache);
+    };
+    refreshText();
 
-        <div class="proposal-box">
-          <div class="row-between">
-            <span class="sub-title">🧠 外部同行核心趋势简报（4条速览 · 绑定我方真实在售 SKU）</span>
-            ${g.ai_summary?.created_at ? `<span class="small muted mono">样本 ${g.ai_summary.sample_count || 0} 组 · ${esc(g.ai_summary.model || "")} · ${esc((g.ai_summary.created_at || "").slice(0, 16).replace("T", " "))}</span>` : ""}
-          </div>
-          <div style="font-size:13px; line-height:1.7;">
-            ${g.ai_summary?.markdown
-              ? renderSimpleMd(g.ai_summary.markdown)
-              : '<span class="muted">点击右上角【刷新全球链路与赛马选题简报】即可生成 4 条精炼总结。</span>'}
-          </div>
+    mBody?.querySelectorAll("[data-exp-fmt]").forEach(b => {
+      b.addEventListener("click", () => {
+        curFmt = b.dataset.expFmt;
+        mBody.querySelectorAll("[data-exp-fmt]").forEach(x => x.classList.toggle("is-active", x === b));
+        refreshText();
+      });
+    });
+    document.getElementById("btn-exp-copy")?.addEventListener("click", () => copyText(txtArea.value));
+    document.getElementById("btn-exp-dl")?.addEventListener("click", () => {
+      const ext = curFmt === "jsonl" ? "jsonl" : (curFmt === "txt" ? "txt" : "md");
+      const blob = new Blob([txtArea.value], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `adlib_copy_${STATE.adlibCountry}_${Date.now()}.${ext}`;
+      a.click();
+    });
+    document.getElementById("btn-exp-pull-tr")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      const vidAds = filteredAds.filter(a => a.type === "video" || a.video).slice(0, 6);
+      if (!vidAds.length) {
+        toast("当前列表中没有视频广告");
+        return;
+      }
+      await withAiLoading(btn, { label: "提取口播稿中", stages: [`正在并发提取 ${vidAds.length} 条视频口播逐字稿…`] }, async () => {
+        await Promise.all(vidAds.map(async v => {
+          try {
+            const tr = await api(`/api/adlib/transcript?id=${encodeURIComponent(v.id)}`);
+            if (tr?.text) transcriptsCache[v.id] = tr.text;
+          } catch {}
+        }));
+        refreshText();
+        toast("✅ 已合并视频口播逐字稿");
+      });
+    });
+  }
+
+  function renderAudienceBarsHtml(audObj, sourceNoteCn = "") {
+    if (!audObj || !audObj.eu) {
+      return `<div class="small muted">该条美区商业广告未公开披露受众年龄与性别分布（Meta 仅对欧盟与英国法律辖区强制公开广告触达人口画像）。</div>`;
+    }
+    const g = audObj.byGender || { male: 0, female: 0, unknown: 0 };
+    const gSum = Math.max(1, (g.male || 0) + (g.female || 0) + (g.unknown || 0));
+    const mPct = Math.round(((g.male || 0) / gSum) * 100);
+    const fPct = Math.round(((g.female || 0) / gSum) * 100);
+    const agMap = audObj.byAgeGender || {};
+    const ageKeys = ["18-24", "25-34", "35-44", "45-54", "55-64", "65+"].filter(k => agMap[k]);
+    let maxRow = 1;
+    ageKeys.forEach(k => {
+      maxRow = Math.max(maxRow, (agMap[k].male || 0) + (agMap[k].female || 0));
+    });
+
+    return `
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        ${sourceNoteCn ? `<div class="recessed-box small" style="background:#eff6ff; border-color:#bfdbfe; color:#1e3a8a;">${esc(sourceNoteCn)}</div>` : ""}
+        <div class="pen8d-kv-grid">
+          <div class="pen8d-kv-cell"><div class="k">英欧公开触达人数</div><div class="v mono">${audObj.euReach ? audObj.euReach.toLocaleString() : "-"}</div></div>
+          <div class="pen8d-kv-cell"><div class="k">性别占比（男 / 女）</div><div class="v"><span style="color:#2563eb;">男 ${mPct}%</span> · <span style="color:#db2777;">女 ${fPct}%</span></div></div>
+          <div class="pen8d-kv-cell"><div class="k">设定年龄区间</div><div class="v mono">${audObj.ageMin || 18} - ${audObj.ageMax || "65+"}</div></div>
+          <div class="pen8d-kv-cell"><div class="k">出资主体 (Payer)</div><div class="v">${esc(audObj.payer || "未披露")}</div></div>
         </div>
+        ${ageKeys.length ? `
+          <div class="recessed-box">
+            <div class="small muted" style="margin-bottom:6px;">年龄 × 性别触达结构（蓝色=男性 · 粉色=女性）</div>
+            ${ageKeys.map(k => {
+              const m = agMap[k].male || 0;
+              const f = agMap[k].female || 0;
+              const tot = m + f;
+              const mw = Math.round((m / maxRow) * 100);
+              const fw = Math.round((f / maxRow) * 100);
+              const rowPct = Math.round((tot / gSum) * 100);
+              return `
+                <div class="pen8d-age-row">
+                  <span class="mono">${esc(k)}</span>
+                  <div class="pen8d-bar-track">
+                    <div class="pen8d-bar-m" style="width:${mw}%" title="男 ${m}"></div>
+                    <div class="pen8d-bar-f" style="width:${fw}%" title="女 ${f}"></div>
+                  </div>
+                  <span class="mono muted" style="text-align:right;">${rowPct}%</span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }
 
-        <div class="recessed-box" style="gap:8px;">
+  function renderAdlib8DPenetrationView(hostEl) {
+    const adId = STATE.adlibActiveAdId;
+    const seed = STATE.adlibActiveAdSeed;
+    const token = ++_pen8dToken;
+
+    const skel = (lines = 3) => `
+      <div class="ai-skeleton-card">
+        ${Array.from({ length: lines }).map((_, i) => `<div class="ai-skeleton-line ${i === 0 ? "w-40" : (i === lines - 1 ? "w-65" : "w-95")}"></div>`).join("")}
+      </div>
+    `;
+
+    hostEl.innerHTML = `
+      <div class="stage-box" style="margin-bottom:14px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:10px;">
           <div class="chip-row">
-            <button type="button" class="lumi-chip ${!STATE.intelFilterCat && !STATE.intelFilterStarred ? "is-active" : ""}" data-icat="">全部流派 (${g.total_count || 0})</button>
-            ${cats.map(c => `
-              <button type="button" class="lumi-chip ${STATE.intelFilterCat === c ? "is-active" : ""}" data-icat="${esc(c)}">
-                ${esc(c)} (${g.category_counts?.[c] || 0})
-              </button>
-            `).join("")}
-            <button type="button" class="lumi-chip ${STATE.intelFilterStarred ? "is-active" : ""}" id="btn-icat-starred">⭐ 已收藏 (${g.starred_count || 0})</button>
+            <button type="button" id="btn-pen8d-back" class="lumi-btn lumi-btn--small">← 返回检索列表</button>
+            <span class="section-title" style="margin:0;">📊 单条广告 8 维深度穿透</span>
+            <span class="pill-tag mono">#${esc(adId)}</span>
+            <button type="button" class="lumi-btn lumi-btn--small" id="btn-pen8d-copy-id">复制编号</button>
+            <a href="${esc(adlibCitationUrl(seed || { id: adId }))}" target="_blank" rel="noopener" class="lumi-btn lumi-btn--small">官网原帖 ↗</a>
           </div>
-          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-            <div class="chip-row">
-              <select id="sel-intel-funnel" class="input" style="width:auto; padding:5px 10px;">
-                <option value="" ${!STATE.intelFilterFunnel ? "selected" : ""}>全部承接链路</option>
-                <option value="STOREFRONT_LP" ${STATE.intelFilterFunnel === "STOREFRONT_LP" ? "selected" : ""}>🛒 独立站落地页 (${fCounts.STOREFRONT_LP || 0})</option>
-                <option value="WHATSAPP_DIRECT" ${STATE.intelFilterFunnel === "WHATSAPP_DIRECT" ? "selected" : ""}>💬 WhatsApp 直聊 (${fCounts.WHATSAPP_DIRECT || 0})</option>
-                <option value="MESSENGER_OR_IG_DM" ${STATE.intelFilterFunnel === "MESSENGER_OR_IG_DM" ? "selected" : ""}>📩 主页私信询盘 (${fCounts.MESSENGER_OR_IG_DM || 0})</option>
-              </select>
-              <select id="sel-intel-country" class="input" style="width:auto; padding:5px 10px;">
-                <option value="" ${!STATE.intelFilterCountry ? "selected" : ""}>🌍 全球地区 (ALL)</option>
-                ${availCountries.map(c => `<option value="${esc(c)}" ${STATE.intelFilterCountry === c ? "selected" : ""}>地区：${esc(c)}</option>`).join("")}
-              </select>
-              <select id="sel-intel-days" class="input" style="width:auto; padding:5px 10px;">
-                <option value="0" ${STATE.intelFilterMinDays === 0 ? "selected" : ""}>全部存活 (≥3天)</option>
-                <option value="14" ${STATE.intelFilterMinDays === 14 ? "selected" : ""}>跑稳潜力 (≥14天)</option>
-                <option value="60" ${STATE.intelFilterMinDays === 60 ? "selected" : ""}>长寿赢家 (≥60天)</option>
-              </select>
-              <select id="sel-intel-sort" class="input" style="width:auto; padding:5px 10px;">
-                <option value="days" ${STATE.intelSortBy === "days" ? "selected" : ""}>按存活天数最长</option>
-                <option value="score" ${STATE.intelSortBy === "score" ? "selected" : ""}>按操盘评分最高</option>
-                <option value="seen" ${STATE.intelSortBy === "seen" ? "selected" : ""}>按同行复投频次最高</option>
-                <option value="recent" ${STATE.intelSortBy === "recent" ? "selected" : ""}>按最新发现</option>
-              </select>
-            </div>
-            <div class="chip-row">
-              <input id="inp-intel-q" class="input" style="width:240px; padding:5px 10px;" placeholder="搜主页 / 域名 / NAD100 / 链路 / 文案…" value="${esc(STATE.intelSearch)}">
-              <button type="button" id="btn-intel-q" class="lumi-btn lumi-btn--small">筛选</button>
-            </div>
+          <div class="chip-row">
+            <button type="button" id="btn-pen8d-force-refresh" class="lumi-btn lumi-btn--small">🔄 强制重抓刷新</button>
+            <button type="button" id="btn-pen8d-to-lab" class="lumi-btn lumi-btn--tonal lumi-btn--small">🔬 送入审图实验室改图</button>
+            <button type="button" id="btn-pen8d-to-kb" class="lumi-btn lumi-btn--accent lumi-btn--small">🎯 沉淀入标杆库 & 反哺四层知识库</button>
           </div>
         </div>
       </div>
 
-      ${(g.items || []).length ? `
-        <div class="intel-gallery-grid">
-          ${g.items.map(it => {
-            const fBadge = it.funnel_badge || (it.funnel_type === "STOREFRONT_LP" ? "🛒 跳独立站落地页" : (it.funnel_type === "MESSENGER_OR_IG_DM" ? "📩 跳主页私信询盘" : "💬 跳 WhatsApp 询盘"));
-            const cTags = (it.countries || ["GLOBAL"]).slice(0, 4).join("/");
-            const lpProbe = it.funnel_intel?.lp_probe || {};
-            return `
-            <div class="intel-card">
-              <div class="intel-img-wrap" data-lightbox-id="${it.id}">
-                <img src="${esc(it.media_url)}" alt="${esc(it.page_name || it.keyword || "intel")}" loading="lazy">
-                <button type="button" class="intel-star-btn ${it.starred ? "is-starred" : ""}" data-star-id="${it.id}" data-next-star="${it.starred ? "0" : "1"}">
-                  ${it.starred ? "★ 已收藏" : "☆ 收藏"}
-                </button>
-                <div class="intel-badges-overlay">
-                  <span class="intel-badge-dark">🔥 存活 ${it.max_running_days} 天</span>
-                  <span class="intel-badge-dark">同图 ${it.seen_ads_count} 条${(it.collation_count || 1) > 1 ? ` · 主页在投 ${it.collation_count}` : ""}</span>
-                  <span class="intel-badge-dark">🌍 ${esc(cTags)}</span>
+      <div class="pen8d-layout">
+        <aside class="pen8d-sidenav">
+          <div class="small muted" style="padding:4px 8px; font-weight:700;">8 维穿透导航</div>
+          <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-overview">① 📋 概览与存活复检</button>
+          <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-creative">② 🎬 素材1:1原貌与卡片</button>
+          <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-page">③ 🏠 广告主FB主页摸底</button>
+          <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-site">④ 🌐 独立站零额度侦察</button>
+          <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-audience">⑤ 👥 受众与英欧借镜</button>
+          <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-landing">⑥ 🛒 美国规格价与长截图</button>
+          <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-matrix">⑦ 🏢 该广告主在美全盘</button>
+          <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-transcript">⑧ 📝 视频口播逐字稿</button>
+        </aside>
+
+        <div class="pen8d-main">
+          <section id="sec-pen-overview" class="stage-box"><div class="sub-title">① 📋 概览与实时状态复检</div><div id="body-pen-overview">${skel(3)}</div></section>
+          <section id="sec-pen-creative" class="stage-box"><div class="sub-title">② 🎬 广告素材 1:1 原貌与多卡片拆解</div><div id="body-pen-creative">${skel(4)}</div></section>
+          <section id="sec-pen-page" class="stage-box"><div class="sub-title">③ 🏠 广告主 Facebook 主页公开资料</div><div id="body-pen-page">${skel(3)}</div></section>
+          <section id="sec-pen-site" class="stage-box"><div class="sub-title">④ 🌐 独立站零额度侦察（联系方式 · Tranco全球排名 · RDAP域名年龄）</div><div id="body-pen-site">${skel(3)}</div></section>
+          <section id="sec-pen-audience" class="stage-box"><div class="sub-title">⑤ 👥 受众分析（含同广告主英国透明度借镜）</div><div id="body-pen-audience">${skel(3)}</div></section>
+          <section id="sec-pen-landing" class="stage-box"><div class="sub-title">⑥ 🛒 落地页美国本土规格价 + 1440px 去弹窗桌面整页长截图</div><div id="body-pen-landing">${skel(4)}</div></section>
+          <section id="sec-pen-matrix" class="stage-box"><div class="sub-title">⑦ 🏢 该广告主在美全盘在投矩阵（点击任意卡片无缝切换穿透）</div><div id="body-pen-matrix">${skel(4)}</div></section>
+          <section id="sec-pen-transcript" class="stage-box"><div class="sub-title">⑧ 📝 视频口播英文逐字稿</div><div id="body-pen-transcript">${skel(2)}</div></section>
+        </div>
+      </div>
+    `;
+
+    let liveAd = seed ? { ...seed } : null;
+
+    document.getElementById("btn-pen8d-back")?.addEventListener("click", () => {
+      STATE.adlibSubview = "search";
+      try { history.replaceState(null, "", "#"); } catch {}
+      renderAdminAdLibrary();
+    });
+    document.getElementById("btn-pen8d-copy-id")?.addEventListener("click", () => copyText(adId));
+    hostEl.querySelectorAll("[data-pen-nav]").forEach(b => {
+      b.addEventListener("click", () => {
+        document.getElementById(b.dataset.penNav)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    document.getElementById("btn-pen8d-to-lab")?.addEventListener("click", e => {
+      if (!liveAd) return toast("正在拉取广告详情，请稍候 1 秒");
+      sendExternalAdToCreativeLab(e.currentTarget, liveAd);
+    });
+    document.getElementById("btn-pen8d-to-kb")?.addEventListener("click", e => {
+      if (!liveAd) return toast("正在拉取广告详情，请稍候 1 秒");
+      ingestExternalAdToKb(e.currentTarget, liveAd);
+    });
+
+    const hydrateAll8Dimensions = async (forceRefresh = false) => {
+      const rf = forceRefresh ? "&refresh=1" : "";
+      try {
+        const detail = await api(`/api/adlib/detail?id=${encodeURIComponent(adId)}${rf}`);
+        if (token !== _pen8dToken) return;
+        if (detail.credits_remaining != null && STATE.user?.role === "ADMIN") {
+          STATE.adlibCreditsRemaining = detail.credits_remaining;
+        }
+        const ad = detail.ad || seed || { id: adId, page: "未找到公开快照", days: 0, variants: 1, images: [], cards: [] };
+        liveAd = ad;
+        const st = detail.status || {};
+
+        // 1. Overview
+        const ovEl = document.getElementById("body-pen-overview");
+        if (ovEl) {
+          const stBadge = st.notFound
+            ? `<span class="pill-err">公开库未检出</span>`
+            : (st.takenDown ? `<span class="pill-err">已被平台下架</span>` : (st.active !== false ? `<span class="pill-ok">● 实时复检：在投中</span>` : `<span class="pill-warn">已停止投放 (${esc(st.end || ad.end || "-")})</span>`));
+          ovEl.innerHTML = `
+            <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
+              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                <div class="chip-row">
+                  ${ad.avatar ? `<img src="${esc(adlibMediaUrl(ad.avatar))}" class="adlib-avatar">` : ""}
+                  <div>
+                    <div style="font-size:15px; font-weight:700;">${esc(ad.page || "未知主页")}${ad.pageVerified && ad.pageVerified !== "NONE" ? ' <span class="pill-ok">蓝标认证</span>' : ""}</div>
+                    <div class="small muted mono">Page ID: ${esc(ad.pageId || "-")} · 主页分类: ${esc(ad.pageCat || "-")} · 主页赞数: ${ad.pageLikes ? ad.pageLikes.toLocaleString() : "-"}</div>
+                  </div>
+                </div>
+                ${stBadge}
+              </div>
+              <div class="pen8d-kv-grid">
+                <div class="pen8d-kv-cell"><div class="k">连续投放时长</div><div class="v">${ad.days || 1} 天（${esc(ad.start || "-")} 起）</div></div>
+                <div class="pen8d-kv-cell"><div class="k">同素材并行变体</div><div class="v">${ad.variants || 1} 组</div></div>
+                <div class="pen8d-kv-cell"><div class="k">媒体版式</div><div class="v">${esc(ad.format || ad.type || "-")}</div></div>
+                <div class="pen8d-kv-cell"><div class="k">行动号召按钮 (CTA)</div><div class="v">${esc(ad.cta || "无按钮")}</div></div>
+                <div class="pen8d-kv-cell"><div class="k">转化承接去向</div><div class="v">${esc(ad.destLabel || ad.dest || "-")}</div></div>
+                <div class="pen8d-kv-cell"><div class="k">发布版位平台</div><div class="v">${esc((ad.platforms || []).join(" / ") || "Facebook / Instagram")}</div></div>
+              </div>
+              ${ad.link ? `<div class="recessed-box small"><span class="muted">目标落地页 URL：</span><a href="${esc(ad.link)}" target="_blank" rel="noopener" class="mono" style="word-break:break-all;">${esc(ad.link)}</a></div>` : ""}
+              <div class="small muted">公开数据声明：仅展示公开广告资料库可核验字段，不代表该广告实际花费、受众定向精准度或盈亏表现。</div>
+            </div>
+          `;
+        }
+
+        // 2. 1:1 Creative Card + Multi-Card Carousel
+        const crEl = document.getElementById("body-pen-creative");
+        if (crEl) {
+          const primaryImg = (ad.images && ad.images[0]) || ad.poster || "";
+          const dlTarget = ad.video || primaryImg;
+          crEl.innerHTML = `
+            <div class="split-grid" style="margin-top:8px; align-items:start;">
+              <div class="pen8d-fb-mock">
+                <div class="adlib-card-head">
+                  ${ad.avatar ? `<img src="${esc(adlibMediaUrl(ad.avatar))}" class="adlib-avatar">` : `<div class="adlib-avatar"></div>`}
+                  <div style="min-width:0; flex:1;">
+                    <div style="font-weight:700; font-size:13.5px;">${esc(ad.page || "Advertiser")}</div>
+                    <div class="small muted">Sponsored · 公开资料库原貌</div>
+                  </div>
+                </div>
+                <div style="padding:10px 12px; font-size:13px; line-height:1.58; white-space:pre-wrap; word-break:break-word;">${esc(ad.body || "(无正文文案)")}</div>
+                <div style="background:#0f172a; max-height:440px; display:flex; align-items:center; justify-content:center; overflow:hidden;">
+                  ${ad.video
+                    ? `<video controls preload="metadata" poster="${esc(adlibMediaUrl(ad.poster || primaryImg))}" src="${esc(adlibMediaUrl(ad.video))}" style="width:100%; max-height:440px;"></video>`
+                    : (primaryImg ? `<img src="${esc(adlibMediaUrl(primaryImg))}" style="width:100%; max-height:440px; object-fit:contain;">` : `<div class="muted small" style="padding:36px;">暂无可用媒体预览</div>`)}
+                </div>
+                <div style="padding:10px 12px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                  <div style="min-width:0;">
+                    <div class="small muted mono" style="text-transform:uppercase;">${esc(ad.domain || ad.host || "")}</div>
+                    <div style="font-weight:700; font-size:13.5px;">${esc(ad.title || "")}</div>
+                    ${ad.linkDesc ? `<div class="small muted">${esc(ad.linkDesc)}</div>` : ""}
+                  </div>
+                  ${ad.cta ? `<span class="lumi-btn lumi-btn--small" style="pointer-events:none; flex-shrink:0;">${esc(ad.cta)}</span>` : ""}
                 </div>
               </div>
-              <div class="intel-card-body">
-                <div class="row-between" style="flex-wrap:wrap; gap:4px;">
-                  <span class="pill-tag" style="font-weight:600; ${funnelBadgeStyle(it.funnel_type, fBadge)}">${esc(fBadge)}</span>
-                  ${it.quality_score ? `<span class="small mono">战力 <strong>${it.quality_score}</strong>/10</span>` : ""}
+
+              <div style="display:flex; flex-direction:column; gap:10px;">
+                <div class="chip-row">
+                  ${dlTarget ? `<a class="lumi-btn lumi-btn--accent lumi-btn--small" href="${esc(adlibMediaUrl(dlTarget, true, `${ad.page || "ad"}_${adId}`))}">⬇ 下载原始高清${ad.video ? "视频 (.mp4)" : "大图"}</a>` : ""}
+                  <button type="button" class="lumi-btn lumi-btn--small" id="btn-pen8d-copy-fulltext">📋 复制整套标题+正文</button>
                 </div>
-                <div class="row-between" style="flex-wrap:wrap; gap:4px;">
-                  <span class="pill-tag">${esc(it.visual_category || "西林瓶与整盒Kit实拍")}</span>
-                  ${it.cta ? `<span class="small muted mono">CTA: ${esc(it.cta)}</span>` : ""}
-                </div>
-                <div class="small">
-                  <strong>${esc(it.page_name || "未知同行主页")}</strong>
-                  ${it.landing_domain ? `<span class="muted mono"> · ${esc(it.landing_domain)}</span>` : ""}
-                  ${it.keyword ? `<div class="muted" style="font-size:11px;">命中监控词：${esc(it.keyword)}</div>` : ""}
-                </div>
-                <div class="intel-ai-block">
-                  <div>🔗 <strong>变现链路与落地页穿透：</strong>${esc((it.funnel_summary || it.funnel_intel?.deterministic_funnel_summary || "-").replace(/^[🔗\s]*变现链路与落地页穿透[：:]\s*/, ""))}</div>
-                  <div>🎯 <strong>过审巧思与吸睛钩子：</strong>${esc((it.hook_angle || it.compliance_tactic || "-").replace(/^[🎯\s]*过审巧思与吸睛钩子[：:]\s*/, ""))}</div>
-                  <div>💰 <strong>对标我方货盘落地打法：</strong>${esc((it.sku_match_plan || "-").replace(/^[💰\s]*对标我方货盘落地打法[：:]\s*/, ""))}</div>
-                  <div>🎨 <strong>美工/投手执行指令：</strong>${esc((it.adaptation_guide || "-").replace(/^[🎨\s]*美工\/?投手执行指令[：:]\s*/, ""))}</div>
-                </div>
-                <details class="small" style="margin-top:auto;">
-                  <summary style="cursor:pointer; color:var(--primary); font-weight:500;">展开同行原文案 & 落地页穿透原始探针</summary>
-                  <div class="recessed-box" style="margin-top:6px;">
-                    ${it.link_url ? `<div class="mono" style="word-break:break-all;"><strong>承接链接：</strong>${esc(it.link_url)}</div>` : ""}
-                    ${lpProbe.probed ? `<div class="muted"><strong>LP 实测：</strong>HTTP ${lpProbe.http_status} · ${esc(lpProbe.lp_naming_label_cn || "")} ${lpProbe.lp_price_band ? `· 价格带 ${esc(lpProbe.lp_price_band)}` : ""} ${lpProbe.lp_title ? `· Title: ${esc(lpProbe.lp_title)}` : ""}</div>` : ""}
-                    ${it.headline ? `<div><strong>标题：</strong>${esc(it.headline)}</div>` : ""}
-                    <div style="white-space:pre-wrap;">${esc(it.ad_text || "(无正文)")}</div>
-                    <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(`Headline: ${it.headline || ""}\nPrimary: ${it.ad_text || ""}\nCTA: ${it.cta || ""}`)}" style="align-self:flex-start;">复制文案结构</button>
+                ${(ad.cards && ad.cards.length > 1) ? `
+                  <div class="recessed-box">
+                    <div style="font-weight:700; font-size:13px; margin-bottom:6px;">轮播 / 动态多卡片拆解（共 ${ad.cards.length} 张子卡）</div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(175px, 1fr)); gap:8px;">
+                      ${ad.cards.map((c, idx) => `
+                        <div style="border:1px solid #e2e8f0; border-radius:8px; background:#fff; padding:7px; display:flex; flex-direction:column; gap:5px;">
+                          ${c.image || c.poster ? `<img src="${esc(adlibMediaUrl(c.image || c.poster))}" style="width:100%; height:115px; object-fit:cover; border-radius:6px;">` : ""}
+                          <div class="small"><strong>#${idx + 1} ${esc(c.title || "")}</strong></div>
+                          <div class="small muted" style="font-size:11.5px;">${esc((c.body || c.desc || "").slice(0, 90))}</div>
+                          ${c.link ? `<a href="${esc(c.link)}" target="_blank" rel="noopener" class="small mono">子卡链接 ↗</a>` : ""}
+                        </div>
+                      `).join("")}
+                    </div>
                   </div>
-                </details>
+                ` : `<div class="recessed-box small muted">单卡创意结构（无额外轮播子卡）。可直接点击上方【🔬 送入审图实验室改图】拆解构图与合规卖点。</div>`}
               </div>
             </div>
           `;
+          document.getElementById("btn-pen8d-copy-fulltext")?.addEventListener("click", () => {
+            copyText(`Headline: ${ad.title || ""}\nPrimary Text:\n${ad.body || ""}\nCTA: ${ad.cta || ""}\nLink: ${ad.link || ""}`);
+          });
+        }
+
+        // 5. Audience + UK Reference Fallback
+        const audEl = document.getElementById("body-pen-audience");
+        if (detail.eu) {
+          if (audEl) audEl.innerHTML = `<div style="margin-top:8px;">${renderAudienceBarsHtml(detail)}</div>`;
+        } else if (ad.pageId) {
+          api(`/api/adlib/ukref?pageId=${encodeURIComponent(ad.pageId)}${rf}`).then(uk => {
+            if (token !== _pen8dToken || !audEl) return;
+            if (uk?.ukAdCount > 0 && uk.agg?.reach > 0) {
+              audEl.innerHTML = `<div style="margin-top:8px;">${renderAudienceBarsHtml(
+                {
+                  eu: true,
+                  euReach: uk.agg.reach,
+                  byGender: uk.agg.byGender,
+                  byAgeGender: uk.agg.byAgeGender,
+                  ageMin: uk.agg.ageMin,
+                  ageMax: uk.agg.ageMax,
+                  payer: (uk.ads?.[0]?.payer) || "",
+                },
+                `本条美区广告未直接披露受众，系统已自动穿透该主页在英国 (GB) 投放的 ${uk.ukAdCount} 条同源广告公开透明度数据作为人群画像参考：`
+              )}</div>`;
+            } else {
+              audEl.innerHTML = `<div class="small muted" style="margin-top:8px;">该条美区广告未公开受众明细，且该广告主当前在英国 (GB) 无在投广告可供透明度借镜。</div>`;
+            }
+          }).catch(() => {
+            if (token === _pen8dToken && audEl) audEl.innerHTML = `<div class="small muted" style="margin-top:8px;">暂无公开受众披露数据。</div>`;
+          });
+        } else if (audEl) {
+          audEl.innerHTML = `<div class="small muted" style="margin-top:8px;">暂无公开受众披露数据。</div>`;
+        }
+
+        // 3. FB Page Profile
+        const pgEl = document.getElementById("body-pen-page");
+        if (ad.pageUrl || ad.pageId) {
+          api(`/api/adlib/page?url=${encodeURIComponent(ad.pageUrl || ad.pageId)}${rf}`).then(pg => {
+            if (token !== _pen8dToken || !pgEl) return;
+            pgEl.innerHTML = `
+              <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
+                <div class="pen8d-kv-grid">
+                  <div class="pen8d-kv-cell"><div class="k">主页名称 / 类别</div><div class="v">${esc(pg.name || ad.page || "-")} · <span class="muted">${esc(pg.category || "-")}</span></div></div>
+                  <div class="pen8d-kv-cell"><div class="k">粉丝数 / 点赞数</div><div class="v mono">${pg.followers != null ? Number(pg.followers).toLocaleString() : "-"} / ${pg.likes != null ? Number(pg.likes).toLocaleString() : "-"}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">主页创建时间</div><div class="v mono">${esc(pg.created || "未公开")}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">公开邮箱</div><div class="v mono">${esc(pg.email || "-")}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">公开电话 / WhatsApp</div><div class="v mono">${esc(pg.phone || pg.whatsapp || "-")}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">绑定官网</div><div class="v mono">${pg.website ? `<a href="${esc(pg.website.startsWith("http") ? pg.website : "https://" + pg.website)}" target="_blank" rel="noopener">${esc(pg.website)}</a>` : "-"}</div></div>
+                </div>
+                ${pg.intro ? `<div class="recessed-box small"><strong>主页简介：</strong>${esc(pg.intro)}</div>` : ""}
+              </div>
+            `;
+          }).catch(e => {
+            if (token === _pen8dToken && pgEl) pgEl.innerHTML = `<div class="small muted" style="margin-top:8px;">主页公开资料暂不可用（${esc(e.message)}）</div>`;
+          });
+        } else if (pgEl) {
+          pgEl.innerHTML = `<div class="small muted" style="margin-top:8px;">该广告无关联公开主页链接。</div>`;
+        }
+
+        // 4 & 6. Independent Site Recon + US Storefront Price + 1440px Full-Page Screenshot
+        const siteEl = document.getElementById("body-pen-site");
+        const lpEl = document.getElementById("body-pen-landing");
+        if (ad.link && ad.dest === "web") {
+          api(`/api/adlib/site?url=${encodeURIComponent(ad.link)}${rf}`).then(sr => {
+            if (token !== _pen8dToken || !siteEl) return;
+            const m = sr.metrics || {};
+            siteEl.innerHTML = `
+              <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
+                <div class="pen8d-kv-grid">
+                  <div class="pen8d-kv-cell"><div class="k">独立站域名 / 建站系统</div><div class="v mono">${esc(sr.host || "-")} ${sr.platform ? `<span class="pill-tag">${esc(sr.platform)}</span>` : ""}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">Tranco 全球百万站排名</div><div class="v mono">${m.rank ? `#${Number(m.rank).toLocaleString()}` : "百万名外 / 新站"}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">RDAP 域名注册时间</div><div class="v mono">${esc(m.registered ? String(m.registered).slice(0, 10) : "未披露")}${m.registrar ? ` <span class="small muted">(${esc(m.registrar)})</span>` : ""}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">站内提取邮箱</div><div class="v mono">${esc((sr.emails || []).join(", ") || "未检出")}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">站内 WhatsApp / Telegram</div><div class="v mono">${esc([...(sr.whatsapp || []), ...(sr.telegram || [])].join(" · ") || "未检出")}</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">三方流量核验</div><div class="v"><a href="${esc(sr.similarwebUrl)}" target="_blank" rel="noopener">跳转 Similarweb ↗</a></div></div>
+                </div>
+                ${(sr.socials || []).length ? `<div class="recessed-box small"><strong>关联社媒矩阵：</strong>${sr.socials.map(s => `<a href="${esc(s)}" target="_blank" rel="noopener" class="mono">${esc(s)}</a>`).join(" · ")}</div>` : ""}
+              </div>
+            `;
+          }).catch(e => {
+            if (token === _pen8dToken && siteEl) siteEl.innerHTML = `<div class="small muted" style="margin-top:8px;">独立站侦察受阻（${esc(e.message)}）</div>`;
+          });
+
+          api(`/api/adlib/landing?url=${encodeURIComponent(ad.link)}${rf}`).then(lp => {
+            if (token !== _pen8dToken || !lpEl) return;
+            const prod = lp.product;
+            const shotSrc = `/api/adlib/landing-shot?url=${encodeURIComponent(ad.link)}${rf}`;
+            lpEl.innerHTML = `
+              <div class="split-grid" style="margin-top:8px; align-items:start;">
+                <div style="display:flex; flex-direction:column; gap:10px;">
+                  <div class="pen8d-kv-grid">
+                    <div class="pen8d-kv-cell"><div class="k">最终落地页状态</div><div class="v">HTTP ${lp.status || "-"} ${lp.platform ? `· <span class="pill-ok">${esc(lp.platform)}</span>` : ""}</div></div>
+                    <div class="pen8d-kv-cell"><div class="k">美国本土定位售价 (USD)</div><div class="v mono" style="color:#dc2626; font-size:16px;">${prod?.price != null ? `${esc(prod.currency || "USD")} $${prod.price}` : "非单品页 / 询价制"}${prod?.compareAt ? ` <s class="muted small">$${prod.compareAt}</s>` : ""}</div></div>
+                  </div>
+                  <div class="recessed-box small">
+                    <div><strong>页面标题：</strong>${esc(prod?.name || lp.title || "-")}</div>
+                    ${lp.description ? `<div class="muted" style="margin-top:4px;">${esc(lp.description.slice(0, 220))}</div>` : ""}
+                  </div>
+                  ${(prod?.variants && prod.variants.length) ? `
+                    <div class="table-wrap" style="max-height:240px; overflow-y:auto;">
+                      <table class="data-table">
+                        <thead><tr><th>规格变体 (Variant)</th><th>美区售价</th><th>划线原价</th></tr></thead>
+                        <tbody>
+                          ${prod.variants.map(v => `
+                            <tr>
+                              <td class="small"><strong>${esc(v.name)}</strong></td>
+                              <td class="mono small">${v.price != null ? `$${v.price}` : "-"}</td>
+                              <td class="mono small muted">${v.compareAt != null ? `$${v.compareAt}` : "-"}</td>
+                            </tr>
+                          `).join("")}
+                        </tbody>
+                      </table>
+                    </div>
+                  ` : ""}
+                  ${(prod?.images && prod.images.length) ? `
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                      ${prod.images.slice(0, 4).map(im => `<img src="${esc(adlibExtImgUrl(im))}" style="width:74px; height:74px; object-fit:cover; border-radius:8px; border:1px solid #e2e8f0;">`).join("")}
+                    </div>
+                  ` : ""}
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                  <div class="row-between">
+                    <span class="small"><strong>🖥 1440px 桌面去弹窗整页滚动截图</strong></span>
+                    <a href="${esc(shotSrc)}" target="_blank" rel="noopener" class="small">新窗口看原尺寸大图 ↗</a>
+                  </div>
+                  <div class="pen8d-shot-viewport" id="box-pen-shot">
+                    <div style="padding:24px; color:#94a3b8; font-size:12.5px; text-align:center;" id="hint-pen-shot">正在调度本机无头 Chrome 访问目标站并自动清理弹窗截取整页长图（约需 5~9 秒）…</div>
+                    <img src="${esc(shotSrc)}" alt="落地页整页长截图" onload="document.getElementById('hint-pen-shot')?.remove()" onerror="const h=document.getElementById('hint-pen-shot'); if(h) h.textContent='目标站点开启了强人机拦截或连接超时，无法生成整页截图。'; this.remove();">
+                  </div>
+                </div>
+              </div>
+            `;
+          }).catch(e => {
+            if (token === _pen8dToken && lpEl) lpEl.innerHTML = `<div class="small muted" style="margin-top:8px;">落地页解析受阻（${esc(e.message)}）</div>`;
+          });
+        } else {
+          const msgNonWeb = `<div class="small muted" style="margin-top:8px;">本条广告为「${esc(ad.destLabel || "私信/平台承接")}」，无外部独立站落地页可供爬虫侦察与长截图。</div>`;
+          if (siteEl) siteEl.innerHTML = msgNonWeb;
+          if (lpEl) lpEl.innerHTML = msgNonWeb;
+        }
+
+        // 7. Company US Active Matrix
+        const matEl = document.getElementById("body-pen-matrix");
+        if (ad.pageId) {
+          api(`/api/adlib/company?pageId=${encodeURIComponent(ad.pageId)}&country=US${rf}`).then(cm => {
+            if (token !== _pen8dToken || !matEl) return;
+            const cAds = cm.ads || [];
+            const egCnt = cAds.filter(x => (x.days || 0) >= 30).length;
+            const vidCnt = cAds.filter(x => x.type === "video" || x.video).length;
+            matEl.innerHTML = `
+              <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
+                <div class="pen8d-kv-grid">
+                  <div class="pen8d-kv-cell"><div class="k">当前在美在投样本</div><div class="v mono">${cAds.length} 条（总计约 ${cm.total ?? cAds.length}）</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">≥30天常青款数量</div><div class="v mono">${egCnt} 条</div></div>
+                  <div class="pen8d-kv-cell"><div class="k">视频 / 图片结构</div><div class="v mono">视频 ${vidCnt} · 图文 ${cAds.length - vidCnt}</div></div>
+                </div>
+                ${cAds.length ? `
+                  <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(215px, 1fr)); gap:10px;">
+                    ${cAds.slice(0, 12).map(ca => {
+                      const thumb = ca.poster || (ca.images && ca.images[0]) || "";
+                      const isCur = String(ca.id) === String(adId);
+                      return `
+                        <div class="recessed-box" style="padding:8px; cursor:pointer; border:${isCur ? "2px solid #2563eb" : "1px solid #e2e8f0"};" data-switch-8d="${esc(ca.id)}">
+                          <div style="aspect-ratio:16/10; background:#0f172a; border-radius:6px; overflow:hidden; margin-bottom:6px;">
+                            ${thumb ? `<img src="${esc(adlibMediaUrl(thumb))}" style="width:100%; height:100%; object-fit:cover;" loading="lazy">` : ""}
+                          </div>
+                          <div class="row-between small">
+                            <span class="pill-tag">存活 ${ca.days} 天</span>
+                            <span class="mono muted">#${esc(String(ca.id).slice(-6))}</span>
+                          </div>
+                          <div class="small muted" style="font-size:11.5px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;">${esc(ca.body || ca.title || "(无文案)")}</div>
+                        </div>
+                      `;
+                    }).join("")}
+                  </div>
+                ` : `<div class="small muted">该主页当前在美国区暂无其他在投公开广告。</div>`}
+              </div>
+            `;
+            matEl.querySelectorAll("[data-switch-8d]").forEach(card => {
+              card.addEventListener("click", () => {
+                const nextId = card.dataset.switch8d;
+                const found = cAds.find(x => String(x.id) === String(nextId));
+                openAdlib8DPenetration(nextId, found || null);
+              });
+            });
+          }).catch(e => {
+            if (token === _pen8dToken && matEl) matEl.innerHTML = `<div class="small muted" style="margin-top:8px;">广告主全盘拉取失败（${esc(e.message)}）</div>`;
+          });
+        } else if (matEl) {
+          matEl.innerHTML = `<div class="small muted" style="margin-top:8px;">缺少 Page ID，无法拉取该主页其他广告。</div>`;
+        }
+
+        // 8. Video Transcript
+        const trEl = document.getElementById("body-pen-transcript");
+        if (ad.video || ad.type === "video") {
+          api(`/api/adlib/transcript?id=${encodeURIComponent(adId)}${rf}`).then(tr => {
+            if (token !== _pen8dToken || !trEl) return;
+            if (tr?.text) {
+              trEl.innerHTML = `
+                <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+                  <div class="row-between">
+                    <span class="small muted">已提取视频英文口播原稿：</span>
+                    <button type="button" class="lumi-btn lumi-btn--small" id="btn-copy-pen-tr">📋 复制逐字稿</button>
+                  </div>
+                  <div class="recessed-box small" style="white-space:pre-wrap; line-height:1.65;">${esc(tr.text)}</div>
+                </div>
+              `;
+              document.getElementById("btn-copy-pen-tr")?.addEventListener("click", () => copyText(tr.text));
+            } else {
+              trEl.innerHTML = `<div class="small muted" style="margin-top:8px;">该视频为纯配乐或画面字幕演示，未检出语音口播轨道。</div>`;
+            }
+          }).catch(() => {
+            if (token === _pen8dToken && trEl) trEl.innerHTML = `<div class="small muted" style="margin-top:8px;">未检出语音口播逐字稿。</div>`;
+          });
+        } else if (trEl) {
+          trEl.innerHTML = `<div class="small muted" style="margin-top:8px;">当前广告为静态图片/轮播素材，无视频口播音轨。</div>`;
+        }
+      } catch (err) {
+        if (token === _pen8dToken) {
+          const ovEl = document.getElementById("body-pen-overview");
+          if (ovEl) ovEl.innerHTML = `<div class="banner-err">单条穿透拉取失败：${esc(err.message)}</div>`;
+        }
+      }
+    };
+
+    document.getElementById("btn-pen8d-force-refresh")?.addEventListener("click", async e => {
+      await withAiLoading(e.currentTarget, { label: "强制刷新 8 维数据", stages: ["正在绕过本地缓存重新穿透最新公开数据…"] }, async () => {
+        await hydrateAll8Dimensions(true);
+      });
+    });
+
+    hydrateAll8Dimensions(false);
+  }
+
+  function renderAdlibAdvertiserDirectory(hostEl) {
+    const map = new Map();
+    for (const a of (STATE.adlibAds || [])) {
+      const key = a.pageId || a.page;
+      if (!key) continue;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          pageId: a.pageId || "",
+          pageName: a.page || "未知主页",
+          pageUrl: a.pageUrl || "",
+          avatar: a.avatar || "",
+          sampleLink: a.dest === "web" ? a.link : "",
+          host: a.dest === "web" ? a.host : "",
+          adsCount: 0,
+          maxDays: 0,
+          sampleAdId: a.id,
+        });
+      }
+      const item = map.get(key);
+      item.adsCount += 1;
+      item.maxDays = Math.max(item.maxDays, a.days || 0);
+      if (!item.sampleLink && a.dest === "web" && a.link) {
+        item.sampleLink = a.link;
+        item.host = a.host;
+      }
+    }
+    let rows = Array.from(map.values()).sort((a, b) => b.adsCount - a.adsCount || b.maxDays - a.maxDays);
+    if (STATE.adlibAdvFilter === "has_contact") {
+      rows = rows.filter(r => {
+        const st = STATE.adlibAdvDir[r.key] || {};
+        return st.email || st.phone || st.whatsapp || (st.siteEmails && st.siteEmails.length) || (st.siteWhatsapp && st.siteWhatsapp.length);
+      });
+    } else if (STATE.adlibAdvFilter === "shopify") {
+      rows = rows.filter(r => (STATE.adlibAdvDir[r.key]?.platform || "").toLowerCase().includes("shopify"));
+    }
+
+    hostEl.innerHTML = `
+      <div class="stage-box">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h3 class="sub-title" style="margin:0;">🏢 当前搜索结果广告主名录（共聚合 ${map.size} 家同行主体）</h3>
+            <div class="small muted">支持一键批量拉取 FB 主页公开联系方式，或 0 额度并发深挖独立站邮箱 / WhatsApp / Tranco 流量排名 / 域名建站时间。</div>
+          </div>
+          <div class="chip-row">
+            <button type="button" id="btn-adv-batch-fb" class="lumi-btn lumi-btn--tonal lumi-btn--small">🏠 批量拉取 FB 主页资料</button>
+            <button type="button" id="btn-adv-batch-site" class="lumi-btn lumi-btn--accent lumi-btn--small">🌐 批量零额度爬独立站联系方式+排名</button>
+            <button type="button" id="btn-adv-export-csv" class="lumi-btn lumi-btn--small">📥 导出名录 CSV</button>
+          </div>
+        </div>
+
+        <div class="chip-row" style="margin:10px 0;">
+          <button type="button" class="lumi-chip ${!STATE.adlibAdvFilter ? "is-active" : ""}" data-adv-f="">全部 (${map.size})</button>
+          <button type="button" class="lumi-chip ${STATE.adlibAdvFilter === "has_contact" ? "is-active" : ""}" data-adv-f="has_contact">已挖出邮箱/电话/WA</button>
+          <button type="button" class="lumi-chip ${STATE.adlibAdvFilter === "shopify" ? "is-active" : ""}" data-adv-f="shopify">Shopify 独立站</button>
+        </div>
+
+        ${rows.length ? `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>广告主主页</th><th>在投条数 / 最长存活</th><th>独立站域名 / 平台</th>
+                  <th>Tranco 全球排名 / 建站</th><th>邮箱 / 电话 / WhatsApp</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.map(r => {
+                  const st = STATE.adlibAdvDir[r.key] || {};
+                  const emails = Array.from(new Set([st.email, ...(st.siteEmails || [])].filter(Boolean)));
+                  const phones = Array.from(new Set([st.phone, st.whatsapp, ...(st.siteWhatsapp || []), ...(st.sitePhones || [])].filter(Boolean)));
+                  return `
+                    <tr>
+                      <td>
+                        <div style="font-weight:700;">${esc(r.pageName)}</div>
+                        <div class="small muted mono">ID: ${esc(r.pageId || "-")}</div>
+                      </td>
+                      <td class="mono small"><strong>${r.adsCount}</strong> 条 · 最高 ${r.maxDays} 天</td>
+                      <td class="small mono">${esc(r.host || "-")} ${st.platform ? `<span class="pill-tag">${esc(st.platform)}</span>` : ""}</td>
+                      <td class="small mono">${st.rank ? `#${Number(st.rank).toLocaleString()}` : "-"} ${st.registered ? `<div class="muted">${esc(String(st.registered).slice(0, 10))}</div>` : ""}</td>
+                      <td class="small mono">
+                        ${emails.length ? `<div>✉️ ${esc(emails.slice(0, 2).join(", "))}</div>` : ""}
+                        ${phones.length ? `<div>💬 ${esc(phones.slice(0, 2).join(", "))}</div>` : ""}
+                        ${!emails.length && !phones.length ? `<span class="muted">待抓取</span>` : ""}
+                      </td>
+                      <td>
+                        <button type="button" class="lumi-btn lumi-btn--small" data-adv-jump="${esc(r.sampleAdId)}">📊 穿透代表广告</button>
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="recessed-box small muted">请先在【🔍 实时检索监控】搜出一批同行广告，此处将自动汇总全部同行广告主名录。</div>`}
+      </div>
+    `;
+
+    hostEl.querySelectorAll("[data-adv-f]").forEach(b => {
+      b.addEventListener("click", () => {
+        STATE.adlibAdvFilter = b.dataset.advF;
+        renderAdlibAdvertiserDirectory(hostEl);
+      });
+    });
+    hostEl.querySelectorAll("[data-adv-jump]").forEach(b => {
+      b.addEventListener("click", () => openAdlib8DPenetration(b.dataset.advJump));
+    });
+
+    document.getElementById("btn-adv-batch-fb")?.addEventListener("click", async e => {
+      const targets = Array.from(map.values()).filter(r => (r.pageUrl || r.pageId) && !STATE.adlibAdvDir[r.key]?.fbLoaded);
+      if (!targets.length) return toast("当前名录 FB 主页资料已全部拉取完毕");
+      await withAiLoading(e.currentTarget, { label: `拉取 ${targets.length} 家主页`, stages: ["正在按 3 路并发提取同行 FB 主页公开资料…"] }, async () => {
+        const queue = targets.slice();
+        const workers = Array.from({ length: Math.min(3, queue.length) }).map(async () => {
+          while (queue.length) {
+            const item = queue.shift();
+            try {
+              const p = await api(`/api/adlib/page?url=${encodeURIComponent(item.pageUrl || item.pageId)}`);
+              STATE.adlibAdvDir[item.key] = { ...(STATE.adlibAdvDir[item.key] || {}), fbLoaded: true, email: p.email, phone: p.phone, whatsapp: p.whatsapp, followers: p.followers };
+            } catch {}
+          }
+        });
+        await Promise.all(workers);
+        if (STATE.activeTab === "adlib" && STATE.adlibSubview === "advertisers") renderAdlibAdvertiserDirectory(hostEl);
+        toast("✅ FB 主页资料批量提取完成");
+      });
+    });
+
+    document.getElementById("btn-adv-batch-site")?.addEventListener("click", async e => {
+      const targets = Array.from(map.values()).filter(r => r.sampleLink && !STATE.adlibAdvDir[r.key]?.siteLoaded);
+      if (!targets.length) return toast("当前名录独立站已全部侦察完毕");
+      await withAiLoading(e.currentTarget, { label: `零额度侦察 ${targets.length} 站`, stages: ["正在并发抓取同行独立站联系方式、Tranco 流量排名与 RDAP 域名年龄…"] }, async () => {
+        const queue = targets.slice();
+        const workers = Array.from({ length: Math.min(3, queue.length) }).map(async () => {
+          while (queue.length) {
+            const item = queue.shift();
+            try {
+              const sr = await api(`/api/adlib/site?url=${encodeURIComponent(item.sampleLink)}`);
+              STATE.adlibAdvDir[item.key] = {
+                ...(STATE.adlibAdvDir[item.key] || {}),
+                siteLoaded: true,
+                platform: sr.platform,
+                siteEmails: sr.emails || [],
+                sitePhones: sr.phones || [],
+                siteWhatsapp: sr.whatsapp || [],
+                rank: sr.metrics?.rank,
+                registered: sr.metrics?.registered,
+              };
+            } catch {}
+          }
+        });
+        await Promise.all(workers);
+        if (STATE.activeTab === "adlib" && STATE.adlibSubview === "advertisers") renderAdlibAdvertiserDirectory(hostEl);
+        toast("✅ 独立站联系方式与全球排名侦察完成（消耗 0 API 积分）");
+      });
+    });
+
+    document.getElementById("btn-adv-export-csv")?.addEventListener("click", () => {
+      const lines = [["PageName", "PageID", "AdsCount", "MaxRunningDays", "Domain", "Platform", "TrancoRank", "DomainRegistered", "Emails", "Phones_WhatsApp"].join(",")];
+      rows.forEach(r => {
+        const st = STATE.adlibAdvDir[r.key] || {};
+        const emails = Array.from(new Set([st.email, ...(st.siteEmails || [])].filter(Boolean))).join("; ");
+        const phones = Array.from(new Set([st.phone, st.whatsapp, ...(st.siteWhatsapp || []), ...(st.sitePhones || [])].filter(Boolean))).join("; ");
+        lines.push([r.pageName, r.pageId, r.adsCount, r.maxDays, r.host, st.platform || "", st.rank || "", st.registered || "", emails, phones].map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","));
+      });
+      const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `adlib_advertisers_${Date.now()}.csv`;
+      a.click();
+    });
+  }
+
+  function renderAdlibSharedCuratedVault(hostEl) {
+    const v = STATE.adlibVault || { items: [], categories: [], total_count: 0 };
+    const items = v.items || [];
+    const cats = v.categories || [];
+
+    hostEl.innerHTML = `
+      <div class="stage-box" style="margin-bottom:14px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h3 class="sub-title" style="margin:0;">⭐ 团队共享已沉淀长寿标杆库（永久本地存储 · 自动反哺四层知识库先验）</h3>
+            <div class="small muted">全员在实时搜索页点击【🎯 沉淀入知识库】的优质样本均永久保存在服务器本地磁盘，不受 Meta 链接 3 天过期影响，且全队投手与主管共享学习。</div>
+          </div>
+          <span class="pill-ok">在库标杆 ${v.total_count || items.length} 组</span>
+        </div>
+        <div class="row-between" style="flex-wrap:wrap; gap:8px; margin-top:10px;">
+          <div class="chip-row">
+            <button type="button" class="lumi-chip ${!STATE.adlibVaultCat && !STATE.adlibVaultStarred ? "is-active" : ""}" data-vcat="">全部流派</button>
+            ${cats.map(c => `<button type="button" class="lumi-chip ${STATE.adlibVaultCat === c.visual_category ? "is-active" : ""}" data-vcat="${esc(c.visual_category)}">${esc(c.visual_category)} (${c.cnt})</button>`).join("")}
+            <button type="button" class="lumi-chip ${STATE.adlibVaultStarred ? "is-active" : ""}" id="btn-vault-starred">★ 仅看星标</button>
+          </div>
+          <div class="chip-row">
+            <input id="inp-vault-q" class="input" style="width:220px; padding:5px 10px;" placeholder="搜主页 / 域名 / 文案 / 编号…" value="${esc(STATE.adlibVaultQ)}">
+            <button type="button" id="btn-vault-q" class="lumi-btn lumi-btn--small">筛选</button>
+          </div>
+        </div>
+      </div>
+
+      ${items.length ? `
+        <div class="adlib-cards-grid">
+          ${items.map(it => `
+            <div class="adlib-card">
+              <div class="adlib-card-head">
+                <div style="flex:1; min-width:0;">
+                  <div style="font-weight:700; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(it.page_name || "同行标杆样本")}</div>
+                  <div class="small muted mono">${esc(it.landing_domain || it.funnel_badge || "-")}</div>
+                </div>
+                <button type="button" class="lumi-btn lumi-btn--small" data-vault-star="${it.id}" data-next="${it.starred ? "0" : "1"}">${it.starred ? "★ 已星标" : "☆ 星标"}</button>
+              </div>
+              <div class="adlib-media-box">
+                ${it.media_url ? `<img src="${esc(it.media_url)}" loading="lazy">` : `<div class="small muted">纯文案记录</div>`}
+                <div class="adlib-media-badges">
+                  <span class="adlib-badge-pill is-evergreen">🔥 存活 ${it.max_running_days} 天</span>
+                  <span class="adlib-badge-pill">${esc(it.visual_category || "肽类标杆")}</span>
+                </div>
+              </div>
+              <div class="adlib-card-body">
+                <div class="row-between small">
+                  <span class="pill-tag">${esc(it.funnel_badge || it.funnel_type || "独立站")}</span>
+                  <span class="muted mono">钩子：${esc(it.hook_angle || "-")}</span>
+                </div>
+                ${it.headline ? `<div style="font-weight:700; font-size:13px;">${esc(it.headline)}</div>` : ""}
+                <div class="adlib-copy-clamp">${esc(it.ad_text || "(无正文)")}</div>
+              </div>
+              <div class="adlib-card-actions">
+                ${/^\d{8,22}$/.test(String(it.ext_ad_id || "")) ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-vault-8d="${esc(it.ext_ad_id)}">📊 8维穿透</button>` : ""}
+                <button type="button" class="lumi-btn lumi-btn--small" data-vault-copy="${esc(`Headline: ${it.headline || ""}\nPrimary: ${it.ad_text || ""}`)}">复制文案</button>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      ` : `<div class="stage-box small muted" style="text-align:center; padding:30px;">暂无符合筛选条件的已沉淀标杆样本。可在【🔍 实时检索监控】中点击任意卡片上的【🎯 沉淀入知识库】一键收录。</div>`}
+    `;
+
+    const reloadVault = async () => {
+      await loadIntelGalleryData();
+      renderAdlibSharedCuratedVault(hostEl);
+    };
+    hostEl.querySelectorAll("[data-vcat]").forEach(b => {
+      b.addEventListener("click", () => {
+        STATE.adlibVaultCat = b.dataset.vcat;
+        STATE.adlibVaultStarred = false;
+        reloadVault();
+      });
+    });
+    document.getElementById("btn-vault-starred")?.addEventListener("click", () => {
+      STATE.adlibVaultStarred = !STATE.adlibVaultStarred;
+      reloadVault();
+    });
+    document.getElementById("btn-vault-q")?.addEventListener("click", () => {
+      STATE.adlibVaultQ = document.getElementById("inp-vault-q")?.value.trim() || "";
+      reloadVault();
+    });
+    hostEl.querySelectorAll("[data-vault-star]").forEach(b => {
+      b.addEventListener("click", async () => {
+        await api("/api/adlib/curated-vault/star", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: Number(b.dataset.vaultStar), starred: b.dataset.next === "1" }),
+        });
+        reloadVault();
+      });
+    });
+    hostEl.querySelectorAll("[data-vault-8d]").forEach(b => {
+      b.addEventListener("click", () => openAdlib8DPenetration(b.dataset.vault8d));
+    });
+    hostEl.querySelectorAll("[data-vault-copy]").forEach(b => {
+      b.addEventListener("click", () => copyText(b.dataset.vaultCopy));
+    });
+  }
+
+  function renderAdminAdLibrary() {
+    const main = document.getElementById("app-main");
+    const isAdmin = STATE.user?.role === "ADMIN";
+    const sub = STATE.adlibSubview || "search";
+
+    const topHeaderHtml = `
+      <div class="row-between" style="flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <div>
+          <h2 class="section-title" style="margin:0;">📚 外部素材库（公开广告实时监控 · 基线对比 · 单条 8 维深度穿透）</h2>
+          <div class="small muted">全员开放 · 直连高速通道按需实时检索（无后台自动乱爬） · 支持一键送入【素材解析与改优】拆解改图，或沉淀入共享标杆库反哺四层知识库。</div>
+        </div>
+        <div class="chip-row">
+          ${isAdmin && STATE.adlibCreditsRemaining != null ? `<span class="pill-ok mono">API 剩余额度：${Number(STATE.adlibCreditsRemaining).toLocaleString()}</span>` : ""}
+          <div class="lumi-segmented-group" style="margin:0;">
+            <button type="button" class="lumi-segmented-btn ${sub === "search" ? "is-active" : ""}" data-adlib-sub="search">🔍 实时检索监控 (${(STATE.adlibAds || []).length})</button>
+            <button type="button" class="lumi-segmented-btn ${sub === "pen8d" ? "is-active" : ""}" data-adlib-sub="pen8d" ${!STATE.adlibActiveAdId ? "disabled title='请先点选一条广告或输入广告编号'" : ""}>📊 单条 8 维深度穿透${STATE.adlibActiveAdId ? ` (#${String(STATE.adlibActiveAdId).slice(-6)})` : ""}</button>
+            <button type="button" class="lumi-segmented-btn ${sub === "advertisers" ? "is-active" : ""}" data-adlib-sub="advertisers">🏢 广告主名录</button>
+            <button type="button" class="lumi-segmented-btn ${sub === "vault" ? "is-active" : ""}" data-adlib-sub="vault">⭐ 共享已沉淀标杆库 (${STATE.adlibVault?.total_count ?? 0})</button>
+          </div>
+        </div>
+      </div>
+      <div id="adlib-subview-mount"></div>
+    `;
+
+    main.innerHTML = topHeaderHtml;
+    main.querySelectorAll("[data-adlib-sub]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.adlibSubview = btn.dataset.adlibSub;
+        if (STATE.adlibSubview !== "pen8d") {
+          try { history.replaceState(null, "", "#"); } catch {}
+        }
+        renderAdminAdLibrary();
+      });
+    });
+
+    const mount = document.getElementById("adlib-subview-mount");
+    if (!mount) return;
+    if (sub === "pen8d" && STATE.adlibActiveAdId) {
+      return renderAdlib8DPenetrationView(mount);
+    }
+    if (sub === "advertisers") {
+      return renderAdlibAdvertiserDirectory(mount);
+    }
+    if (sub === "vault") {
+      return renderAdlibSharedCuratedVault(mount);
+    }
+
+    const filtered = getFilteredAdlibAds();
+    const rawAds = STATE.adlibAds || [];
+    const egCount = filtered.filter(a => (a.days || 0) >= 30).length;
+    const vidCount = filtered.filter(a => a.type === "video" || a.video).length;
+    const hasMore = Object.values(STATE.adlibFeed || {}).some(f => f && !f.done && f.cursor);
+    const mon = STATE.adlibMonitoringReport;
+
+    mount.innerHTML = `
+      <div class="stage-box" style="margin-bottom:14px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <div class="chip-row">
+            ${[
+              ["keyword", "🔤 按关键词搜（支持多词逗号并发）"],
+              ["company", "🏢 按同行品牌主页搜"],
+              ["ad_id", "🔢 输广告编号直达 8 维穿透"],
+            ].map(([mKey, mLbl]) => `<button type="button" class="lumi-chip ${STATE.adlibMode === mKey ? "is-active" : ""}" data-adlib-mode="${mKey}">${mLbl}</button>`).join("")}
+          </div>
+          <div class="chip-row small">
+            <span class="muted">快捷热词：</span>
+            ${["Peptides", "Lyophilized Peptides", "Retatrutide", "NAD+ Vials", "GHK-Cu", "Peptide Wholesale"].map(kw =>
+              `<button type="button" class="lumi-btn lumi-btn--small" data-quick-kw="${esc(kw)}" style="padding:2px 8px; font-size:11.5px;">${esc(kw)}</button>`
+            ).join("")}
+          </div>
+        </div>
+
+        <form id="form-adlib-search" class="adlib-toolbar-grid">
+          <div class="field" style="position:relative;">
+            <label>${STATE.adlibMode === "company" ? "输入同行品牌名称搜索主页（点选下方匹配主页）" : (STATE.adlibMode === "ad_id" ? "输入公开广告编号 (如 1063402342945135) 或粘贴原帖链接" : "搜索关键词（最多 5 个词用英文逗号分隔并发秒搜）")}</label>
+            <div style="display:flex; gap:6px;">
+              <input id="inp-adlib-query" class="input" value="${esc(STATE.adlibMode === "company" && STATE.adlibCompanyName ? STATE.adlibCompanyName : STATE.adlibQuery)}" placeholder="${STATE.adlibMode === "ad_id" ? "例如：1063402342945135" : "例如：Peptides, Lyophilized Vials"}">
+              ${STATE.adlibMode === "company" ? `<button type="button" id="btn-find-companies" class="lumi-btn lumi-btn--tonal lumi-btn--small" style="flex-shrink:0;">查主页</button>` : ""}
+            </div>
+            ${STATE.adlibMode === "company" && STATE.adlibCompanyId ? `<div class="small mono" style="color:#1d4ed8; margin-top:3px;">已锁定主页：${esc(STATE.adlibCompanyName)} (pageId: ${esc(STATE.adlibCompanyId)})</div>` : ""}
+            <div id="box-company-suggest"></div>
+          </div>
+
+          <div class="field">
+            <label>目标国家 / 地区</label>
+            <select id="sel-adlib-country" class="input">
+              <option value="US" ${STATE.adlibCountry === "US" ? "selected" : ""}>🇺🇸 US 美国（含美属波多黎各）</option>
+              <option value="CA" ${STATE.adlibCountry === "CA" ? "selected" : ""}>🇨🇦 CA 加拿大</option>
+              <option value="AU" ${STATE.adlibCountry === "AU" ? "selected" : ""}>🇦🇺 AU 澳大利亚</option>
+              <option value="GB" ${STATE.adlibCountry === "GB" ? "selected" : ""}>🇬🇧 GB 英国（披露受众画像）</option>
+              <option value="DE" ${STATE.adlibCountry === "DE" ? "selected" : ""}>🇩🇪 DE 德国（欧盟披露受众）</option>
+              <option value="ALL" ${STATE.adlibCountry === "ALL" ? "selected" : ""}>🌍 ALL 全球不限地区</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>投放状态</label>
+            <select id="sel-adlib-status" class="input">
+              <option value="ACTIVE" ${STATE.adlibStatus === "ACTIVE" ? "selected" : ""}>● 仅在投中 (ACTIVE)</option>
+              <option value="ALL" ${STATE.adlibStatus === "ALL" ? "selected" : ""}>全部（含已停投）</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>排序与精确度</label>
+            <select id="sel-adlib-sort" class="input">
+              <option value="total_impressions" ${STATE.adlibSortBy === "total_impressions" ? "selected" : ""}>按总曝光从高到低（与官网一致）</option>
+              <option value="relevancy_monthly_grouped" ${STATE.adlibSortBy === "relevancy_monthly_grouped" ? "selected" : ""}>按近期相关度优先</option>
+            </select>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:5px;">
+            <label class="small" style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="chk-adlib-exact" ${STATE.adlibExact ? "checked" : ""}> 精确短语匹配
+            </label>
+            <button type="submit" id="btn-adlib-submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; padding:8px 18px;">
+              ${STATE.adlibMode === "ad_id" ? "📊 直达 8 维穿透" : "🔍 立即检索"}
+            </button>
+          </div>
+        </form>
+
+        ${rawAds.length ? `
+          <div class="recessed-box" style="margin-top:12px; gap:8px;">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div class="chip-row small">
+                <span>当前展示 <strong>${filtered.length}</strong> / 原始 ${rawAds.length} 条</span>
+                <span class="pill-ok">🔥 ≥30天常青 ${egCount} 条</span>
+                <span class="pill-tag">🎬 视频 ${vidCount} · 🖼 图文 ${filtered.length - vidCount}</span>
+                ${mon?.has_prior_baseline ? `<span class="pill-warn">对比基线：新增 ${mon.summary_counts?.new_public_ad ?? 0} · 变更 ${mon.summary_counts?.creative_modified ?? 0} · 未出现 ${mon.summary_counts?.inactive_or_absent ?? 0}</span>` : ""}
+              </div>
+              <div class="chip-row">
+                <button type="button" id="btn-adlib-save-baseline" class="lumi-btn lumi-btn--tonal lumi-btn--small">📌 存为监控基线</button>
+                <button type="button" id="btn-adlib-open-diff" class="lumi-btn lumi-btn--small">📊 查看基线变动报告</button>
+                <button type="button" id="btn-adlib-export-ai" class="lumi-btn lumi-btn--small">📝 批量导出文案给 AI</button>
+              </div>
+            </div>
+
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div class="chip-row">
+                ${[
+                  ["", "全部存活"],
+                  ["t1", "🔥 ≥30天常青"],
+                  ["t2", "⏳ 14-29天"],
+                  ["t3", "🆕 <14天新品"],
+                ].map(([tk, tl]) => `<button type="button" class="lumi-chip ${STATE.adlibFilterTier === tk ? "is-active" : ""}" data-ftier="${tk}">${tl}</button>`).join("")}
+                <select id="sel-ftype" class="input" style="width:auto; padding:4px 9px; font-size:12px;">
+                  <option value="" ${!STATE.adlibFilterType ? "selected" : ""}>全部媒体</option>
+                  <option value="video" ${STATE.adlibFilterType === "video" ? "selected" : ""}>🎬 仅视频</option>
+                  <option value="image" ${STATE.adlibFilterType === "image" ? "selected" : ""}>🖼 仅图片/轮播</option>
+                </select>
+                <select id="sel-fdest" class="input" style="width:auto; padding:4px 9px; font-size:12px;">
+                  <option value="" ${!STATE.adlibFilterDest ? "selected" : ""}>全部承接去向</option>
+                  <option value="web" ${STATE.adlibFilterDest === "web" ? "selected" : ""}>🌐 独立站落地页</option>
+                  <option value="dm" ${STATE.adlibFilterDest === "dm" ? "selected" : ""}>💬 私信询盘 (WA/Msg/IG)</option>
+                  <option value="platform" ${STATE.adlibFilterDest === "platform" ? "selected" : ""}>🛍 第三方平台店</option>
+                </select>
+                <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                  <input type="checkbox" id="chk-merge-var" ${STATE.adlibMergeVariants ? "checked" : ""}> 合并相同素材
+                </label>
+                <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                  <input type="checkbox" id="chk-rel-only" ${STATE.adlibRelevantOnly ? "checked" : ""}> 智能剔除擦边词噪音
+                </label>
+              </div>
+              <input id="inp-adlib-local-filter" class="input" style="width:210px; padding:4px 10px; font-size:12px;" placeholder="在结果中即时过滤主页/域名/文案…" value="${esc(STATE.adlibFilterText)}">
+            </div>
+          </div>
+        ` : ""}
+      </div>
+
+      ${filtered.length ? `
+        <div class="adlib-cards-grid">
+          ${filtered.map(ad => {
+            const thumb = ad.poster || (ad.images && ad.images[0]) || "";
+            const dlUrl = ad.video || thumb;
+            const tierCls = ad.tier === "t1" ? "is-evergreen" : (ad.tier === "t2" ? "is-mid" : "");
+            return `
+              <article class="adlib-card">
+                <div class="adlib-card-head">
+                  ${ad.avatar ? `<img src="${esc(adlibMediaUrl(ad.avatar))}" class="adlib-avatar" loading="lazy">` : `<div class="adlib-avatar"></div>`}
+                  <div style="flex:1; min-width:0;">
+                    <div style="font-weight:700; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(ad.page)}">${esc(ad.page || "未知广告主")}</div>
+                    <div class="small muted mono" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ad.host || ad.destLabel || "-")} · ${esc(ad.start || "")}</div>
+                  </div>
+                  <span class="pill-tag mono">#${esc(String(ad.id).slice(-6))}</span>
+                </div>
+
+                <div class="adlib-media-box" style="cursor:pointer;" data-open-8d="${esc(ad.id)}">
+                  ${ad.videoPreview
+                    ? `<video preload="none" poster="${esc(adlibMediaUrl(thumb))}" src="${esc(adlibMediaUrl(ad.videoPreview))}" muted playsinline onmouseenter="this.play().catch(()=>{})" onmouseleave="this.pause()"></video>`
+                    : (thumb ? `<img src="${esc(adlibMediaUrl(thumb))}" loading="lazy" alt="${esc(ad.page)}">` : `<div class="small muted">纯文案卡片（点击进入 8 维穿透）</div>`)}
+                  <div class="adlib-media-badges">
+                    <span class="adlib-badge-pill ${tierCls}">${ad.days >= 30 ? "🔥" : "⏱"} 存活 ${ad.days} 天</span>
+                    <span class="adlib-badge-pill">${ad.type === "video" || ad.video ? "🎬 视频" : (ad.type === "carousel" ? `🎠 轮播(${ad.cards?.length || 2})` : "🖼 图片")}</span>
+                    ${(ad.variants || 1) > 1 || (ad.mergedGroupCount || 1) > 1 ? `<span class="adlib-badge-pill">同素材 ${Math.max(ad.variants || 1, ad.mergedGroupCount || 1)} 组</span>` : ""}
+                  </div>
+                </div>
+
+                <div class="adlib-card-body">
+                  <div class="row-between small" style="gap:4px; flex-wrap:wrap;">
+                    <span class="pill-tag">${esc(ad.destLabel || ad.dest)}</span>
+                    ${ad.cta ? `<span class="small muted mono">按钮: ${esc(ad.cta)}</span>` : ""}
+                  </div>
+                  ${ad.title ? `<div style="font-weight:700; font-size:13px; line-height:1.4;">${esc(ad.title)}</div>` : ""}
+                  <div class="adlib-copy-clamp">${esc(ad.body || "(无正文文案)")}</div>
+                </div>
+
+                <div class="adlib-card-actions">
+                  <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-open-8d="${esc(ad.id)}">📊 8维深度穿透</button>
+                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-to-lab="${esc(ad.id)}">🔬 审图改图</button>
+                  <button type="button" class="lumi-btn lumi-btn--small" data-to-kb="${esc(ad.id)}" title="永久缓存原图并反哺四层知识库先验">🎯 沉淀</button>
+                  ${dlUrl ? `<a class="lumi-btn lumi-btn--small" href="${esc(adlibMediaUrl(dlUrl, true, `${ad.page || "ad"}_${ad.id}`))}" title="下载原视频/原图">⬇</a>` : ""}
+                  <button type="button" class="lumi-btn lumi-btn--small" data-copy-ad="${esc(ad.id)}" title="复制标题与文案">📋</button>
+                </div>
+              </article>
+            `;
           }).join("")}
         </div>
+
+        ${hasMore ? `
+          <div style="text-align:center; margin-top:16px;">
+            <button type="button" id="btn-adlib-load-more" class="lumi-btn lumi-btn--tonal" style="padding:9px 28px;">⬇ 加载下一批公开广告结果（手动按需翻页，绝不后台偷跑流量）</button>
+          </div>
+        ` : ""}
       ` : `
-        <div class="stage-box muted" style="text-align:center; padding:32px;">
-          当前筛选条件下暂无同行原图样本（后台采集管道按 12 小时周期自动拉取排噪入库，也可由技术运维在 tech 后台随时触发采集）。
+        <div class="stage-box" style="text-align:center; padding:34px;">
+          <div style="font-size:15px; font-weight:700; margin-bottom:6px;">${rawAds.length ? "当前本地筛选条件过严，暂无匹配卡片" : "输入肽类关键词、同行品牌名或广告编号（如 1063402342945135）开始极速检索"}</div>
+          <div class="small muted">采用直连高速精简载荷 + 本地 SSD 媒体缓存架构，首屏约 3 秒直出；支持保存监控基线对比竞品新上/改版动态，或点进任意卡片查看 8 维深度穿透。</div>
+          ${(STATE.adlibBaselines || []).length ? `
+            <div style="margin-top:14px; display:flex; gap:6px; justify-content:center; flex-wrap:wrap;">
+              <span class="small muted">最近保存的监控基线（点击一键复跑对比）：</span>
+              ${STATE.adlibBaselines.slice(0, 5).map(b => `
+                <button type="button" class="lumi-chip" data-rerun-base="${esc(b.baseline_id)}">
+                  ${esc(b.mode === "company" ? (b.company_name || b.company_page_id) : b.query_text)} · ${esc(b.country_code)} (${b.ads_count}条)
+                </button>
+              `).join("")}
+            </div>
+          ` : ""}
         </div>
       `}
     `;
 
-    const reloadGallery = async () => {
-      await loadIntelGalleryData();
-      renderAdminAdLibrary();
-    };
-
-    main.querySelectorAll("[data-icat]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        STATE.intelFilterCat = btn.dataset.icat;
-        STATE.intelFilterStarred = false;
-        reloadGallery();
+    // Events for Search Subview
+    mount.querySelectorAll("[data-adlib-mode]").forEach(b => {
+      b.addEventListener("click", () => {
+        STATE.adlibMode = b.dataset.adlibMode;
+        renderAdminAdLibrary();
       });
     });
-    document.getElementById("btn-icat-starred")?.addEventListener("click", () => {
-      STATE.intelFilterStarred = !STATE.intelFilterStarred;
-      if (STATE.intelFilterStarred) STATE.intelFilterCat = "";
-      reloadGallery();
-    });
-    document.getElementById("sel-intel-funnel")?.addEventListener("change", e => {
-      STATE.intelFilterFunnel = e.target.value;
-      reloadGallery();
-    });
-    document.getElementById("sel-intel-country")?.addEventListener("change", e => {
-      STATE.intelFilterCountry = e.target.value;
-      reloadGallery();
-    });
-    document.getElementById("sel-intel-days")?.addEventListener("change", e => {
-      STATE.intelFilterMinDays = Number(e.target.value || 0);
-      reloadGallery();
-    });
-    document.getElementById("sel-intel-sort")?.addEventListener("change", e => {
-      STATE.intelSortBy = e.target.value;
-      reloadGallery();
-    });
-    document.getElementById("btn-intel-q")?.addEventListener("click", () => {
-      STATE.intelSearch = document.getElementById("inp-intel-q")?.value.trim() || "";
-      reloadGallery();
-    });
-    document.getElementById("inp-intel-q")?.addEventListener("keydown", e => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        STATE.intelSearch = e.target.value.trim();
-        reloadGallery();
-      }
-    });
 
-    main.querySelectorAll("[data-star-id]").forEach(btn => {
-      btn.addEventListener("click", async e => {
-        e.stopPropagation();
-        const cid = Number(btn.dataset.starId);
-        const nextStar = btn.dataset.nextStar === "1";
-        await api("/api/intel/star", {
+    const executeLiveSearch = async (btnEl, appendNextPage = false) => {
+      const qVal = document.getElementById("inp-adlib-query")?.value.trim() || STATE.adlibQuery;
+      STATE.adlibCountry = document.getElementById("sel-adlib-country")?.value || STATE.adlibCountry;
+      STATE.adlibStatus = document.getElementById("sel-adlib-status")?.value || STATE.adlibStatus;
+      STATE.adlibSortBy = document.getElementById("sel-adlib-sort")?.value || STATE.adlibSortBy;
+      STATE.adlibExact = Boolean(document.getElementById("chk-adlib-exact")?.checked);
+
+      // Direct Archive ID jump shortcut
+      const idMatch = qVal.match(/^(\d{10,22})$/) || qVal.match(/[?&]id=(\d{10,22})/);
+      if (STATE.adlibMode === "ad_id" || idMatch) {
+        const targetId = idMatch ? idMatch[1] : qVal.replace(/\D/g, "");
+        if (!targetId) return toast("请输入有效的纯数字广告资料库编号（如 1063402342945135）");
+        return openAdlib8DPenetration(targetId);
+      }
+
+      if (STATE.adlibMode === "keyword") STATE.adlibQuery = qVal;
+      else if (!STATE.adlibCompanyId) STATE.adlibQuery = qVal;
+
+      await withAiLoading(btnEl, {
+        label: appendNextPage ? "加载下一批中" : "极速检索公开库中",
+        stages: [
+          "正在通过直连高速通道拉取公开广告精简流…",
+          "正在对齐本地监控基线并整理存活天数与承接链路…",
+        ],
+      }, async () => {
+        const res = await api("/api/adlib/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: cid, starred: nextStar }),
+          body: JSON.stringify({
+            mode: STATE.adlibMode,
+            query: STATE.adlibMode === "company" ? (STATE.adlibCompanyName || qVal) : STATE.adlibQuery,
+            companyPageId: STATE.adlibMode === "company" ? STATE.adlibCompanyId : "",
+            companyName: STATE.adlibMode === "company" ? STATE.adlibCompanyName : "",
+            country: STATE.adlibCountry,
+            status: STATE.adlibStatus,
+            sortBy: STATE.adlibSortBy,
+            exact: STATE.adlibExact,
+            feed: appendNextPage ? STATE.adlibFeed : null,
+            compare_baseline: !appendNextPage,
+          }),
         });
-        toast(nextStar ? "已收藏该同行爆款原图" : "已取消收藏");
-        reloadGallery();
+        if (res.mode === "ad_id" && res.direct_ad_id) {
+          return openAdlib8DPenetration(res.direct_ad_id, (res.ads || [])[0] || null);
+        }
+        if (appendNextPage) {
+          const existingIds = new Set((STATE.adlibAds || []).map(x => x.id));
+          const added = (res.ads || []).filter(x => !existingIds.has(x.id));
+          STATE.adlibAds = [...(STATE.adlibAds || []), ...added];
+        } else {
+          STATE.adlibAds = res.ads || [];
+          STATE.adlibMonitoringReport = res.monitoring_report || null;
+        }
+        STATE.adlibFeed = res.feed || {};
+        STATE.adlibTotal = { ...(STATE.adlibTotal || {}), ...(res.total || {}) };
+        if (res.credits_remaining != null && isAdmin) {
+          STATE.adlibCreditsRemaining = res.credits_remaining;
+        }
+        if (res.empty_reason_cn) toast(res.empty_reason_cn);
+        renderAdminAdLibrary();
+      });
+    };
+
+    document.getElementById("form-adlib-search")?.addEventListener("submit", e => {
+      e.preventDefault();
+      executeLiveSearch(document.getElementById("btn-adlib-submit"), false).catch(err => toast(err.message));
+    });
+
+    mount.querySelectorAll("[data-quick-kw]").forEach(b => {
+      b.addEventListener("click", () => {
+        STATE.adlibMode = "keyword";
+        STATE.adlibQuery = b.dataset.quickKw;
+        const inp = document.getElementById("inp-adlib-query");
+        if (inp) inp.value = STATE.adlibQuery;
+        executeLiveSearch(b, false).catch(err => toast(err.message));
       });
     });
 
-    main.querySelectorAll("[data-lightbox-id]").forEach(box => {
-      box.addEventListener("click", () => {
-        const it = (g.items || []).find(x => String(x.id) === String(box.dataset.lightboxId));
-        if (!it) return;
-        const fBadge = it.funnel_badge || "💬 跳 WhatsApp 询盘";
-        openModal(`${it.page_name || "同行原图高清检视"} · ${fBadge} · 存活 ${it.max_running_days} 天`, `
-          <div style="display:flex; flex-direction:column; gap:12px;">
-            <div style="background:#0f172a; border-radius:10px; padding:8px; text-align:center;">
-              <img src="${esc(it.media_url)}" style="max-width:100%; max-height:58vh; object-fit:contain; border-radius:6px;">
-            </div>
-            <div class="intel-ai-block">
-              <div>🔗 <strong>变现链路与落地页穿透：</strong>${esc((it.funnel_summary || it.funnel_intel?.deterministic_funnel_summary || "-").replace(/^[🔗\s]*变现链路与落地页穿透[：:]\s*/, ""))}</div>
-              <div>🎯 <strong>过审巧思与吸睛钩子：</strong>${esc((it.hook_angle || it.compliance_tactic || "-").replace(/^[🎯\s]*过审巧思与吸睛钩子[：:]\s*/, ""))}</div>
-              <div>💰 <strong>对标我方货盘落地打法：</strong>${esc((it.sku_match_plan || "-").replace(/^[💰\s]*对标我方货盘落地打法[：:]\s*/, ""))}</div>
-              <div>🎨 <strong>美工/投手执行指令：</strong>${esc((it.adaptation_guide || "-").replace(/^[🎨\s]*美工\/?投手执行指令[：:]\s*/, ""))}</div>
-            </div>
-            ${it.headline || it.ad_text || it.link_url ? `
-              <div class="recessed-box small">
-                ${it.link_url ? `<div class="mono" style="word-break:break-all;"><strong>承接链接：</strong>${esc(it.link_url)}</div>` : ""}
-                ${it.headline ? `<div><strong>标题：</strong>${esc(it.headline)}</div>` : ""}
-                <div style="white-space:pre-wrap;">${esc(it.ad_text || "")}</div>
+    document.getElementById("btn-find-companies")?.addEventListener("click", async e => {
+      const q = document.getElementById("inp-adlib-query")?.value.trim() || "";
+      if (!q) return toast("请先输入品牌英文名关键词");
+      const box = document.getElementById("box-company-suggest");
+      await withAiLoading(e.currentTarget, { label: "搜主页中", stages: ["正在检索匹配的 Facebook 公开主页…"] }, async () => {
+        const r = await api(`/api/adlib/companies?q=${encodeURIComponent(q)}`);
+        if (r.credits_remaining != null && isAdmin) STATE.adlibCreditsRemaining = r.credits_remaining;
+        const list = r.companies || [];
+        if (!box) return;
+        if (!list.length) {
+          box.innerHTML = `<div class="small muted" style="margin-top:4px;">未找到匹配主页，可尝试缩短品牌词</div>`;
+          return;
+        }
+        box.innerHTML = `
+          <div class="company-dropdown-list">
+            ${list.slice(0, 12).map(c => `
+              <div class="company-dropdown-item" data-pick-pid="${esc(c.page_id)}" data-pick-pname="${esc(c.name)}">
+                ${c.avatar ? `<img src="${esc(adlibMediaUrl(c.avatar))}" class="adlib-avatar" style="width:28px;height:28px;">` : ""}
+                <div style="flex:1; min-width:0;">
+                  <div class="small"><strong>${esc(c.name)}</strong> <span class="muted">(${esc(c.category || "-")})</span></div>
+                  <div class="small muted mono">pageId: ${esc(c.page_id)} · 赞 ${Number(c.likes || 0).toLocaleString()}</div>
+                </div>
               </div>
-            ` : ""}
+            `).join("")}
           </div>
-        `);
+        `;
+        box.querySelectorAll("[data-pick-pid]").forEach(item => {
+          item.addEventListener("click", () => {
+            STATE.adlibCompanyId = item.dataset.pickPid;
+            STATE.adlibCompanyName = item.dataset.pickPname;
+            box.innerHTML = "";
+            executeLiveSearch(document.getElementById("btn-adlib-submit"), false).catch(err => toast(err.message));
+          });
+        });
       });
     });
 
-    main.querySelectorAll("[data-copy-txt]").forEach(btn => {
-      btn.addEventListener("click", () => copyText(btn.dataset.copyTxt));
+    document.getElementById("btn-adlib-load-more")?.addEventListener("click", e => {
+      executeLiveSearch(e.currentTarget, true).catch(err => toast(err.message));
     });
 
-    document.getElementById("btn-intel-refresh-summary")?.addEventListener("click", async e => {
-      const btn = e.currentTarget;
-      try {
-        await withAiLoading(btn, {
-          label: "AI 提炼趋势中",
-          stages: [
-            "正在聚合全球长寿同行创意簇与承接链路分布…",
-            "Gemini 正在后台提炼 4 条核心选品与视觉过审打法…",
-          ],
-        }, async () => {
-          await callAiAsync("/api/intel/synthesize", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ min_days: 3, save_to_memory: false }),
-          }, "提炼全球同行趋势");
-          if (STATE.activeTab === "adlib") await reloadGallery();
-          toast("✅ 已刷新外部大盘视觉流派与过审打法总结");
+    document.getElementById("btn-adlib-save-baseline")?.addEventListener("click", async e => {
+      await withAiLoading(e.currentTarget, { label: "保存基线中", stages: ["正在记录采集参数、公开链接与创意指纹快照…"] }, async () => {
+        const r = await api("/api/adlib/baselines", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: STATE.adlibMode,
+            query: STATE.adlibQuery,
+            companyPageId: STATE.adlibCompanyId,
+            companyName: STATE.adlibCompanyName,
+            country: STATE.adlibCountry,
+            status: STATE.adlibStatus,
+            ads: STATE.adlibAds,
+          }),
         });
-      } catch (err) {
-        toast(err.message);
+        const baseRes = await api("/api/adlib/baselines").catch(() => ({ baselines: [] }));
+        STATE.adlibBaselines = baseRes.baselines || [];
+        toast(`✅ 已保存监控基线（共 ${r.ads_count} 条公开样本），下次同条件检索将自动对比可见变化`);
+      });
+    });
+
+    document.getElementById("btn-adlib-open-diff")?.addEventListener("click", async e => {
+      if (STATE.adlibMonitoringReport) {
+        return openSkillMonitoringReportModal(STATE.adlibMonitoringReport);
+      }
+      await withAiLoading(e.currentTarget, { label: "生成对比报告", stages: ["正在比对最近一次监控基线…"] }, async () => {
+        const r = await api("/api/adlib/baselines/compare", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: STATE.adlibMode,
+            query: STATE.adlibQuery,
+            companyPageId: STATE.adlibCompanyId,
+            companyName: STATE.adlibCompanyName,
+            country: STATE.adlibCountry,
+            status: STATE.adlibStatus,
+            ads: STATE.adlibAds,
+          }),
+        });
+        STATE.adlibMonitoringReport = r.report;
+        openSkillMonitoringReportModal(r.report);
+      });
+    });
+
+    document.getElementById("btn-adlib-export-ai")?.addEventListener("click", () => openExportCopyForAiModal(filtered));
+
+    mount.querySelectorAll("[data-rerun-base]").forEach(b => {
+      b.addEventListener("click", () => {
+        const hit = (STATE.adlibBaselines || []).find(x => x.baseline_id === b.dataset.rerunBase);
+        if (!hit) return;
+        STATE.adlibMode = hit.mode === "company" ? "company" : "keyword";
+        STATE.adlibQuery = hit.query_text || "";
+        STATE.adlibCompanyId = hit.company_page_id || "";
+        STATE.adlibCompanyName = hit.company_name || "";
+        STATE.adlibCountry = hit.country_code || "US";
+        STATE.adlibStatus = hit.status_filter || "ACTIVE";
+        renderAdminAdLibrary();
+        executeLiveSearch(document.getElementById("btn-adlib-submit"), false).catch(err => toast(err.message));
+      });
+    });
+
+    // Client-side instant filters (0ms network roundtrip!)
+    mount.querySelectorAll("[data-ftier]").forEach(b => {
+      b.addEventListener("click", () => {
+        STATE.adlibFilterTier = b.dataset.ftier;
+        renderAdminAdLibrary();
+      });
+    });
+    document.getElementById("sel-ftype")?.addEventListener("change", e => {
+      STATE.adlibFilterType = e.target.value;
+      renderAdminAdLibrary();
+    });
+    document.getElementById("sel-fdest")?.addEventListener("change", e => {
+      STATE.adlibFilterDest = e.target.value;
+      renderAdminAdLibrary();
+    });
+    document.getElementById("chk-merge-var")?.addEventListener("change", e => {
+      STATE.adlibMergeVariants = e.target.checked;
+      renderAdminAdLibrary();
+    });
+    document.getElementById("chk-rel-only")?.addEventListener("change", e => {
+      STATE.adlibRelevantOnly = e.target.checked;
+      renderAdminAdLibrary();
+    });
+    document.getElementById("inp-adlib-local-filter")?.addEventListener("input", e => {
+      STATE.adlibFilterText = e.target.value;
+      const pos = e.target.selectionStart;
+      renderAdminAdLibrary();
+      const nextInp = document.getElementById("inp-adlib-local-filter");
+      if (nextInp) {
+        nextInp.focus();
+        try { nextInp.setSelectionRange(pos, pos); } catch {}
       }
     });
 
-    document.getElementById("btn-intel-pin-memory")?.addEventListener("click", async e => {
-      const btn = e.currentTarget;
-      try {
-        await withAiLoading(btn, {
-          label: "AI 沉淀记忆中",
-          stages: [
-            "正在后台提炼高置信外部趋势并写入团队长期记忆库…",
-            "正在同步刷新工作台知识上下文…",
-          ],
-        }, async () => {
-          await callAiAsync("/api/intel/synthesize", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ min_days: 3, save_to_memory: true }),
-          }, "沉淀外部趋势至全局记忆");
-          await refreshWorkbenchData();
-          if (STATE.activeTab === "adlib") await reloadGallery();
-          toast("✅ 已将最新外部同行趋势沉淀至主管全局记忆库");
-        });
-      } catch (err) { toast(err.message); }
+    // Per-card actions
+    mount.querySelectorAll("[data-open-8d]").forEach(el => {
+      el.addEventListener("click", () => {
+        const aid = el.dataset.open8d;
+        const found = rawAds.find(x => String(x.id) === String(aid));
+        openAdlib8DPenetration(aid, found || null);
+      });
+    });
+    mount.querySelectorAll("[data-to-lab]").forEach(el => {
+      el.addEventListener("click", e => {
+        const found = rawAds.find(x => String(x.id) === String(el.dataset.toLab));
+        if (found) sendExternalAdToCreativeLab(e.currentTarget, found);
+      });
+    });
+    mount.querySelectorAll("[data-to-kb]").forEach(el => {
+      el.addEventListener("click", e => {
+        const found = rawAds.find(x => String(x.id) === String(el.dataset.toKb));
+        if (found) ingestExternalAdToKb(e.currentTarget, found);
+      });
+    });
+    mount.querySelectorAll("[data-copy-ad]").forEach(el => {
+      el.addEventListener("click", () => {
+        const found = rawAds.find(x => String(x.id) === String(el.dataset.copyAd));
+        if (found) copyText(`Headline: ${found.title || ""}\nPrimary Text:\n${found.body || ""}\nCTA: ${found.cta || ""}\nLink: ${found.link || ""}`);
+      });
     });
   }
 
@@ -4231,98 +5584,88 @@
       <div class="stage-box">
         <div class="row-between" style="flex-wrap:wrap; gap:8px;">
           <div>
-            <h2 class="section-title">采集流水线控制台</h2>
+            <h2 class="section-title">外部公开素材库通道与本机代理运维（ScrapeCreators 主通道）</h2>
             <div class="small muted">
-              在库去重原图：<strong>${pstat.total_creatives_in_vault ?? 0}</strong> 张
-              · 上次成功完成：<span class="mono">${esc((pstat.last_ok_finished_at || "尚未运行").replace("T", " ").slice(0, 19))}</span>
-              · 下次计划调度：<span class="mono">${esc((pstat.next_scheduled_at || "等待首轮触发").replace("T", " ").slice(0, 19))}</span>
+              团队已沉淀标杆原图：<strong>${pstat.total_creatives_in_vault ?? 0}</strong> 张
+              · 模式：<span class="pill-ok">全员按需实时检索与 8 维穿透（后台自动定时轮询已按规范停用）</span>
             </div>
           </div>
           <div class="chip-row">
             <button type="button" id="btn-tech-refresh-runs" class="lumi-btn lumi-btn--small">刷新状态</button>
-            <button type="button" id="btn-tech-run-now" class="lumi-btn lumi-btn--accent" ${pstat.is_running_now ? "disabled" : ""}>
-              ${pstat.is_running_now ? "采集运行中…" : "⚡ 立即执行一轮采集 → 去重 → AI 打标"}
+            <button type="button" id="btn-tech-run-now" class="lumi-btn lumi-btn--tonal lumi-btn--small" ${pstat.is_running_now ? "disabled" : ""}>
+              ${pstat.is_running_now ? "手动采集中…" : "⚡ 手动补跑一轮批量入库（可选）"}
             </button>
           </div>
         </div>
 
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>时间 (UTC)</th><th>通道 / 触发</th><th>状态</th><th>词×国</th>
-                <th>原始拉取</th><th>短命剔除</th><th>美妆排噪</th><th>pHash去重</th><th>新图入库</th><th>AI打标</th><th>详情/报错</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${runs.map(r => `
+        ${runs.length ? `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
                 <tr>
-                  <td class="mono small">${esc((r.started_at || "").slice(5, 19).replace("T", " "))}</td>
-                  <td class="small"><strong>${esc(r.provider)}</strong> <span class="muted">(${esc(r.trigger_source)})</span></td>
-                  <td><span class="${r.status === "ok" ? "pill-ok" : (r.status === "running" ? "pill-tag" : "pill-err")}">${esc(r.status)}</span></td>
-                  <td class="mono">${r.keywords_count}</td>
-                  <td class="mono">${r.fetched_count}</td>
-                  <td class="mono">${r.filtered_short_lived}</td>
-                  <td class="mono">${r.filtered_noise}</td>
-                  <td class="mono">${r.dedup_merged_count}</td>
-                  <td class="mono"><strong>${r.downloaded_new_count}</strong></td>
-                  <td class="mono">${r.ai_tagged_count}</td>
-                  <td class="small muted">${esc(r.error_message || "正常")}</td>
+                  <th>时间 (UTC)</th><th>通道 / 触发</th><th>状态</th><th>词×国</th>
+                  <th>原始拉取</th><th>短命剔除</th><th>美妆排噪</th><th>pHash去重</th><th>新图入库</th><th>AI打标</th><th>详情/报错</th>
                 </tr>
-              `).join("") || '<tr><td colspan="11" class="muted">暂无采集运行记录</td></tr>'}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                ${runs.slice(0, 6).map(r => `
+                  <tr>
+                    <td class="mono small">${esc((r.started_at || "").slice(5, 19).replace("T", " "))}</td>
+                    <td class="small"><strong>${esc(r.provider)}</strong> <span class="muted">(${esc(r.trigger_source)})</span></td>
+                    <td><span class="${r.status === "ok" ? "pill-ok" : (r.status === "running" ? "pill-tag" : "pill-err")}">${esc(r.status)}</span></td>
+                    <td class="mono">${r.keywords_count}</td>
+                    <td class="mono">${r.fetched_count}</td>
+                    <td class="mono">${r.filtered_short_lived}</td>
+                    <td class="mono">${r.filtered_noise}</td>
+                    <td class="mono">${r.dedup_merged_count}</td>
+                    <td class="mono"><strong>${r.downloaded_new_count}</strong></td>
+                    <td class="mono">${r.ai_tagged_count}</td>
+                    <td class="small muted">${esc(r.error_message || "正常")}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : ""}
       </div>
 
       <form id="form-tech-scrapers" class="grid-2">
         <div class="stage-box">
           <div class="row-between">
-            <span class="sub-title">外部三方无关联采集通道配置</span>
-            <button type="button" id="btn-tech-test-scraper" class="lumi-btn lumi-btn--tonal lumi-btn--small">测试主用通道连通性</button>
+            <span class="sub-title">ScrapeCreators 密钥与分流代理配置</span>
+            <button type="button" id="btn-tech-test-scraper" class="lumi-btn lumi-btn--tonal lumi-btn--small">实测 ScrapeCreators 连通性</button>
           </div>
           <div class="form-grid">
             <div class="field">
-              <label>当前主用采集通道</label>
+              <label>当前主用公开资料库通道</label>
               <select class="input" name="default_provider" id="sel-tech-def-prov">
-                <option value="searchapi" ${sc.default_provider === "searchapi" ? "selected" : ""}>SearchAPI.io (meta_ad_library · 推荐主用)</option>
-                <option value="scrapecreators" ${sc.default_provider === "scrapecreators" ? "selected" : ""}>ScrapeCreators (AdLibrary REST)</option>
-                <option value="apify" ${sc.default_provider === "apify" ? "selected" : ""}>Apify (facebook-ads-scraper)</option>
+                <option value="scrapecreators" ${sc.default_provider !== "apify" ? "selected" : ""}>ScrapeCreators (Meta Ad Library 实时搜索 + 8维穿透 · 主用)</option>
+                <option value="apify" ${sc.default_provider === "apify" ? "selected" : ""}>Apify (备选批量爬虫)</option>
               </select>
             </div>
-            <div class="field" style="justify-content:flex-end;">
-              <label style="display:flex; align-items:center; gap:6px; cursor:pointer; color:var(--on-surface);">
-                <input type="checkbox" name="auto_fallback" ${sc.auto_fallback ? "checked" : ""}>
-                主通道失败自动切已启用备选 (auto_fallback)
-              </label>
+            <div class="field">
+              <label>海外媒体与无头截图本机代理地址 (media_proxy_url)</label>
+              <input class="input mono" name="media_proxy_url" value="${esc(sc.media_proxy_url || "http://127.0.0.1:8800")}" placeholder="http://127.0.0.1:8800（留空则纯直连）">
             </div>
           </div>
 
           <div class="recessed-box">
             <div class="row-between small">
-              <strong>1. SearchAPI.io（已存：${esc(provs.searchapi?.masked_key || "未配置")}）</strong>
-              <label><input type="checkbox" name="sa_enabled" ${provs.searchapi?.enabled !== false ? "checked" : ""}>启用</label>
+              <strong>1. ScrapeCreators 主通道（已存密钥：${esc(provs.scrapecreators?.masked_key || "未配置")}）</strong>
+              <label><input type="checkbox" name="sc_enabled" ${provs.scrapecreators?.enabled !== false ? "checked" : ""}>启用</label>
             </div>
-            <input class="input" type="password" name="sa_key" placeholder="留空保持已存密钥不变">
-            <input class="input" name="sa_url" value="${esc(provs.searchapi?.base_url || "https://www.searchapi.io/api/v1/search")}">
+            <input class="input" type="password" name="sc_key" placeholder="输入新的 x-api-key（留空保持已存密钥不变）">
+            <input class="input mono small" name="sc_url" value="${esc(provs.scrapecreators?.base_url || "https://api.scrapecreators.com/v1/facebook/adLibrary/search/ads")}">
+            <div class="small muted">架构说明：API 搜索默认走高速直连长连接池（约 3 秒首屏），海外 CDN 视频图片与落地页无头 Chrome 长截图自动走上方本机代理端口。</div>
           </div>
 
           <div class="recessed-box">
             <div class="row-between small">
-              <strong>2. ScrapeCreators（已存：${esc(provs.scrapecreators?.masked_key || "未配置")}）</strong>
-              <label><input type="checkbox" name="sc_enabled" ${provs.scrapecreators?.enabled ? "checked" : ""}>启用</label>
-            </div>
-            <input class="input" type="password" name="sc_key" placeholder="留空保持已存密钥不变">
-            <input class="input" name="sc_url" value="${esc(provs.scrapecreators?.base_url || "https://api.scrapecreators.com/v1/facebook/adLibrary/search/ads")}">
-          </div>
-
-          <div class="recessed-box">
-            <div class="row-between small">
-              <strong>3. Apify（已存：${esc(provs.apify?.masked_key || "未配置")}）</strong>
+              <strong>2. Apify 备选通道（已存：${esc(provs.apify?.masked_key || "未配置")}）</strong>
               <label><input type="checkbox" name="ap_enabled" ${provs.apify?.enabled ? "checked" : ""}>启用</label>
             </div>
             <input class="input" type="password" name="ap_token" placeholder="Apify API Token（留空保持原值）">
-            <input class="input" name="ap_actor" value="${esc(provs.apify?.actor_id || "apify/facebook-ads-scraper")}">
+            <input class="input mono small" name="ap_actor" value="${esc(provs.apify?.actor_id || "apify/facebook-ads-scraper")}">
           </div>
 
           <div class="recessed-box">
@@ -4332,33 +5675,22 @@
         </div>
 
         <div class="stage-box">
-          <span class="sub-title">定时采集计划与五步排噪规则</span>
+          <span class="sub-title">手动批处理排噪词库（定时轮询已默认关闭）</span>
           <div class="form-grid">
             <div class="field">
-              <label><input type="checkbox" name="schedule_enabled" ${plan.schedule_enabled !== false ? "checked" : ""}> 开启后台定时守护采集</label>
+              <label><input type="checkbox" name="ai_auto_tag" ${plan.ai_auto_tag !== false ? "checked" : ""}> 手动批处理新图自动调用 Vision AI 打标</label>
             </div>
-            <div class="field">
-              <label><input type="checkbox" name="ai_auto_tag" ${plan.ai_auto_tag !== false ? "checked" : ""}> 新图入库自动调用 Vision AI 打标</label>
-            </div>
-            <div class="field"><label>定时间隔（小时）</label><input class="input" type="number" min="1" name="interval_hours" value="${plan.interval_hours ?? 12}"></div>
-            <div class="field"><label>目标地区（逗号分隔）</label><input class="input" name="countries" value="${esc((plan.countries || ["US", "PR"]).join(", "))}"></div>
-            <div class="field"><label>每词单次抓取上限</label><input class="input" type="number" min="1" max="500" name="max_ads_per_keyword" value="${plan.max_ads_per_keyword ?? 100}"></div>
-            <div class="field"><label>最低存活天数排噪门槛</label><input class="input" type="number" min="0" name="min_running_days" value="${plan.min_running_days ?? 3}"></div>
             <div class="field"><label>pHash 去重归并阈值 (0.5~1.0)</label><input class="input" type="number" step="0.01" min="0.5" max="1" name="phash_dedup_threshold" value="${plan.phash_dedup_threshold ?? 0.90}"></div>
           </div>
           <div class="field">
-            <label>核心监控关键词（每行一个 · 聚焦肽全品类/工厂供应链/冻干西林瓶）</label>
+            <label>预设行业参考关键词（每行一个）</label>
             <textarea class="input" rows="6" name="watch_keywords">${esc((plan.watch_keywords || []).join("\n"))}</textarea>
           </div>
           <div class="field">
-            <label>美妆/日化负向排噪过滤词（每行一个 · 命中且无正向肽锚点直接丢弃）</label>
-            <textarea class="input" rows="4" name="exclude_noise_keywords">${esc((plan.exclude_noise_keywords || []).join("\n"))}</textarea>
+            <label>美妆/日化负向排噪过滤词（每行一个）</label>
+            <textarea class="input" rows="5" name="exclude_noise_keywords">${esc((plan.exclude_noise_keywords || []).join("\n"))}</textarea>
           </div>
-          <div class="field">
-            <label>可选盯梢主页 Page ID / 关键词（每行一个）</label>
-            <textarea class="input" rows="2" name="watch_page_ids_or_urls">${esc((plan.watch_page_ids_or_urls || []).join("\n"))}</textarea>
-          </div>
-          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">保存采集通道与排噪配置</button>
+          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">保存 ScrapeCreators 密钥与代理配置</button>
         </div>
       </form>
     `;
@@ -4372,9 +5704,9 @@
       const btn = e.currentTarget;
       try {
         await withAiLoading(btn, {
-          label: "启动采集与 AI 打标中",
+          label: "启动手动采集中",
           stages: [
-            "正在拉取全球同行广告流并执行 pHash 归并去重…",
+            "正在拉取同行广告流并执行 pHash 归并去重…",
             "正在调度多模态模型对新增原图进行视觉打标…",
           ],
         }, async () => {
@@ -4383,7 +5715,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ async_bg: true }),
           });
-          toast(r.note || "采集任务已启动，可点【刷新状态】查看实时进度");
+          toast(r.note || "手动采集任务已在后台启动");
           setTimeout(async () => {
             if (STATE.activeTab === "tech_scrapers") {
               STATE.techOverview = await api("/api/tech/overview");
@@ -4398,7 +5730,7 @@
 
     document.getElementById("btn-tech-test-scraper").addEventListener("click", async e => {
       const btn = e.currentTarget;
-      const prov = document.getElementById("sel-tech-def-prov").value;
+      const prov = document.getElementById("sel-tech-def-prov").value || "scrapecreators";
       try {
         await withAiLoading(btn, {
           label: `测试 ${prov} 连通中`,
@@ -4422,24 +5754,20 @@
       e.preventDefault();
       const fd = new FormData(e.target);
       const payload = {
-        default_provider: fd.get("default_provider"),
-        auto_fallback: Boolean(fd.get("auto_fallback")),
+        default_provider: fd.get("default_provider") || "scrapecreators",
+        media_proxy_url: fd.get("media_proxy_url") ?? "http://127.0.0.1:8800",
+        auto_fallback: false,
         providers: {
-          searchapi: { enabled: Boolean(fd.get("sa_enabled")), api_key: fd.get("sa_key") || "", base_url: fd.get("sa_url") || "" },
+          searchapi: { enabled: false },
           scrapecreators: { enabled: Boolean(fd.get("sc_enabled")), api_key: fd.get("sc_key") || "", base_url: fd.get("sc_url") || "" },
           apify: { enabled: Boolean(fd.get("ap_enabled")), api_token: fd.get("ap_token") || "", actor_id: fd.get("ap_actor") || "" },
         },
         collection_plan: {
-          schedule_enabled: Boolean(fd.get("schedule_enabled")),
+          schedule_enabled: false,
           ai_auto_tag: Boolean(fd.get("ai_auto_tag")),
-          interval_hours: Number(fd.get("interval_hours") || 12),
-          countries: fd.get("countries") || "US, PR",
-          max_ads_per_keyword: Number(fd.get("max_ads_per_keyword") || 100),
-          min_running_days: Number(fd.get("min_running_days") || 3),
           phash_dedup_threshold: Number(fd.get("phash_dedup_threshold") || 0.90),
           watch_keywords: fd.get("watch_keywords") || "",
           exclude_noise_keywords: fd.get("exclude_noise_keywords") || "",
-          watch_page_ids_or_urls: fd.get("watch_page_ids_or_urls") || "",
         },
         tech_account: {
           password: fd.get("tech_password") || "",
@@ -4452,7 +5780,7 @@
           body: JSON.stringify(payload),
         });
         STATE.techOverview = await api("/api/tech/overview");
-        toast("采集通道、监控词与排噪规则已保存生效");
+        toast("ScrapeCreators 密钥与分流代理配置已保存生效");
         renderTechScrapers();
       } catch (err) { toast(err.message); }
     });
@@ -7236,6 +8564,13 @@
     STATE.activeTab = STATE.previewUserId ? "my_cockpit" : "overview";
     renderNavTabs();
     await switchTab(STATE.activeTab);
+  });
+
+  window.addEventListener("hashchange", () => {
+    if (checkAdHashDeepLink()) {
+      if (STATE.activeTab === "adlib") renderAdminAdLibrary();
+      else switchTab("adlib");
+    }
   });
 
   // Boot check

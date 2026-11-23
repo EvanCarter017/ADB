@@ -63,6 +63,8 @@ CANONICAL_TOPOLOGY_ROLES: dict[str, dict[str, str]] = {
     "whatsapp_voc_insights": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "私域客服客户原声异议与成交话术库"},
     "creative_prescriptions_log": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "跨站排他三必改素材处方与一键生链台账"},
     "knowledge_sync_staging": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "防污染周度知识入库预览与回滚快照表"},
+    "adlib_monitoring_baselines": {"stage": "上游外部同行采集底座", "role_cn": "公开广告资料库监控基线与可见变动对比归档"},
+    "adlib_deep_cache": {"stage": "上游外部同行采集底座", "role_cn": "单条广告八维深度穿透与同行独立站共享缓存"},
 }
 
 FORBIDDEN_TECH_TOKENS_RE = re.compile(r"(\$|spend|revenue|profit|cogs|gross_paid|roas|\broi\b)", re.IGNORECASE)
