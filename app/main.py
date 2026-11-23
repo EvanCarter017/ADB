@@ -44,6 +44,7 @@ from .ai.periodic_reporter import (
     list_periodic_reports,
 )
 from .ai.pre_launch_gate import audit_and_prepare_link_package, confirm_and_issue_store_link
+from .ai.visual_exclusivity_lock import build_admin_skin_heatmap_matrix, get_occupied_visual_skins
 from .ai.review_hub import (
     append_review_message,
     build_standup_supervision_radar,
@@ -81,9 +82,25 @@ from .config.dynamic_registry import (
 from .db.schema import connect_db, init_schema
 from .db.seed import seed_demo_operational_records, seed_factory_defaults
 from .engines.auto_lifecycle import AutoLifecycleController, ensure_buyer_reports_fast
+from .engines.bayes_creative_recommender import (
+    adopt_prescription_for_link_studio,
+    dismiss_prescription,
+    generate_creative_prescriptions,
+    list_site_prescriptions,
+)
 from .engines.cockpit_builder import build_admin_overview_charts, build_buyer_cockpit
 from .engines.evidence_builder import SENSITIVE_ORDER_FIELDS
 from .engines.intraday_clinic import diagnose_intraday_diff
+from .engines.knowledge_calibrator import (
+    OBJECTION_CATEGORY_META,
+    apply_knowledge_sync_batch,
+    ensure_knowledge_vault_initialized,
+    extract_voc_from_chat_batch,
+    increment_voc_hit,
+    rollback_knowledge_sync_batch,
+    stage_weekly_knowledge_sync,
+    submit_voc_quick_tag,
+)
 from .engines.margin_and_breakeven import (
     compute_company_scaling_roas_sandbox,
     compute_dual_roi_ledger,
@@ -873,6 +890,11 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         concept_id: str = Form(""),
         l2b_scene_override: str = Form(""),
         l2b_layout_override: str = Form(""),
+        camera_angle_tag: str = Form(""),
+        scene_carrier_tag: str = Form(""),
+        vial_arrangement_tag: str = Form(""),
+        cap_palette_tag: str = Form(""),
+        prescription_id: str = Form(""),
         hook_tag: str = Form(""),
         format_tag: str = Form(""),
         selling_point_tag: str = Form(""),
@@ -916,6 +938,11 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 concept_id=concept_id or None,
                 l2b_scene_override=l2b_scene_override or None,
                 l2b_layout_override=l2b_layout_override or None,
+                camera_angle_tag=camera_angle_tag.strip() or None,
+                scene_carrier_tag=scene_carrier_tag.strip() or None,
+                vial_arrangement_tag=vial_arrangement_tag.strip() or None,
+                cap_palette_tag=cap_palette_tag.strip() or None,
+                prescription_id=prescription_id.strip() or None,
             )
             want_auto = auto_issue.strip().lower() in ("1", "true", "yes")
             if want_auto and audit_res.get("verdict") != "HARD_GATE_BLOCK" and audit_res.get("can_issue_link"):
@@ -1696,13 +1723,256 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/wa-inquiries/ingest")
     async def api_ingest_wa_inquiry(request: Request, user=Depends(current_user), con=Depends(get_db)):
-        enforce_roles(user, "ADMIN", "BUYER")
+        enforce_roles(user, "ADMIN", "BUYER", "CS")
         body = await request.json()
         sid = str(body.get("site_id") or "").strip()
         if not sid:
             raise HTTPException(status_code=400, detail="缺少 site_id")
-        enforce_site_scope(user, sid)
+        if user["role"] == "BUYER":
+            enforce_site_scope(user, sid)
         return ingest_whatsapp_inquiry(DynamicRegistry(con), body)
+
+    # ---- Phase 4 & 5: 4-Layer Hybrid Knowledge Vault, 80/20 Recommender & WhatsApp VoC Goldmine ----
+    @app.get("/api/me/recommendations")
+    def api_get_me_recommendations(
+        site_id: str = "",
+        country_code: str = "US",
+        auto_init: bool = False,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
+        enforce_roles(user, "ADMIN", "BUYER")
+        sid = site_id.strip()
+        if not sid:
+            allowed = user.get("allowed_site_ids") or []
+            if allowed:
+                sid = str(allowed[0])
+            else:
+                first_s = con.execute("SELECT site_id FROM sites WHERE is_active = 1 ORDER BY site_id LIMIT 1").fetchone()
+                sid = str(first_s["site_id"]) if first_s else "s0008"
+        enforce_site_scope(user, sid)
+        try:
+            return list_site_prescriptions(
+                app.state.settings,
+                con,
+                site_id=sid,
+                user_id=user["user_id"],
+                country_code=country_code,
+                viewer_role=user["role"],
+                auto_generate_if_empty=bool(auto_init),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/recommendations/generate")
+    async def api_generate_recommendations(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        sid = str(body.get("site_id") or "").strip()
+        if not sid:
+            allowed = user.get("allowed_site_ids") or []
+            if not allowed:
+                raise HTTPException(status_code=400, detail="请指定站点编号 site_id")
+            sid = str(allowed[0])
+        enforce_site_scope(user, sid)
+        cc = str(body.get("country_code") or "US").strip().upper()
+        b_size = int(body.get("batch_size") or 4)
+        allow_llm = bool(body.get("allow_llm", True))
+        try:
+            return generate_creative_prescriptions(
+                app.state.settings,
+                con,
+                site_id=sid,
+                user_id=str(body.get("user_id") or user["user_id"]),
+                country_code=cc,
+                batch_size=b_size,
+                viewer_role=user["role"],
+                allow_llm=allow_llm,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/recommendations/{prescription_id}/adopt")
+    def api_adopt_recommendation(prescription_id: str, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        rx_row = con.execute("SELECT site_id FROM creative_prescriptions_log WHERE prescription_id = ?", (prescription_id,)).fetchone()
+        if not rx_row:
+            raise HTTPException(status_code=404, detail="未找到对应素材处方单")
+        enforce_site_scope(user, rx_row["site_id"])
+        return adopt_prescription_for_link_studio(con, prescription_id, viewer_role=user["role"])
+
+    @app.post("/api/recommendations/{prescription_id}/dismiss")
+    def api_dismiss_recommendation(prescription_id: str, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER")
+        rx_row = con.execute("SELECT site_id FROM creative_prescriptions_log WHERE prescription_id = ?", (prescription_id,)).fetchone()
+        if not rx_row:
+            raise HTTPException(status_code=404, detail="未找到对应素材处方单")
+        enforce_site_scope(user, rx_row["site_id"])
+        return dismiss_prescription(con, prescription_id)
+
+    @app.get("/api/voc/insights")
+    def api_list_voc_insights(country_code: str = "", status: str = "APPROVED_ACTIVE", user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER", "CS")
+        clauses = ["1=1"]
+        params: list[Any] = []
+        if country_code.strip():
+            clauses.append("country_code = ?")
+            params.append(country_code.strip().upper())
+        if status.strip() and status.strip().upper() != "ALL":
+            clauses.append("status = ?")
+            params.append(status.strip().upper())
+        rows = [
+            dict(r)
+            for r in con.execute(
+                f"SELECT * FROM whatsapp_voc_insights WHERE {' AND '.join(clauses)} ORDER BY hit_count DESC, updated_at DESC, voc_id DESC LIMIT 60",
+                params,
+            ).fetchall()
+        ]
+        for r in rows:
+            meta = OBJECTION_CATEGORY_META.get(str(r.get("objection_category") or "").upper(), {})
+            r["category_label_cn"] = meta.get("label_cn") or r.get("objection_category")
+            # Buyers never see sibling site_id
+            if user["role"] != "ADMIN":
+                r.pop("site_id", None)
+        return {
+            "ok": True,
+            "categories": [{"code": k, "label_cn": v["label_cn"]} for k, v in OBJECTION_CATEGORY_META.items()],
+            "items": rows,
+        }
+
+    @app.post("/api/voc/quick-tag")
+    async def api_voc_quick_tag(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER", "CS")
+        body = await request.json()
+        sid = str(body.get("site_id") or "").strip() or None
+        if sid and user["role"] == "BUYER":
+            enforce_site_scope(user, sid)
+        try:
+            item = submit_voc_quick_tag(
+                con,
+                site_id=sid,
+                country_code=str(body.get("country_code") or "US"),
+                user_id=user["user_id"],
+                objection_category=str(body.get("objection_category") or "SHIPPING_CUSTOMS"),
+                customer_raw_quote=str(body.get("customer_raw_quote") or ""),
+                winning_rebuttal_text=str(body.get("winning_rebuttal_text") or ""),
+                rescued_paid_orders_cnt=int(body.get("rescued_paid_orders_cnt") or 0),
+            )
+            return {"ok": True, "item": item}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/voc/{voc_id}/hit")
+    async def api_voc_increment_hit(voc_id: int, request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER", "CS")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        try:
+            item = increment_voc_hit(con, voc_id, add_rescued_order=int(body.get("add_rescued_order") or 0))
+            return {"ok": True, "item": item}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.post("/api/voc/batch-extract")
+    async def api_voc_batch_extract(request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN", "BUYER", "CS")
+        body = await request.json()
+        sid = str(body.get("site_id") or "").strip() or None
+        if sid and user["role"] == "BUYER":
+            enforce_site_scope(user, sid)
+        try:
+            return extract_voc_from_chat_batch(
+                app.state.settings,
+                con,
+                raw_transcript=str(body.get("raw_transcript") or ""),
+                country_code=str(body.get("country_code") or "US"),
+                site_id=sid,
+                user_id=user["user_id"],
+                auto_approve=bool(body.get("auto_approve", True)),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/voc/{voc_id}/status")
+    async def api_voc_update_status(voc_id: int, request: Request, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        body = await request.json()
+        new_st = str(body.get("status") or "APPROVED_ACTIVE").strip().upper()
+        if new_st not in ("PENDING_REVIEW", "APPROVED_ACTIVE", "ARCHIVED"):
+            raise HTTPException(status_code=400, detail="状态无效")
+        con.execute("UPDATE whatsapp_voc_insights SET status = ?, updated_at = ? WHERE voc_id = ?", (new_st, utc_now_iso(), int(voc_id)))
+        con.commit()
+        return {"ok": True, "voc_id": voc_id, "status": new_st}
+
+    @app.get("/api/knowledge/vault-overview")
+    def api_admin_knowledge_vault_overview(country_code: str = "US", user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        ensure_knowledge_vault_initialized(con)
+        cc = (country_code or "US").strip().upper()
+        l1_heatmap = build_admin_skin_heatmap_matrix(con, country_code=cc)
+        posteriors = [
+            {
+                **dict(r),
+                "posterior_win_rate_pct": round(float(r["alpha_post"]) / max(0.01, float(r["alpha_post"]) + float(r["beta_post"])) * 100.0, 1),
+                "vso_cpa_usd": round(float(r["real_ad_outlay_usd"]) / int(r["vso_total_cnt"]), 2) if int(r["vso_total_cnt"] or 0) > 0 else None,
+            }
+            for r in con.execute(
+                "SELECT * FROM creative_slot_posteriors WHERE country_code = ? ORDER BY hierarchy_level DESC, (alpha_post / (alpha_post + beta_post)) DESC",
+                (cc,),
+            ).fetchall()
+        ]
+        cases = [dict(r) for r in con.execute("SELECT * FROM contrastive_case_vault ORDER BY updated_at DESC LIMIT 40").fetchall()]
+        voc_items = [dict(r) for r in con.execute("SELECT * FROM whatsapp_voc_insights ORDER BY hit_count DESC, updated_at DESC LIMIT 40").fetchall()]
+        batches = [
+            {
+                "batch_id": r["batch_id"],
+                "created_at": r["created_at"],
+                "status": r["status"],
+                "settled_creatives_cnt": r["settled_creatives_cnt"],
+                "censored_early_ban_cnt": r["censored_early_ban_cnt"],
+                "approved_by": r["approved_by"],
+                "applied_at": r["applied_at"],
+                "proposed_summary": (json.loads(r["proposed_diff_json"] or "{}").get("summary_stats") or {}),
+                "slot_diffs_cn": (json.loads(r["proposed_diff_json"] or "{}").get("slot_diffs_cn") or []),
+            }
+            for r in con.execute("SELECT * FROM knowledge_sync_staging ORDER BY created_at DESC LIMIT 12").fetchall()
+        ]
+        censored_creatives = [
+            dict(r)
+            for r in con.execute(
+                "SELECT global_cr_id, site_id, target_country, hook_tag, selling_point_tag, created_at FROM creatives_vault WHERE is_censored_early_ban = 1 ORDER BY created_at DESC LIMIT 20"
+            ).fetchall()
+        ]
+        return {
+            "ok": True,
+            "country_code": cc,
+            "l1_skin_heatmap": l1_heatmap,
+            "l2_slot_posteriors": posteriors,
+            "l3_contrastive_cases": cases,
+            "l3_voc_insights": voc_items,
+            "l4_sync_batches": batches,
+            "l4_censored_early_ban_creatives": censored_creatives,
+        }
+
+    @app.post("/api/knowledge/stage-weekly-sync")
+    def api_stage_weekly_sync(user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        return stage_weekly_knowledge_sync(con)
+
+    @app.post("/api/knowledge/batches/{batch_id}/apply")
+    def api_apply_knowledge_batch(batch_id: str, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        try:
+            return apply_knowledge_sync_batch(con, batch_id, approved_by=user["username"])
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.post("/api/knowledge/batches/{batch_id}/rollback")
+    def api_rollback_knowledge_batch(batch_id: str, user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        try:
+            return rollback_knowledge_sync_batch(con, batch_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
 
     @app.post("/api/admin/legacy-migrate")
     async def api_admin_legacy_migrate(request: Request, user=Depends(current_user), con=Depends(get_db)):
@@ -2184,8 +2454,16 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             con.execute("UPDATE users_and_buyers SET is_active = 0 WHERE user_id = ?", (uid,))
             con.commit()
             return {"ok": True, "user_id": uid, "mode": "ARCHIVED_WITH_HISTORY"}
-        for tbl in ("buyer_memory_vault", "buyer_periodic_reports", "buyer_growth_evaluations", "creative_lab_analyses", "site_buyer_assignments"):
+        for tbl in (
+            "buyer_memory_vault",
+            "buyer_periodic_reports",
+            "buyer_growth_evaluations",
+            "creative_lab_analyses",
+            "site_buyer_assignments",
+        ):
             con.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (uid,))
+        con.execute("DELETE FROM creative_prescriptions_log WHERE target_user_id = ?", (uid,))
+        con.execute("UPDATE whatsapp_voc_insights SET submitted_by_user_id = NULL WHERE submitted_by_user_id = ?", (uid,))
         con.execute("DELETE FROM ai_review_messages WHERE session_id IN (SELECT session_id FROM ai_review_sessions WHERE user_id = ?)", (uid,))
         con.execute("DELETE FROM ai_review_sessions WHERE user_id = ?", (uid,))
         con.execute("UPDATE creatives_vault SET created_by_user_id = NULL WHERE created_by_user_id = ?", (uid,))

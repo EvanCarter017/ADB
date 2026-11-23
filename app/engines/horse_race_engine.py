@@ -785,10 +785,16 @@ def _aggregate_orders_and_wa_by_creative(
         ord_clauses.append("COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) <= ?")
         ord_params.append(end_date_pt)
 
+    ch_rates: dict[str, tuple[float, float]] = {}
+    for ch_r in reg.con.execute("SELECT channel_code, fee_rate, reserve_rate FROM payment_channels").fetchall():
+        ch_rates[str(ch_r["channel_code"]).upper()] = (float(ch_r["fee_rate"] or 0.12), float(ch_r["reserve_rate"] or 0.10))
+    def_fee, def_res = next(iter(ch_rates.values()), (0.12, 0.10))
+
     ord_rows = reg.con.execute(
         f"""
         SELECT order_id, site_id, attributed_cr_id, customer_hash, country_code,
-               payment_status, gross_paid_usd, acct_net_profit_usd, created_at_gmt, settlement_date_pt
+               payment_status, payment_channel, gross_paid_usd, cogs_100box_usd, snapshot_cogs_usd,
+               shipping_cost_usd, acct_net_profit_usd, created_at_gmt, settlement_date_pt
         FROM unified_orders
         WHERE {' AND '.join(ord_clauses)}
         ORDER BY created_at_gmt ASC
@@ -812,6 +818,8 @@ def _aggregate_orders_and_wa_by_creative(
                 "paid_orders_cnt": 0,
                 "paid_revenue_usd": 0.0,
                 "paid_profit_usd": 0.0,
+                "pre_ad_acct_margin_usd": 0.0,
+                "pre_ad_cash_margin_usd": 0.0,
                 "max_single_order_usd": 0.0,
                 "vip_400_orders_cnt": 0,
                 "vip_600_orders_cnt": 0,
@@ -830,8 +838,16 @@ def _aggregate_orders_and_wa_by_creative(
             if dk not in paid_seen or is_new_24h:
                 b["paid_orders_cnt"] += 1
                 paid_seen.add(dk)
+            ch_k = str(r["payment_channel"] or "").upper()
+            fee_r, res_r = ch_rates.get(ch_k, (def_fee, def_res))
+            cogs_u = float(r["snapshot_cogs_usd"] if r["snapshot_cogs_usd"] is not None else (r["cogs_100box_usd"] or 0.0))
+            ship_u = float(r["shipping_cost_usd"] or 0.0)
+            pre_acct_m = amt * (1.0 - fee_r) - cogs_u - ship_u
+            pre_cash_m = pre_acct_m - amt * res_r
             b["paid_revenue_usd"] += amt
-            b["paid_profit_usd"] += float(r["acct_net_profit_usd"] or 0.0)
+            b["paid_profit_usd"] += float(r["acct_net_profit_usd"] if r["acct_net_profit_usd"] is not None else pre_acct_m)
+            b["pre_ad_acct_margin_usd"] += pre_acct_m
+            b["pre_ad_cash_margin_usd"] += pre_cash_m
             b["max_single_order_usd"] = max(b["max_single_order_usd"], amt)
             if amt >= 400.0:
                 b["vip_400_orders_cnt"] += 1
@@ -1436,6 +1452,7 @@ def build_horse_race_war_room(
         f"""
         SELECT v.global_cr_id,
                SUM(CASE WHEN v.country_code IN ('US','PR') THEN v.spend_usd ELSE 0 END) AS target_spend_usd,
+               SUM(CASE WHEN v.country_code IN ('US','PR') THEN v.spend_usd * (1.0 + COALESCE(l.topup_fee_rate, 0.05)) ELSE 0 END) AS real_outlay_usd,
                SUM(v.spend_usd) AS all_spend_usd,
                SUM(CASE WHEN v.country_code IN ('US','PR') THEN v.impressions ELSE 0 END) AS impr,
                SUM(CASE WHEN v.country_code IN ('US','PR') THEN v.link_clicks ELSE 0 END) AS clk,
@@ -1708,6 +1725,11 @@ def build_horse_race_war_room(
 
         paid_rev = round(float(ow.get("paid_revenue_usd") or 0.0), 2) if ord_paid_ledger > 0 else round(store_sales_bridge, 2)
         paid_profit = round(float(ow.get("paid_profit_usd") or 0.0), 2)
+        pre_ad_acct_margin = round(float(ow.get("pre_ad_acct_margin_usd") or 0.0), 2)
+        pre_ad_cash_margin = round(float(ow.get("pre_ad_cash_margin_usd") or 0.0), 2)
+        real_ad_outlay = round(float(sp_info.get("real_outlay_usd") or (spend * 1.05)), 2) if spend > 0 else 0.0
+        cash_poas_ratio = round(pre_ad_cash_margin / real_ad_outlay, 2) if (real_ad_outlay > 0 and ord_paid_ledger > 0) else None
+        realized_cps = round(real_ad_outlay / paid_cnt, 2) if (paid_cnt > 0 and real_ad_outlay > 0) else None
         net_poas = round(paid_profit / spend, 2) if (spend > 0 and ord_paid_ledger > 0) else (round((paid_cnt * b_cpa) / spend, 2) if (spend > 0 and paid_cnt > 0) else 0.0)
 
         vip_400 = int(ow.get("vip_400_orders_cnt") or 0)
@@ -1748,9 +1770,9 @@ def build_horse_race_war_room(
         lift_i = round(lambda_hat_i / mu_s, 2) if mu_s > 0 else 1.0
         lift_norm_score = _lift_normalized_score(lift_i)
 
-        # `Paid_And_VIP_Bonus_i` (`0~100`) — STRICTLY 0% CTR/Visit Weight!
+        # `Paid_And_VIP_Bonus_i` (`0~100`) — STRICTLY 0% CTR/Visit Weight! Includes Cash POAS >= 1.0x Whale-Order Protection!
         is_window_mature = (hours_elapsed >= 48.0) or (spend >= 50.0)
-        if has_vip_signal or (qual_wa >= 2):
+        if has_vip_signal or (qual_wa >= 2) or (cash_poas_ratio is not None and cash_poas_ratio >= 1.0):
             paid_vip_bonus = 100.0
         elif paid_cnt >= 1 and (realized_cpa is None or realized_cpa <= b_cpa):
             paid_vip_bonus = min(95.0, 75.0 + 5.0 * max(0, paid_cnt - 1))
@@ -1804,7 +1826,10 @@ def build_horse_race_war_room(
             and paid_cnt == 0
             and (not is_pure_messaging or msg_conv_cnt == 0)
         )
-        profitable_paid = paid_cnt >= 1 and realized_cpa is not None and realized_cpa <= b_cpa
+        profitable_paid = paid_cnt >= 1 and (
+            (realized_cpa is not None and realized_cpa <= b_cpa)
+            or (cash_poas_ratio is not None and cash_poas_ratio >= 1.0)
+        )
         cpqi_beaten = cpqi_usd is not None and cpqi_usd <= cpqi_target
         has_any_delivery_or_traffic = bool(
             spend > 0.0
@@ -2302,6 +2327,11 @@ def build_horse_race_war_room(
             "wa_high_intent_leads": qual_wa,
             "paid_revenue_usd": paid_rev,
             "paid_profit_usd": paid_profit,
+            "pre_ad_acct_margin_usd": pre_ad_acct_margin,
+            "pre_ad_cash_margin_usd": pre_ad_cash_margin,
+            "real_ad_outlay_usd": real_ad_outlay,
+            "cash_poas_ratio": cash_poas_ratio,
+            "realized_cps_usd": realized_cps,
             "net_poas": net_poas,
             "realized_cpa_usd": realized_cpa,
             "checkout_cpa_usd": cpqi_usd,

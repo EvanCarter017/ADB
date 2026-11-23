@@ -34,6 +34,7 @@ from ..integrations.store_link_api import (
 )
 from ..settings import AppSettings
 from ..utils.image_hash import (
+    compute_anti_lazy_hashes,
     compute_bytes_md5_and_phash,
     extract_embedded_text,
     validate_raster_image_upload,
@@ -45,6 +46,11 @@ from .compliance_scanner import (
     scan_deterministic_compliance_and_duplicates,
 )
 from .llm_router import LLMRouter
+from .visual_exclusivity_lock import (
+    ANTI_COLLISION_BLOCK_MESSAGE_CN,
+    check_upload_anti_collision_gate,
+    infer_skin_tags_from_hints,
+)
 
 DIRECT_BUY_RE = re.compile(r"\b(shop|buy|order|restock|checkout|pricing on our website|in stock|ready to ship)\b", re.I)
 
@@ -232,6 +238,11 @@ def audit_and_prepare_link_package(
     concept_id: str | None = None,
     l2b_scene_override: str | None = None,
     l2b_layout_override: str | None = None,
+    camera_angle_tag: str | None = None,
+    scene_carrier_tag: str | None = None,
+    vial_arrangement_tag: str | None = None,
+    cap_palette_tag: str | None = None,
+    prescription_id: str | None = None,
 ) -> dict[str, Any]:
     reg = DynamicRegistry(con)
     site = reg.get_site(site_id)
@@ -277,7 +288,11 @@ def audit_and_prepare_link_package(
         link_options["bridge_error_cn"] = str(exc)
     clock_info = get_dual_clock_status()
 
-    md5_hex, phash_hex = compute_bytes_md5_and_phash(image_bytes)
+    anti_hashes = compute_anti_lazy_hashes(image_bytes)
+    md5_hex = str(anti_hashes["md5"] or "")
+    phash_hex = anti_hashes["image_phash"]
+    flipped_phash_hex = anti_hashes["flipped_phash"]
+    center_crop_dhash_hex = anti_hashes["center_crop_dhash"]
     embedded_txt = extract_embedded_text(image_bytes, filename)
     combined_text = "\n".join(filter(None, [primary_text, headline_text, description_text, embedded_txt]))
     color_sig = compute_image_color_signature(image_bytes)
@@ -324,6 +339,10 @@ def audit_and_prepare_link_package(
             f"合法生链选项字典: {json.dumps(link_options, ensure_ascii=False)}\n"
             "输出 JSON: {\"hard_gate_violations\": [{\"code\":..., \"match\":..., \"reason\":...}], "
             "\"detected_features\": [\"FORMAT_LINK_CARD\", ...], \"visual_motif\": \"KIT_10VIAL\", "
+            "\"visual_skin\": {\"camera_angle_tag\": \"EYE_LEVEL_FLAT|TOP_DOWN_45|OVERHEAD_90|MACRO_CLOSEUP|UNBOXING_POV|LAB_WORKFLOW_SHOT\", "
+            "\"scene_carrier_tag\": \"BLISTER_TRAY|THERMAL_COOLER_ICE|LAB_TUBE_RACK|DARK_BENCH_COA|CLEAN_BOX_LINEUP|ACRYLIC_RISER\", "
+            "\"vial_arrangement_tag\": \"SINGLE_HERO|DUO_PAIR|TRIO_STAGGERED|FIVE_ROW|SIX_GRID|TEN_KIT_BOX\", "
+            "\"cap_palette_tag\": \"BLUE_SILVER|RED_SILVER|MATTE_BLACK_SILVER|TEAL_WHITE|GOLD_DARK|PURPLE_SILVER\"}, "
             "\"prefilled_link_package\": {\"hook_tag\":..., \"format_tag\":..., \"selling_point_tag\":..., \"lang_tag\":..., \"landing_type\":..., \"landing_value\":..., \"remark\":...}, "
             "\"optimized_copy\": {\"primary_text\":..., \"headline_text\":..., \"description_text\":...}}"
         )
@@ -337,10 +356,8 @@ def audit_and_prepare_link_package(
                     blob_v = f"{v_code} {v_match} {v_reason}".lower()
                     is_brand_issue = "brand" in v_code.lower() or "mismatch" in v_code.lower() or ("品牌" in v_reason and "logo" in blob_v)
                     if is_brand_issue:
-                        # 1) Never allow AI to demand changing brand to the Meta cloak domain (e.g. `dalhoben`)
                         if clean_dom_word and len(clean_dom_word) >= 4 and clean_dom_word in v_reason.lower() and clean_dom_word != cur_brand_lbl.lower():
                             continue
-                        # 2) Never block when `enforce_exclusive_brand` is OFF, or when the matched brand IS `cur_brand_lbl`!
                         if (not exclusive_brand_on) or (cur_brand_lbl and cur_brand_lbl.lower() in v_match.lower()):
                             continue
                     hard_violations.append(
@@ -350,6 +367,36 @@ def audit_and_prepare_link_package(
                             "reason": v_reason,
                         }
                     )
+
+    ai_skin = (ai_resp or {}).get("visual_skin") if isinstance((ai_resp or {}).get("visual_skin"), dict) else {}
+    skin_tags = infer_skin_tags_from_hints(
+        text_blob=combined_text,
+        visual_motif=str((ai_resp or {}).get("visual_motif") or ""),
+        color_sig=color_sig,
+        overrides={
+            "camera_angle_tag": camera_angle_tag or ai_skin.get("camera_angle_tag"),
+            "scene_carrier_tag": scene_carrier_tag or ai_skin.get("scene_carrier_tag"),
+            "vial_arrangement_tag": vial_arrangement_tag or ai_skin.get("vial_arrangement_tag"),
+            "cap_palette_tag": cap_palette_tag or ai_skin.get("cap_palette_tag"),
+        },
+    )
+    anti_col = check_upload_anti_collision_gate(
+        con,
+        site_id=site_id,
+        anti_hashes=anti_hashes,
+        skin_tags=skin_tags,
+        cross_site_max_sim=reg.get_float("phash_cross_site_max_sim", 0.80),
+    )
+    existing_codes_set = {v.get("code") for v in hard_violations}
+    for hb in anti_col["hard_blocks"]:
+        if "CROSS_SITE_PHASH_COLLISION" in existing_codes_set:
+            for hv_old in hard_violations:
+                if hv_old.get("code") == "CROSS_SITE_PHASH_COLLISION":
+                    hv_old["reason"] = ANTI_COLLISION_BLOCK_MESSAGE_CN
+        else:
+            hard_violations.append(hb)
+    for sw in anti_col["soft_warnings"]:
+        soft_penalties.append(sw)
 
     # ---- Effect Optimization Score ----
     detected_features: list[str] = []
@@ -466,7 +513,12 @@ def audit_and_prepare_link_package(
         verdict = "HARD_GATE_BLOCK"
         can_issue_link = False
         can_explore_bypass = False
-        gate_summary = f"违规必改项拦截（共 {len(hard_violations)} 项封号/撞图红线）：新创意试错名额不可绕过，请修改后再生成投放链接。"
+        has_anti_col_msg = any(ANTI_COLLISION_BLOCK_MESSAGE_CN in str(v.get("reason") or "") for v in hard_violations)
+        gate_summary = (
+            ANTI_COLLISION_BLOCK_MESSAGE_CN
+            if has_anti_col_msg
+            else f"违规必改项拦截（共 {len(hard_violations)} 项封号/撞图红线）：新创意试错名额不可绕过，请修改后再生成投放链接。"
+        )
     elif not has_copy_input:
         verdict = "PASS_ADVISORY"
         can_issue_link = True
@@ -536,9 +588,12 @@ def audit_and_prepare_link_package(
         headline_text=headline_text,
         description_text=description_text,
     )
+    clean_rx_id = str(prescription_id or "").strip() or None
     audit_bundle = {
         "verdict": verdict,
         "lab_analysis_id": clean_lab_id,
+        "prescription_id": clean_rx_id,
+        "visual_skin": skin_tags,
         "link_options_mode": link_options.get("mode"),
         "default_landing_url": link_options.get("default_landing_url") or prefill_lp_url,
         "hard_gate_violations": hard_violations,
@@ -562,7 +617,10 @@ def audit_and_prepare_link_package(
         """
         INSERT INTO creatives_vault (
             global_cr_id, site_id, created_by_user_id, store_cr_code, parent_seed_cr_id,
-            target_country, media_type, post_format, file_path, file_md5, image_phash, color_signature_json,
+            target_country, media_type, post_format, file_path, file_md5, image_phash,
+            flipped_phash, center_crop_dhash,
+            camera_angle_tag, scene_carrier_tag, vial_arrangement_tag, cap_palette_tag,
+            color_signature_json,
             primary_text, headline_text, description_text, page_name_used,
             hook_tag, format_tag, selling_point_tag, lang_tag, landing_type, landing_value, store_remark,
             visual_motif, featured_skus_json, trust_badges_json, rubric_version_used,
@@ -572,7 +630,10 @@ def audit_and_prepare_link_package(
             lifecycle_state, created_at
         ) VALUES (
             ?, ?, ?, NULL, NULL,
-            ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?,
+            ?, ?,
+            ?, ?, ?, ?,
+            ?,
             ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
@@ -592,6 +653,12 @@ def audit_and_prepare_link_package(
             str(saved_path.relative_to(settings.root_dir)),
             md5_hex,
             phash_hex,
+            flipped_phash_hex,
+            center_crop_dhash_hex,
+            skin_tags["camera_angle_tag"],
+            skin_tags["scene_carrier_tag"],
+            skin_tags["vial_arrangement_tag"],
+            skin_tags["cap_palette_tag"],
             json.dumps(color_sig),
             primary_text.strip() or f"(独立站生链素材 · {Path(filename or 'creative').name})",
             headline_text,
@@ -627,6 +694,8 @@ def audit_and_prepare_link_package(
     return {
         "draft_cr_id": draft_id,
         "lab_analysis_id": clean_lab_id,
+        "prescription_id": clean_rx_id,
+        "visual_skin": skin_tags,
         "site_id": site_id,
         "buyer_code": buyer_code,
         "target_country": cc,
@@ -883,6 +952,12 @@ def confirm_and_issue_store_link(
                 file_path = ?,
                 file_md5 = ?,
                 image_phash = COALESCE(?, image_phash),
+                flipped_phash = COALESCE(?, flipped_phash),
+                center_crop_dhash = COALESCE(?, center_crop_dhash),
+                camera_angle_tag = CASE WHEN ? IS NOT NULL AND ? != 'UNKNOWN' THEN ? ELSE camera_angle_tag END,
+                scene_carrier_tag = CASE WHEN ? IS NOT NULL AND ? != 'UNKNOWN' THEN ? ELSE scene_carrier_tag END,
+                vial_arrangement_tag = CASE WHEN ? IS NOT NULL AND ? != 'UNKNOWN' THEN ? ELSE vial_arrangement_tag END,
+                cap_palette_tag = CASE WHEN ? IS NOT NULL AND ? != 'UNKNOWN' THEN ? ELSE cap_palette_tag END,
                 primary_text = ?,
                 headline_text = ?,
                 description_text = ?,
@@ -923,6 +998,20 @@ def confirm_and_issue_store_link(
                 cv["file_path"],
                 cv["file_md5"],
                 cv.get("image_phash"),
+                cv.get("flipped_phash"),
+                cv.get("center_crop_dhash"),
+                cv.get("camera_angle_tag"),
+                cv.get("camera_angle_tag"),
+                cv.get("camera_angle_tag"),
+                cv.get("scene_carrier_tag"),
+                cv.get("scene_carrier_tag"),
+                cv.get("scene_carrier_tag"),
+                cv.get("vial_arrangement_tag"),
+                cv.get("vial_arrangement_tag"),
+                cv.get("vial_arrangement_tag"),
+                cv.get("cap_palette_tag"),
+                cv.get("cap_palette_tag"),
+                cv.get("cap_palette_tag"),
                 cv.get("primary_text") or "",
                 cv.get("headline_text") or "",
                 cv.get("description_text") or "",
@@ -1011,6 +1100,12 @@ def confirm_and_issue_store_link(
         con.execute(
             "UPDATE creative_lab_analyses SET spawned_global_cr_id = ? WHERE analysis_id = ?",
             (global_cr_id, linked_lab_id),
+        )
+    linked_rx_id = str(ov.get("prescription_id") or audit.get("prescription_id") or "").strip() or None
+    if linked_rx_id:
+        con.execute(
+            "UPDATE creative_prescriptions_log SET status = 'ADOPTED', adopted_global_cr_id = ? WHERE prescription_id = ?",
+            (global_cr_id, linked_rx_id),
         )
     con.commit()
 

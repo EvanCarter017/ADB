@@ -632,8 +632,9 @@ def test_dod_6_ai_chief_strategist_battle_planner_and_hard_cage(hr_env):
         site_obj = reg.get_site("s0006")
         det_bp = build_site_1600_battle_blueprints(reg, ["s0006"], _skip_ai_overlay=True)[0]
         brief_md, ctx = _build_clean_chinese_site_brief(reg, site_obj, det_bp)
-        assert "纯美区（US）历史基线" in brief_md
-        assert "纯波多黎各（PR）历史基线" in brief_md
+        assert "L2 分层经验贝叶斯槽位后验矩阵" in brief_md
+        assert "美区（US）保本单均线" in brief_md
+        assert "波多黎各（PR）保本单均线" in brief_md
         assert "is_operable" not in brief_md
         assert "global_cr_id" not in brief_md
 

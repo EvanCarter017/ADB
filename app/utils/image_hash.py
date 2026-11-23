@@ -78,6 +78,134 @@ def compute_file_md5_and_phash(path: Path) -> tuple[str, str | None]:
     return compute_bytes_md5_and_phash(path.read_bytes())
 
 
+def _grid_from_pil_rgb(rgb_im) -> tuple[list[list[float]], tuple[int, int, int]]:
+    small_rgb = rgb_im.resize((8, 8))
+    px_rgb = list(getattr(small_rgb, "get_flattened_data", small_rgb.getdata)())
+    mean_rgb = (
+        sum(p[0] for p in px_rgb) // len(px_rgb),
+        sum(p[1] for p in px_rgb) // len(px_rgb),
+        sum(p[2] for p in px_rgb) // len(px_rgb),
+    )
+    gray = rgb_im.convert("L").resize((32, 32))
+    px = list(getattr(gray, "get_flattened_data", gray.getdata)())
+    grid = [[float(px[y * 32 + x]) for x in range(32)] for y in range(32)]
+    return grid, mean_rgb
+
+
+def _dhash_from_pil_rgb(rgb_im) -> str:
+    """Compute 64-bit horizontal gradient dHash (9x8 grayscale) with solid-fill fallback."""
+    gray9x8 = rgb_im.convert("L").resize((9, 8))
+    px = list(getattr(gray9x8, "get_flattened_data", gray9x8.getdata)())
+    diffs = []
+    bits = 0
+    for y in range(8):
+        row_off = y * 9
+        for x in range(8):
+            diff = int(px[row_off + x]) - int(px[row_off + x + 1])
+            diffs.append(abs(diff))
+            bits = (bits << 1) | (1 if diff > 0 else 0)
+    if max(diffs or [0]) <= 2:
+        grid, mean_rgb = _grid_from_pil_rgb(rgb_im)
+        return dct_hash_from_grid(grid, mean_rgb)
+    return f"{bits:016x}"
+
+
+def _auto_trim_uniform_border(rgb_im):
+    """Strip added solid/uniform outer frame borders (up to 35% per side) before inner hashing."""
+    w, h = rgb_im.size
+    if w < 24 or h < 24:
+        return rgb_im
+    px = rgb_im.load()
+
+    def _row_uniform(y: int, ref: tuple[int, int, int]) -> bool:
+        step = max(1, w // 32)
+        samples = [px[x, y] for x in range(0, w, step)]
+        return (sum(max(abs(c[0] - ref[0]), abs(c[1] - ref[1]), abs(c[2] - ref[2])) <= 12 for c in samples) / len(samples)) >= 0.90
+
+    def _col_uniform(x: int, ref: tuple[int, int, int]) -> bool:
+        step = max(1, h // 32)
+        samples = [px[x, y] for y in range(0, h, step)]
+        return (sum(max(abs(c[0] - ref[0]), abs(c[1] - ref[1]), abs(c[2] - ref[2])) <= 12 for c in samples) / len(samples)) >= 0.90
+
+    max_y = int(h * 0.35)
+    max_x = int(w * 0.35)
+    top_ref = px[w // 2, 0]
+    bot_ref = px[w // 2, h - 1]
+    left_ref = px[0, h // 2]
+    right_ref = px[w - 1, h // 2]
+
+    top = 0
+    while top < max_y and _row_uniform(top, top_ref):
+        top += 1
+    bottom = h
+    while (h - bottom) < max_y and bottom > top + 16 and _row_uniform(bottom - 1, bot_ref):
+        bottom -= 1
+    left = 0
+    while left < max_x and _col_uniform(left, left_ref):
+        left += 1
+    right = w
+    while (w - right) < max_x and right > left + 16 and _col_uniform(right - 1, right_ref):
+        right -= 1
+
+    # Only apply auto-trim if at least two opposite sides had >=4% uniform border frame added
+    trimmed_tb = top >= max(2, int(h * 0.04)) and (h - bottom) >= max(2, int(h * 0.04))
+    trimmed_lr = left >= max(2, int(w * 0.04)) and (w - right) >= max(2, int(w * 0.04))
+    if (trimmed_tb or trimmed_lr) and (right - left) >= 16 and (bottom - top) >= 16:
+        return rgb_im.crop((left, top, right, bottom))
+    return rgb_im
+
+
+def compute_anti_lazy_hashes(raw: bytes) -> dict[str, str | None]:
+    """Compute MD5 + 3 anti-lazy-edit perceptual hashes:
+    1) `image_phash`: 64-bit 2D-DCT pHash of full image
+    2) `flipped_phash`: 64-bit 2D-DCT pHash of horizontally mirrored image (catches mirror-flip edits)
+    3) `center_crop_dhash`: 64-bit gradient dHash of border-trimmed center 70% crop (strips outer 15% edges & added solid frames)
+    4) `trimmed_phash`: 64-bit 2D-DCT pHash after stripping uniform outer frame borders (catches 20%+ frame padding)
+    """
+    md5_hex = hashlib.md5(raw).hexdigest()
+    try:
+        import io
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as im:
+            rgb = im.convert("RGB")
+            grid_full, mean_full = _grid_from_pil_rgb(rgb)
+            phash_full = dct_hash_from_grid(grid_full, mean_full)
+
+            flipped = rgb.transpose(Image.FLIP_LEFT_RIGHT)
+            grid_flip, mean_flip = _grid_from_pil_rgb(flipped)
+            phash_flip = dct_hash_from_grid(grid_flip, mean_flip)
+
+            core_rgb = _auto_trim_uniform_border(rgb)
+            grid_trim, mean_trim = _grid_from_pil_rgb(core_rgb)
+            phash_trim = dct_hash_from_grid(grid_trim, mean_trim)
+
+            cw, ch = core_rgb.size
+            mx = int(round(cw * 0.15))
+            my = int(round(ch * 0.15))
+            if cw - 2 * mx >= 12 and ch - 2 * my >= 12:
+                center_crop = core_rgb.crop((mx, my, cw - mx, ch - my))
+            else:
+                center_crop = core_rgb
+            center_dhash = _dhash_from_pil_rgb(center_crop)
+
+            return {
+                "md5": md5_hex,
+                "image_phash": phash_full,
+                "flipped_phash": phash_flip,
+                "center_crop_dhash": center_dhash,
+                "trimmed_phash": phash_trim,
+            }
+    except Exception:
+        return {
+            "md5": md5_hex,
+            "image_phash": None,
+            "flipped_phash": None,
+            "center_crop_dhash": None,
+            "trimmed_phash": None,
+        }
+
+
 def phash_similarity(h1: str | None, h2: str | None) -> float:
     if not h1 or not h2 or len(h1) != 16 or len(h2) != 16:
         return 0.0

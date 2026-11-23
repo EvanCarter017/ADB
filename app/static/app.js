@@ -62,6 +62,15 @@
     evidenceSeq: 0,
     // Selected ad/creative checkboxes
     selectedAdsForReview: new Set(),
+    // 4-Layer Knowledge Vault, 80/20 Prescriptions & VoC state
+    rxCountry: "US",
+    rxBundle: null,
+    vocTab: "quick",
+    vocCountry: "US",
+    vocData: null,
+    kvCountry: "US",
+    kvSubtab: "l1_heatmap",
+    kvOverview: null,
     clockTimer: null,
   };
 
@@ -69,6 +78,7 @@
     { key: "overview", label: "全盘数据总览" },
     { key: "creatives_sku", label: "全队素材与行情选品" },
     { key: "adlib", label: "🖼️ 外部爆款情报库" },
+    { key: "knowledge_vault", label: "🧠 四层知识库与进化中心" },
     { key: "review_rules", label: "全盘复盘与规则进化" },
     { key: "config", label: "系统与货盘配置" },
   ];
@@ -495,6 +505,16 @@
         STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
       } else if (tabKey === "adlib") {
         await loadIntelGalleryData();
+      } else if (tabKey === "knowledge_vault") {
+        STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry || "US")}`);
+      } else if (tabKey === "today_tasks" || tabKey === "issue_link") {
+        const defaultSid = (STATE.linkPrefill && STATE.linkPrefill.site_id) || STATE.wb?.selected_site_id || (STATE.wb?.sites?.[0]?.site_id) || "";
+        const [rxRes, vocRes] = await Promise.all([
+          defaultSid ? api(`/api/me/recommendations?site_id=${encodeURIComponent(defaultSid)}&country_code=${encodeURIComponent(STATE.rxCountry || "US")}&auto_init=true`) : Promise.resolve(null),
+          api(`/api/voc/insights?country_code=${encodeURIComponent(STATE.vocCountry || "")}`),
+        ]);
+        if (rxRes) STATE.rxBundle = rxRes;
+        if (vocRes) STATE.vocData = vocRes;
       } else if (tabKey === "creative_lab") {
         const h = await api("/api/creative-lab/history");
         STATE.labHistory = h.history || [];
@@ -525,6 +545,7 @@
     if (t === "overview") return renderAdminOverview();
     if (t === "creatives_sku") return renderAdminCreativesAndSku();
     if (t === "adlib") return renderAdminAdLibrary();
+    if (t === "knowledge_vault") return renderAdminKnowledgeVault();
     if (t === "review_rules") return renderReviewAndMemoryHub(true);
     if (t === "config") return renderAdminConfig();
     if (t === "my_cockpit") return renderBuyerCockpit();
@@ -1147,6 +1168,8 @@
     });
     bindBattlePlanRegenButtons(main);
     bindMarkAccountDeadButtons(main);
+    const defaultCockpitSid = STATE.wb?.selected_site_id || STATE.wb?.sites?.[0]?.site_id || "";
+    bindPrescriptionAndVocEvents(main, defaultCockpitSid, () => renderBuyerCockpit());
     bindEvidenceClicks(main);
   }
 
@@ -1244,7 +1267,7 @@
       const rules = formatSiteMetaRules(bp);
       const aiPlan = bp.ai_battle_plan || {};
       const adsetRows = aiPlan.adset_rows || [];
-      const fourStepSop = aiPlan.four_step_meta_sop || [];
+      const fourStepSop = aiPlan.meta_setup_steps || aiPlan.four_step_meta_sop || [];
       const isLiveAiPlan = aiPlan.engine_mode === "GEMINI_PRO_CHIEF_STRATEGIST";
       const prPart = Number(bp.feeder_pr_abo_usd || 0) > 0 ? ` + 波多黎各副仓 <strong>$${bp.feeder_pr_abo_usd}</strong>` : "";
 
@@ -1288,7 +1311,10 @@
                       <td class="mono small">${esc(row.adset_standard_name)}</td>
                       <td class="mono"><strong>$${Number(row.daily_budget_usd || 0).toFixed(2)}</strong></td>
                       <td><span class="${row.country_code === "PR" ? "pill-tag" : "pill-ok"}">${esc(row.target_geo_cn)}</span></td>
-                      <td><strong>${esc(row.creative_and_probe_cn)}</strong></td>
+                      <td>
+                        <div><strong>${esc(row.creative_and_probe_cn)}</strong></div>
+                        ${row.prescription_id ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" style="margin-top:5px;" data-adopt-rx="${esc(row.prescription_id)}">🎯 一键采用处方去生成 Cxxxx 链接 →</button>` : ""}
+                      </td>
                       <td class="small" style="line-height:1.6;">${renderSimpleMd(row.visual_and_copy_mandate_cn || "")}</td>
                     </tr>
                   `).join("")}
@@ -1508,6 +1534,8 @@
       </div>
 
       ${blueprints.map(renderSiteActionPlan).join("")}
+      ${renderPrescriptionCardsHtml(selectedUploadSiteId)}
+      ${renderVocGoldmineHtml(selectedUploadSiteId)}
     `;
 
     document.getElementById("sel-task-site-id")?.addEventListener("change", e => {
@@ -1575,6 +1603,7 @@
     });
     bindBattlePlanRegenButtons(main);
     bindMarkAccountDeadButtons(main);
+    bindPrescriptionAndVocEvents(main, selectedUploadSiteId, () => renderBuyerTodayTasks());
 
     document.getElementById("form-csv-upload").addEventListener("submit", async e => {
       e.preventDefault();
@@ -2166,12 +2195,31 @@
         </div>
       </div>
 
+      ${renderPrescriptionCardsHtml(activeSiteId)}
+
       <div class="split-grid">
         <form id="form-pre-audit" class="stage-box">
           <div class="row-between" style="flex-wrap:wrap; gap:6px;">
             <span class="sub-title">上传素材，生成投放链接</span>
             <span class="small mono muted">对客品牌：<strong>${esc(activeSiteRow.current_brand_name || "VialCove")}</strong> (${activeSiteRow.enforce_exclusive_brand ? "🔒独立蓝V" : "共牌"}) · Meta域名：${esc(curOpts.domain || activeSiteRow.active_clean_domain || "")}</span>
           </div>
+
+          ${pre.prescription_id ? `
+            <div class="proposal-box small" style="background:var(--positive-container); border-color:#86efac;">
+              <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                <div>
+                  <strong style="color:var(--positive);">🎯 已挂载 AI 跨站防撞处方单 (${esc(pre.prescription_id)})</strong>
+                  <div class="muted">锁定三必改：${esc(pre.locked_skin_labels_cn?.camera_angle_cn || pre.camera_angle_tag || "")} + ${esc(pre.locked_skin_labels_cn?.scene_carrier_cn || pre.scene_carrier_tag || "")} + ${esc(pre.locked_skin_labels_cn?.vial_arrangement_cn || pre.vial_arrangement_tag || "")}</div>
+                </div>
+                <button type="button" id="btn-clear-rx-mount" class="lumi-btn lumi-btn--small">取消挂载处方</button>
+              </div>
+              <input type="hidden" name="prescription_id" value="${esc(pre.prescription_id)}">
+              <input type="hidden" name="camera_angle_tag" value="${esc(pre.camera_angle_tag || "")}">
+              <input type="hidden" name="scene_carrier_tag" value="${esc(pre.scene_carrier_tag || "")}">
+              <input type="hidden" name="vial_arrangement_tag" value="${esc(pre.vial_arrangement_tag || "")}">
+              <input type="hidden" name="cap_palette_tag" value="${esc(pre.cap_palette_tag || "")}">
+            </div>
+          ` : ""}
 
           ${pre.from_ad_id ? `
             <div class="proposal-box small" style="background:#fef3c7; border-color:#f59e0b;">
@@ -2581,6 +2629,20 @@
       if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
       renderIssueLinkPage();
     });
+
+    document.getElementById("btn-clear-rx-mount")?.addEventListener("click", () => {
+      if (STATE.linkPrefill) {
+        delete STATE.linkPrefill.prescription_id;
+        delete STATE.linkPrefill.camera_angle_tag;
+        delete STATE.linkPrefill.scene_carrier_tag;
+        delete STATE.linkPrefill.vial_arrangement_tag;
+        delete STATE.linkPrefill.cap_palette_tag;
+        delete STATE.linkPrefill.locked_skin_labels_cn;
+      }
+      renderIssueLinkPage();
+    });
+
+    bindPrescriptionAndVocEvents(main, activeSiteId, () => renderIssueLinkPage());
 
     const formEl = document.getElementById("form-pre-audit");
     const autoInp = document.getElementById("hid-auto-issue");
@@ -6195,6 +6257,541 @@
       await refreshWorkbenchData();
       toast("新合规规则已即时生效");
       renderAdminConfig();
+    });
+  }
+
+  // =========================================================================
+  // Phase 5 UI: 80/20 跨站防撞素材处方单 + WhatsApp 客户原声金矿 + 四层混合知识库中心
+  // =========================================================================
+  function renderPrescriptionCardsHtml(siteId) {
+    const bundle = STATE.rxBundle || {};
+    const list = (bundle.site_id === siteId ? bundle.prescriptions : null) || bundle.prescriptions || [];
+    const countries = STATE.wb?.countries || [{ country_code: "US", country_name_cn: "美国" }, { country_code: "PR", country_name_cn: "波多黎各" }];
+    const curCountry = STATE.rxCountry || "US";
+    const avoidedCnt = Number(bundle.occupied_pairs_avoided_count || 0);
+
+    return `
+      <div class="stage-box" style="gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 class="section-title">🎯 今日 AI 跨站防撞 80/20 素材处方单</h2>
+            <div class="small muted">基于四层混合知识库（L1 跨站机位排他锁 + L2 分层贝叶斯胜率与现金毛利回报比 POAS + L3 正负案例与客服原声 + L4 个人防呆）自动派发，确保全队不撞同源构图。</div>
+          </div>
+          <div class="chip-row">
+            <select id="sel-rx-country" class="input" style="width:auto; padding:5px 10px;">
+              ${countries.map(c => `<option value="${esc(c.country_code)}" ${curCountry === c.country_code ? "selected" : ""}>${esc(c.country_name_cn || c.country_code)} (${esc(c.country_code)})</option>`).join("")}
+            </select>
+            <button type="button" id="btn-generate-rx-batch" class="lumi-btn lumi-btn--accent lumi-btn--small" data-site-id="${esc(siteId)}">⚡ 生成今日 80/20 素材处方单</button>
+          </div>
+        </div>
+
+        <div class="row-between small muted">
+          <div>当前市场：<strong>${esc(curCountry)}</strong> · 稳健复用槽 <strong>${bundle.exploit_count ?? 0}</strong> 张 + 探索新钩子 <strong>${bundle.explore_count ?? 0}</strong> 张</div>
+          <span class="pill-ok">已自动避让其他在投站点占用的 ${avoidedCnt} 组机位载体与封禁户高危底图</span>
+        </div>
+
+        ${list.length ? `
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px;">
+            ${list.map(rx => {
+              const sk = rx.locked_skin_labels_cn || {};
+              const cp = rx.ad_copy_pack || {};
+              const skusTxt = (rx.recommended_skus || []).map(s => typeof s === "object" ? `${s.sku_code}($${s.retail_price_usd})` : s).join(" / ");
+              const bullets = rx.evidence_trace?.bullets_cn || [];
+              const isExplore = rx.allocation_bucket === "EXPLORE_20";
+              return `
+                <div class="recessed-box" style="gap:8px; border-left:4px solid ${isExplore ? "#6366f1" : "#16a34a"};">
+                  <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                    <span class="${isExplore ? "pill-tag" : "pill-ok"}">${esc(rx.allocation_badge_cn || rx.allocation_bucket)}</span>
+                    <span class="mono small muted">${esc(rx.prescription_id)} · ${rx.status === "ADOPTED" ? "✅已领链" : "待执行"}</span>
+                  </div>
+                  <div style="font-weight:700; font-size:14px;">钩子『${esc(rx.recommended_hook_tag)}』× 卖点『${esc(rx.recommended_selling_tag)}』 · 规格：<code>${esc(skusTxt)}</code></div>
+
+                  <div class="proposal-box small" style="padding:8px 10px;">
+                    <div style="font-weight:700; margin-bottom:3px;">🔒 跨站防撞「三必改」画面执行令：</div>
+                    <div>1. <strong>机位透视：</strong>${esc(sk.camera_angle_cn || rx.locked_camera_angle)}</div>
+                    <div>2. <strong>前景载体道具：</strong>${esc(sk.scene_carrier_cn || rx.locked_scene_carrier)}</div>
+                    <div>3. <strong>瓶数排布与瓶盖色：</strong>${esc(sk.vial_arrangement_cn || rx.locked_vial_arrangement)} · ${esc(sk.cap_palette_cn || rx.locked_cap_palette)}</div>
+                  </div>
+
+                  <div class="small" style="line-height:1.55;">
+                    <strong>📊 推荐依据溯源：</strong>
+                    ${bullets.map(b => `<div class="muted">• ${esc(b)}</div>`).join("")}
+                  </div>
+
+                  <details class="small">
+                    <summary style="cursor:pointer; color:var(--primary); font-weight:600;">展开 AI 生图英文指令 & 分市场三槽位文案包</summary>
+                    <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
+                      <div class="row-between">
+                        <strong>英文生图提示词：</strong>
+                        <button type="button" class="lumi-btn lumi-btn--small" data-copy-rx-txt="${esc(rx.image_gen_prompt_en || "")}">复制生图指令</button>
+                      </div>
+                      <div class="mono" style="background:rgba(15,23,42,0.05); padding:6px; border-radius:6px; word-break:break-word;">${esc(rx.image_gen_prompt_en || "")}</div>
+                      <div class="row-between" style="margin-top:4px;">
+                        <strong>三槽位直购文案（${esc(rx.country_code)}）：</strong>
+                        <button type="button" class="lumi-btn lumi-btn--small" data-copy-rx-txt="${esc(`Primary: ${cp.primary_text || ""}\nHeadline: ${cp.headline || ""}\nDescription: ${cp.description || ""}`)}">复制全套文案</button>
+                      </div>
+                      <div style="white-space:pre-wrap;"><strong>正文：</strong>${esc(cp.primary_text || "")}</div>
+                      <div><strong>标题：</strong>${esc(cp.headline || "")}</div>
+                      <div class="muted"><strong>描述：</strong>${esc(cp.description || "")}</div>
+                      <div class="muted">💡 ${esc(cp.url_params_reminder_cn || "")}</div>
+                    </div>
+                  </details>
+
+                  ${rx.buyer_guardrail_note_cn ? `<div class="small" style="color:var(--warn);">⚠️ ${esc(rx.buyer_guardrail_note_cn)}</div>` : ""}
+
+                  <div class="row-between" style="margin-top:4px;">
+                    <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-adopt-rx="${esc(rx.prescription_id)}">一键采用并去生成 Cxxxx 链接 →</button>
+                    <button type="button" class="lumi-btn lumi-btn--small" data-dismiss-rx="${esc(rx.prescription_id)}">暂不采用</button>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : `<div class="recessed-box small muted">点击右上角【⚡ 生成今日 80/20 素材处方单】，立即从四层知识库抽取跨站防撞方案。</div>`}
+      </div>
+    `;
+  }
+
+  function renderVocGoldmineHtml(siteId) {
+    const vd = STATE.vocData || {};
+    const cats = vd.categories || [
+      { code: "SHIPPING_CUSTOMS", label_cn: "清关与物流时效顾虑" },
+      { code: "SHIPPING_FEE", label_cn: "海岛/偏远附加运费顾虑" },
+      { code: "PURITY_COA", label_cn: "纯度真伪与冻干活性顾虑" },
+      { code: "PAYMENT_DECLINE_TRUST", label_cn: "刷卡拒付或收银台信任顾虑" },
+      { code: "PRICE_BUNDLE", label_cn: "多盒阶梯批发价与凑单门槛" },
+      { code: "SPEC_PACKAGING", label_cn: "整盒支数规格与防碎包装顾虑" },
+    ];
+    const items = vd.items || [];
+    const curTab = STATE.vocTab || "quick";
+
+    return `
+      <div class="stage-box" style="gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 class="section-title">💬 WhatsApp 客户原声金矿录入（反哺 20% 新钩子探索池）</h2>
+            <div class="small muted">私域客服/投手随手录入客户真实追问与成交话术（后台自动脱敏邮箱、电话与街道地址），高频异议自动加权进对应国家素材处方单！</div>
+          </div>
+          <div class="lumi-segmented-group">
+            <button type="button" class="lumi-segmented-btn ${curTab === "quick" ? "is-active" : ""}" data-voc-tab="quick">10秒随手记</button>
+            <button type="button" class="lumi-segmented-btn ${curTab === "batch" ? "is-active" : ""}" data-voc-tab="batch">聊天记录脱敏批量提炼</button>
+          </div>
+        </div>
+
+        ${curTab === "quick" ? `
+          <form id="form-voc-quick" class="recessed-box" style="gap:8px;">
+            <input type="hidden" name="site_id" value="${esc(siteId || "")}">
+            <div class="form-grid">
+              <div class="field">
+                <label>目标市场</label>
+                <select class="input" name="country_code">
+                  <option value="US">美国 (US)</option>
+                  <option value="PR">波多黎各 (PR)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>顾虑分类</label>
+                <select class="input" name="objection_category">
+                  ${cats.map(c => `<option value="${esc(c.code)}">${esc(c.label_cn)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label>挽回成交单数（可选）</label>
+                <input class="input" type="number" min="0" name="rescued_paid_orders_cnt" value="0">
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>客户常见原话或顾虑 *</label>
+                <input class="input" name="customer_raw_quote" placeholder="例：Do you charge extra shipping fees to Puerto Rico?" required>
+              </div>
+              <div class="field">
+                <label>促成付款的关键回复话术</label>
+                <input class="input" name="winning_rebuttal_text" placeholder="例：Same flat-rate 5-8 day shipping as mainland US, zero island surcharges.">
+              </div>
+            </div>
+            <button type="submit" class="lumi-btn lumi-btn--accent lumi-btn--small" style="align-self:flex-start;">+ 录入原声并刷新探索权重</button>
+          </form>
+        ` : `
+          <form id="form-voc-batch" class="recessed-box" style="gap:8px;">
+            <input type="hidden" name="site_id" value="${esc(siteId || "")}">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div class="small muted">直接粘贴多行 WhatsApp 聊天原文，后端入库前先走正则剥离电话/邮箱/地址，再自动归类客户异议：</div>
+              <select class="input" name="country_code" style="width:auto; padding:4px 10px;">
+                <option value="US">归属市场：美国 (US)</option>
+                <option value="PR">归属市场：波多黎各 (PR)</option>
+              </select>
+            </div>
+            <textarea class="input" name="raw_transcript" rows="4" placeholder="粘贴客户与客服对话片段…" required></textarea>
+            <button type="submit" class="lumi-btn lumi-btn--accent lumi-btn--small" style="align-self:flex-start;">🧹 自动脱敏并批量提炼入库</button>
+          </form>
+        `}
+
+        ${items.length ? `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>市场</th><th>顾虑分类</th><th>已脱敏客户原话 / 成交话术</th><th>提炼广告钩子</th><th>频次</th><th>操作</th></tr></thead>
+              <tbody>
+                ${items.slice(0, 8).map(v => `
+                  <tr>
+                    <td><span class="pill-tag">${esc(v.country_code)}</span></td>
+                    <td class="small"><strong>${esc(v.category_label_cn || v.objection_category)}</strong></td>
+                    <td class="small">
+                      <div>「${esc(v.customer_raw_quote)}」</div>
+                      ${v.winning_rebuttal_text ? `<div class="muted">回复：${esc(v.winning_rebuttal_text)}</div>` : ""}
+                    </td>
+                    <td class="small">${esc(v.distilled_ad_hook_cn || "")}</td>
+                    <td class="mono"><strong>×${v.hit_count}</strong></td>
+                    <td><button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-voc-hit="${v.voc_id}">+1 同类顾虑高频出现</button></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }
+
+  function bindPrescriptionAndVocEvents(root, siteId, rerenderFn) {
+    root.querySelectorAll("[data-copy-rx-txt]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyRxTxt));
+    });
+
+    root.querySelector("#sel-rx-country")?.addEventListener("change", async e => {
+      STATE.rxCountry = e.target.value;
+      if (siteId) {
+        try {
+          STATE.rxBundle = await api(`/api/me/recommendations?site_id=${encodeURIComponent(siteId)}&country_code=${encodeURIComponent(STATE.rxCountry)}&auto_init=true`);
+          rerenderFn();
+        } catch (err) { toast(err.message); }
+      }
+    });
+
+    root.querySelector("#btn-generate-rx-batch")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      const sid = btn.dataset.siteId || siteId;
+      if (!sid) return;
+      btn.disabled = true;
+      toast("正在从四层知识库抽取 80/20 跨站防撞处方单…");
+      try {
+        STATE.rxBundle = await api("/api/recommendations/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ site_id: sid, country_code: STATE.rxCountry || "US", batch_size: 4 }),
+        });
+        toast(`已生成 ${STATE.rxBundle.batch_size} 张跨站防撞处方单（避让占用皮相 ${STATE.rxBundle.occupied_pairs_avoided_count} 组）`);
+        rerenderFn();
+      } catch (err) {
+        toast("生成处方失败：" + err.message);
+        btn.disabled = false;
+      }
+    });
+
+    root.querySelectorAll("[data-adopt-rx]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const rxId = btn.dataset.adoptRx;
+        try {
+          const res = await api(`/api/recommendations/${encodeURIComponent(rxId)}/adopt`, { method: "POST" });
+          STATE.linkPrefill = {
+            ...(STATE.linkPrefill || {}),
+            ...(res.prefill || {}),
+          };
+          toast(`已带入处方 ${rxId}（含三必改锁定与本地化文案）→ 请上传定稿图领 Cxxxx 链接`);
+          await switchTab("issue_link");
+        } catch (err) { toast("采用处方失败：" + err.message); }
+      });
+    });
+
+    root.querySelectorAll("[data-dismiss-rx]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const rxId = btn.dataset.dismissRx;
+        try {
+          await api(`/api/recommendations/${encodeURIComponent(rxId)}/dismiss`, { method: "POST" });
+          if (siteId) {
+            STATE.rxBundle = await api(`/api/me/recommendations?site_id=${encodeURIComponent(siteId)}&country_code=${encodeURIComponent(STATE.rxCountry || "US")}`);
+          }
+          toast("已归档该条处方单");
+          rerenderFn();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    root.querySelectorAll("[data-voc-tab]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.vocTab = btn.dataset.vocTab;
+        rerenderFn();
+      });
+    });
+
+    root.querySelector("#form-voc-quick")?.addEventListener("submit", async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      try {
+        await api("/api/voc/quick-tag", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        STATE.vocData = await api("/api/voc/insights");
+        toast("客户原声已脱敏入库，对应国家探索槽位权重已同步刷新");
+        rerenderFn();
+      } catch (err) { toast("录入失败：" + err.message); }
+    });
+
+    root.querySelector("#form-voc-batch")?.addEventListener("submit", async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      try {
+        const res = await api("/api/voc/batch-extract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        STATE.vocData = await api("/api/voc/insights");
+        toast(`批量脱敏提炼完成：新增 ${res.inserted_count} 条客户异议金矿`);
+        rerenderFn();
+      } catch (err) { toast("提炼失败：" + err.message); }
+    });
+
+    root.querySelectorAll("[data-voc-hit]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/voc/${encodeURIComponent(btn.dataset.vocHit)}/hit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          STATE.vocData = await api("/api/voc/insights");
+          toast("已 +1 同类高频顾虑热度");
+          rerenderFn();
+        } catch (err) { toast(err.message); }
+      });
+    });
+  }
+
+  function renderAdminKnowledgeVault() {
+    const main = document.getElementById("app-main");
+    const ov = STATE.kvOverview || {};
+    const hm = ov.l1_skin_heatmap || { carriers: [], grid: [], total_cells: 36, occupied_cells_count: 0, banned_cells_count: 0 };
+    const posteriors = ov.l2_slot_posteriors || [];
+    const cases = ov.l3_contrastive_cases || [];
+    const vocs = ov.l3_voc_insights || [];
+    const batches = ov.l4_sync_batches || [];
+    const censored = ov.l4_censored_early_ban_creatives || [];
+    const sub = STATE.kvSubtab || "l1_heatmap";
+    const cc = STATE.kvCountry || "US";
+
+    let subBodyHtml = "";
+    if (sub === "l1_heatmap") {
+      subBodyHtml = `
+        <div class="stage-box">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <h3 class="sub-title">L1 跨站机位 × 前景载体排他占用热力表（${esc(cc)} 市场）</h3>
+              <div class="small muted">共 ${hm.total_cells} 个构图格：已占用/锁定 <strong>${hm.occupied_cells_count}</strong> 格 · 封禁户毒刺封锁 <strong style="color:var(--error);">${hm.banned_cells_count}</strong> 格</div>
+            </div>
+            <div class="chip-row small">
+              <span class="pill-ok">空闲可派发</span>
+              <span class="pill-tag">友站在投/处方锁定</span>
+              <span class="pill-err">封禁死户60天禁入</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>机位透视 \\ 前景载体</th>
+                  ${(hm.carriers || []).map(c => `<th>${esc(c.label_cn.split(" (")[0])}</th>`).join("")}
+                </tr>
+              </thead>
+              <tbody>
+                ${(hm.grid || []).map(row => `
+                  <tr>
+                    <td><strong>${esc(row.camera_angle_cn.split(" (")[0])}</strong></td>
+                    ${(row.cells || []).map(cell => {
+                      if (cell.state === "FREE") return `<td><span class="pill-ok">空闲</span></td>`;
+                      const cls = cell.state === "BANNED_POISONED" ? "pill-err" : "pill-tag";
+                      const lbl = cell.state === "BANNED_POISONED" ? "🚫死户封锁" : (cell.state === "ACTIVE_OCCUPIED" ? "🔒在投占用" : "📌处方预占");
+                      const det = (cell.occupants || []).map(o => `${o.site_name}(${o.global_cr_id})`).join(", ");
+                      return `<td><span class="${cls}">${lbl}</span><div class="small muted mono" style="margin-top:2px;">${esc(det)}</div></td>`;
+                    }).join("")}
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (sub === "l2_posteriors") {
+      subBodyHtml = `
+        <div class="stage-box">
+          <div>
+            <h3 class="sub-title">L2 分国家槽位胜率与实收单均 CPS / 现金毛利回报比 (POAS) 榜（${esc(cc)}）</h3>
+            <div class="small muted">分层经验贝叶斯收缩（L1 钩子 → L2 钩子+卖点 → L3 完整槽位）；大单只要现金毛利回报比 POAS &gt;= 1.0x 即判盈利胜出，绝不被平均单均成本误杀。</div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>层级</th><th>钩子 × 卖点 × 落地页 × 货盘档</th><th>结案组数</th>
+                  <th>填卡提交 CPA (VSO)</th><th>实收单均 CPS</th><th>现金毛利回报比 (POAS)</th>
+                  <th>后验胜率均值</th><th>同行长寿加成</th><th>客服原声加成</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${posteriors.map(p => `
+                  <tr>
+                    <td><span class="pill-muted">L${p.hierarchy_level}</span></td>
+                    <td class="mono small"><strong>${esc(p.hook_tag)}</strong> · ${esc(p.selling_point_tag)} · ${esc(p.landing_type)} · ${esc(p.sku_bundle_tier)}</td>
+                    <td class="mono">${p.settled_runs_n}</td>
+                    <td class="mono">${p.vso_cpa_usd != null ? "$" + Number(p.vso_cpa_usd).toFixed(2) : "-"}</td>
+                    <td class="mono">${p.realized_cps_usd != null ? "$" + Number(p.realized_cps_usd).toFixed(2) : "-"}</td>
+                    <td class="mono"><strong>${p.cash_poas_ratio != null ? Number(p.cash_poas_ratio).toFixed(2) + "x" : "-"}</strong></td>
+                    <td class="mono"><span class="pill-ok">${p.posterior_win_rate_pct}%</span></td>
+                    <td class="mono">+${Number(p.adlib_longevity_boost || 0).toFixed(2)}</td>
+                    <td class="mono">+${Number(p.voc_demand_boost || 0).toFixed(2)}</td>
+                  </tr>
+                `).join("") || '<tr><td colspan="9" class="muted">暂无后验记录</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (sub === "l3_cases_voc") {
+      subBodyHtml = `
+        <div class="split-grid">
+          <div class="stage-box">
+            <h3 class="sub-title">L3 正负反差案例与封禁户遗珠库 (${cases.length})</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>市场/极性</th><th>标题与实盘教训</th><th>实收 CPS / POAS</th></tr></thead>
+                <tbody>
+                  ${cases.map(c => `
+                    <tr>
+                      <td><span class="${c.polarity === "NEGATIVE_PITFALL" ? "pill-err" : "pill-ok"}">${esc(c.country_code)} · ${esc(c.polarity)}</span></td>
+                      <td class="small"><strong>${esc(c.title_cn)}</strong><div class="muted">${esc(c.lesson_summary_cn)}</div></td>
+                      <td class="mono small">${c.realized_cps_usd != null ? "$" + c.realized_cps_usd : "-"} / ${c.cash_poas_ratio != null ? c.cash_poas_ratio + "x" : "-"}</td>
+                    </tr>
+                  `).join("") || '<tr><td colspan="3" class="muted">等待满 72h 结案案例沉淀</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="stage-box">
+            <h3 class="sub-title">L3 WhatsApp 客户原声与异议金矿 (${vocs.length})</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>市场</th><th>客户原话（已脱敏）</th><th>转化钩子</th><th>频次</th></tr></thead>
+                <tbody>
+                  ${vocs.map(v => `
+                    <tr>
+                      <td><span class="pill-tag">${esc(v.country_code)}</span></td>
+                      <td class="small">「${esc(v.customer_raw_quote)}」</td>
+                      <td class="small muted">${esc(v.distilled_ad_hook_cn || "")}</td>
+                      <td class="mono"><strong>×${v.hit_count}</strong></td>
+                    </tr>
+                  `).join("") || '<tr><td colspan="4" class="muted">暂无客服原声记录</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      subBodyHtml = `
+        <div class="stage-box">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <h3 class="sub-title">L4 四道防污染门控 · 周度知识入库预览与一键回滚</h3>
+              <div class="small muted">严格执行：① T+72h 归因锁；② LEGACY_UNBOUND 零单 100% 物理剔除；③ 非正常封户未满初筛花费免责剔除（当前已免责保护 ${censored.length} 套素材）；④ 人工审批生效与一键无损回滚。</div>
+            </div>
+            <button type="button" id="btn-kv-stage-sync" class="lumi-btn lumi-btn--accent lumi-btn--small">🔍 生成本周知识入库预览</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>批次编号</th><th>生成时间</th><th>状态</th><th>结案入库数 / 死户免责数</th><th>槽位后验变动摘要</th><th>操作</th></tr></thead>
+              <tbody>
+                ${batches.map(b => `
+                  <tr>
+                    <td class="mono small"><strong>${esc(b.batch_id)}</strong></td>
+                    <td class="mono small">${esc((b.created_at || "").slice(0, 19).replace("T", " "))}</td>
+                    <td><span class="${b.status === "APPLIED" ? "pill-ok" : (b.status === "ROLLED_BACK" ? "pill-warn" : "pill-tag")}">${esc(b.status)}</span></td>
+                    <td class="mono small">结案 ${b.settled_creatives_cnt} · 免责剔除 ${b.censored_early_ban_cnt}</td>
+                    <td class="small">
+                      ${(b.slot_diffs_cn || []).slice(0, 3).map(d => `<div>[${esc(d.country_code)}] ${esc(d.hook_tag)}+${esc(d.selling_point_tag)}：${d.old_win_rate_pct}% → <strong>${d.new_win_rate_pct}%</strong></div>`).join("") || '<span class="muted">无显著后验偏移（噪音已拦截）</span>'}
+                    </td>
+                    <td>
+                      <div class="chip-row">
+                        ${b.status === "PENDING_APPROVAL" ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-kv-apply="${esc(b.batch_id)}">确认生效写入知识库</button>` : ""}
+                        ${b.status === "APPLIED" ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-kv-rollback="${esc(b.batch_id)}">一键回滚至上一版本</button>` : ""}
+                      </div>
+                    </td>
+                  </tr>
+                `).join("") || '<tr><td colspan="6" class="muted">点击右上角【生成本周知识入库预览】检查待结案样本</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    main.innerHTML = `
+      <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+        <div>
+          <h2 class="section-title">🧠 四层 AI 知识库与周度自进化中心</h2>
+          <div class="small muted">时间累加学习只沉淀于此知识库；每日作战表与 80/20 处方单纯由当前知识库结晶驱动生成</div>
+        </div>
+        <div class="chip-row">
+          <select id="sel-kv-country" class="input" style="width:auto; padding:5px 10px;">
+            <option value="US" ${cc === "US" ? "selected" : ""}>美国市场 (US)</option>
+            <option value="PR" ${cc === "PR" ? "selected" : ""}>波多黎各 (PR)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="lumi-segmented-group">
+        ${[
+          ["l1_heatmap", "L1 跨站机位占用热力表"],
+          ["l2_posteriors", "L2 分国家槽位胜率与实收 CPS / POAS 榜"],
+          ["l3_cases_voc", "L3 正负案例与客服原声库"],
+          ["l4_sync", "L4 防污染周度同步与一键回滚"],
+        ].map(([k, lbl]) => `<button type="button" class="lumi-segmented-btn ${sub === k ? "is-active" : ""}" data-kv-sub="${k}">${lbl}</button>`).join("")}
+      </div>
+
+      ${subBodyHtml}
+    `;
+
+    main.querySelectorAll("[data-kv-sub]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.kvSubtab = btn.dataset.kvSub;
+        renderAdminKnowledgeVault();
+      });
+    });
+
+    document.getElementById("sel-kv-country")?.addEventListener("change", async e => {
+      STATE.kvCountry = e.target.value;
+      STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
+      renderAdminKnowledgeVault();
+    });
+
+    document.getElementById("btn-kv-stage-sync")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/knowledge/stage-weekly-sync", { method: "POST" });
+        STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
+        toast(`已生成同步预览 ${res.batch_id}：结案 ${res.settled_creatives_cnt} 组 · 死户免责剔除 ${res.censored_early_ban_cnt} 组`);
+        renderAdminKnowledgeVault();
+      } catch (err) { toast(err.message); }
+    });
+
+    main.querySelectorAll("[data-kv-apply]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/knowledge/batches/${encodeURIComponent(btn.dataset.kvApply)}/apply`, { method: "POST" });
+          STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
+          toast("知识库周度批次已正式生效写入！");
+          renderAdminKnowledgeVault();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    main.querySelectorAll("[data-kv-rollback]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/knowledge/batches/${encodeURIComponent(btn.dataset.kvRollback)}/rollback`, { method: "POST" });
+          STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
+          toast("已一键无损回滚至上一版本知识库快照！");
+          renderAdminKnowledgeVault();
+        } catch (err) { toast(err.message); }
+      });
     });
   }
 

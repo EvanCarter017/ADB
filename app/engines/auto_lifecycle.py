@@ -403,7 +403,13 @@ def run_auto_settlement_pass(
                     evaluate_buyer_growth_contextual(settings, con, user_id=uid, viewer_role="ADMIN")
                     evals_updated += 1
 
-            # 5. Auto-refresh AI Chief Strategist Battle Plans when live LLM is active
+            # 5. Stage 1 — Auto-distill SQL Personal Memories, Global Domain Rules & Refresh Knowledge Vault Boosts FIRST
+            from ..engines.knowledge_calibrator import refresh_live_boosts_on_posteriors
+
+            refresh_live_boosts_on_posteriors(con)
+            mem_res = auto_distill_sql_memories_and_rules(con)
+
+            # 6. Stage 2 — Auto-refresh Knowledge-Vault-driven AI Battle Plans AFTER Knowledge Vault update
             battle_plans_updated = 0
             if llm_active:
                 from ..ai.battle_planner import generate_ai_site_battle_plan
@@ -416,9 +422,6 @@ def run_auto_settlement_pass(
                         battle_plans_updated += 1
                     except Exception:
                         pass
-
-            # 6. Auto-distill SQL Personal Memories & Global Domain Rules
-            mem_res = auto_distill_sql_memories_and_rules(con)
 
             status_obj = {
                 "enabled": True,

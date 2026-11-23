@@ -1058,8 +1058,141 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
             updated_at          TEXT NOT NULL,
             PRIMARY KEY (site_id, settlement_date_pt)
         );
+
+        -- 32. Layer 2 Hierarchical Empirical-Bayes Slot-Posterior Matrix
+        CREATE TABLE IF NOT EXISTS creative_slot_posteriors (
+            slot_key                 TEXT PRIMARY KEY,
+            hierarchy_level          INTEGER NOT NULL,
+            country_code             TEXT NOT NULL,
+            hook_tag                 TEXT NOT NULL,
+            selling_point_tag        TEXT DEFAULT '*',
+            landing_type             TEXT DEFAULT '*',
+            sku_bundle_tier          TEXT DEFAULT '*',
+            settled_runs_n           REAL NOT NULL DEFAULT 0.0,
+            profitable_wins_n        REAL NOT NULL DEFAULT 0.0,
+            vso_total_cnt            INTEGER NOT NULL DEFAULT 0,
+            paid_orders_cnt          INTEGER NOT NULL DEFAULT 0,
+            real_ad_outlay_usd       REAL NOT NULL DEFAULT 0.0,
+            pre_ad_acct_margin_usd   REAL NOT NULL DEFAULT 0.0,
+            pre_ad_cash_margin_usd   REAL NOT NULL DEFAULT 0.0,
+            realized_cps_usd         REAL,
+            cash_poas_ratio          REAL,
+            prior_mean               REAL NOT NULL DEFAULT 0.25,
+            prior_strength_kappa     REAL NOT NULL DEFAULT 4.0,
+            alpha_post               REAL NOT NULL DEFAULT 1.0,
+            beta_post                REAL NOT NULL DEFAULT 3.0,
+            adlib_longevity_boost    REAL NOT NULL DEFAULT 0.0,
+            voc_demand_boost         REAL NOT NULL DEFAULT 0.0,
+            last_recomputed_at       TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_csp_country_lvl
+        ON creative_slot_posteriors(country_code, hierarchy_level);
+
+        -- 33. Layer 3 Contrastive Episodic Case Vault (Positive Winners, Negative Pitfalls & Dead-Account Gems)
+        CREATE TABLE IF NOT EXISTS contrastive_case_vault (
+            case_id                  TEXT PRIMARY KEY,
+            source_cr_id             TEXT,
+            site_id                  TEXT,
+            country_code             TEXT NOT NULL DEFAULT 'US',
+            polarity                 TEXT NOT NULL DEFAULT 'POSITIVE_WINNER',
+            hook_tag                 TEXT DEFAULT '',
+            selling_point_tag        TEXT DEFAULT '',
+            camera_angle_tag         TEXT DEFAULT 'UNKNOWN',
+            scene_carrier_tag        TEXT DEFAULT 'UNKNOWN',
+            cash_poas_ratio          REAL,
+            realized_cps_usd         REAL,
+            failure_stage            TEXT DEFAULT 'NONE',
+            attribution_mode         TEXT NOT NULL DEFAULT 'BOUND_VERIFIED',
+            title_cn                 TEXT NOT NULL,
+            lesson_summary_cn        TEXT NOT NULL,
+            copy_snippet             TEXT DEFAULT '',
+            keyword_tokens_json      TEXT NOT NULL DEFAULT '[]',
+            embedding_json           TEXT DEFAULT '[]',
+            created_at               TEXT NOT NULL,
+            updated_at               TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_ccv_country_polarity
+        ON contrastive_case_vault(country_code, polarity);
+
+        -- 34. Layer 3 WhatsApp Voice-of-Customer & Objection Goldmine
+        CREATE TABLE IF NOT EXISTS whatsapp_voc_insights (
+            voc_id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+            site_id                  TEXT REFERENCES sites(site_id),
+            country_code             TEXT NOT NULL DEFAULT 'US',
+            submitted_by_user_id     TEXT REFERENCES users_and_buyers(user_id),
+            source_type              TEXT NOT NULL DEFAULT 'QUICK_TAG',
+            objection_category       TEXT NOT NULL,
+            customer_raw_quote       TEXT NOT NULL,
+            winning_rebuttal_text    TEXT,
+            distilled_ad_hook_cn     TEXT,
+            suggested_ad_copy_local  TEXT,
+            mapped_hook_tag          TEXT,
+            mapped_selling_point_tag TEXT,
+            hit_count                INTEGER NOT NULL DEFAULT 1,
+            rescued_paid_orders_cnt  INTEGER NOT NULL DEFAULT 0,
+            status                   TEXT NOT NULL DEFAULT 'APPROVED_ACTIVE',
+            created_at               TEXT NOT NULL,
+            updated_at               TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_wvi_country_status
+        ON whatsapp_voc_insights(country_code, status, hit_count DESC);
+
+        -- 35. Layer 4 Creative Prescriptions Audit & 1-Click Adoption Log
+        CREATE TABLE IF NOT EXISTS creative_prescriptions_log (
+            prescription_id          TEXT PRIMARY KEY,
+            site_id                  TEXT NOT NULL REFERENCES sites(site_id),
+            target_user_id           TEXT REFERENCES users_and_buyers(user_id),
+            country_code             TEXT NOT NULL,
+            allocation_bucket        TEXT NOT NULL,
+            slot_key_used            TEXT,
+            sampled_score            REAL,
+            recommended_hook_tag     TEXT NOT NULL,
+            recommended_selling_tag  TEXT NOT NULL,
+            recommended_landing_type TEXT NOT NULL,
+            recommended_skus_json    TEXT NOT NULL,
+            locked_camera_angle      TEXT NOT NULL,
+            locked_scene_carrier     TEXT NOT NULL,
+            locked_vial_arrangement  TEXT NOT NULL,
+            locked_cap_palette       TEXT NOT NULL,
+            avoided_skins_json       TEXT NOT NULL,
+            evidence_trace_json      TEXT NOT NULL,
+            image_gen_prompt_en      TEXT NOT NULL,
+            ad_copy_pack_json        TEXT NOT NULL,
+            buyer_guardrail_note_cn  TEXT,
+            adopted_global_cr_id     TEXT REFERENCES creatives_vault(global_cr_id),
+            status                   TEXT NOT NULL DEFAULT 'ISSUED',
+            created_at               TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_cpl_site_country_created
+        ON creative_prescriptions_log(site_id, country_code, created_at DESC);
+
+        -- 36. Layer 4 Anti-Poisoning Staged Knowledge Sync & 1-Click Rollback Queue
+        CREATE TABLE IF NOT EXISTS knowledge_sync_staging (
+            batch_id                 TEXT PRIMARY KEY,
+            created_at               TEXT NOT NULL,
+            status                   TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+            settled_creatives_cnt    INTEGER NOT NULL DEFAULT 0,
+            censored_early_ban_cnt   INTEGER NOT NULL DEFAULT 0,
+            proposed_diff_json       TEXT NOT NULL,
+            previous_snapshot_json   TEXT NOT NULL,
+            approved_by              TEXT,
+            applied_at               TEXT
+        );
         """
     )
+
+    # Layer 1 Visual Structural Skin Tags & Anti-Lazy-Edit Hash Columns on `creatives_vault`
+    _ensure_column(con, "creatives_vault", "camera_angle_tag", "TEXT DEFAULT 'UNKNOWN'")
+    _ensure_column(con, "creatives_vault", "scene_carrier_tag", "TEXT DEFAULT 'UNKNOWN'")
+    _ensure_column(con, "creatives_vault", "vial_arrangement_tag", "TEXT DEFAULT 'UNKNOWN'")
+    _ensure_column(con, "creatives_vault", "cap_palette_tag", "TEXT DEFAULT 'UNKNOWN'")
+    _ensure_column(con, "creatives_vault", "center_crop_dhash", "TEXT")
+    _ensure_column(con, "creatives_vault", "flipped_phash", "TEXT")
+    _ensure_column(con, "creatives_vault", "is_censored_early_ban", "INTEGER NOT NULL DEFAULT 0")
 
     # Ensure WhatsApp inquiry ledger and creatives_vault scalar stay 100% aligned
     _sync_wa_ledger_from_legacy_scalar(con)

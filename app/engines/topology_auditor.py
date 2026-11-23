@@ -57,6 +57,12 @@ CANONICAL_TOPOLOGY_ROLES: dict[str, dict[str, str]] = {
     "ai_review_sessions": {"stage": "复盘报告与操盘铁律进化", "role_cn": "多轮实盘复盘对话会话主表"},
     "ai_review_messages": {"stage": "复盘报告与操盘铁律进化", "role_cn": "复盘对话消息流与证据链快照"},
     "buyer_growth_evaluations": {"stage": "复盘报告与操盘铁律进化", "role_cn": "投手五维情境能力成长评估快照"},
+    "site_ai_battle_plans": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "每日站点建组排布与防撞处方归档表"},
+    "creative_slot_posteriors": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "分层经验贝叶斯槽位后验胜率矩阵表"},
+    "contrastive_case_vault": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "正负反差实盘案例与归因对照库"},
+    "whatsapp_voc_insights": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "私域客服客户原声异议与成交话术库"},
+    "creative_prescriptions_log": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "跨站排他三必改素材处方与一键生链台账"},
+    "knowledge_sync_staging": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "防污染周度知识入库预览与回滚快照表"},
 }
 
 FORBIDDEN_TECH_TOKENS_RE = re.compile(r"(\$|spend|revenue|profit|cogs|gross_paid|roas|\broi\b)", re.IGNORECASE)
