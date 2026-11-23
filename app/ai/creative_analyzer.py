@@ -200,13 +200,20 @@ def _build_structured_comparison_directives(
         must_fix.append(f"【构图精修】参照{peer_ref}把西林瓶与 10 支吸塑盒放大到占画面 60% 以上，去掉杂乱小字和无关背景")
 
     ai_edit_prompt = (
-        f"【方式A：把原图传给 ChatGPT / Gemini 直接改图】\n"
-        f"请保留画面中的玻璃西林瓶主体结构，将背景替换为干净的冷白实验室不锈钢操作台；去掉所有多余货车/厂房/杂乱促销字；"
-        f"将瓶贴统一改为 '{brand}' 品牌及本站在售规格（{sku_str}, 10 Vials/Kit），右下角添加简洁信任徽章 '>=99% HPLC COA Verified'，4:5 竖版高清实拍质感，严禁出现针头、注射器或人体皮肤。\n\n"
-        f"【方式B：发给 Midjourney / Flux 重新生成底图】\n"
-        f"Commercial macro product photography of {sku_str} 10-vial lyophilized peptide blister kit on brushed cool-gray lab bench, "
-        f"45-degree angle, crisp vial labels '{brand} · 10 Vials/Kit', clean badge '>=99% HPLC COA Verified' in bottom-right corner, "
-        f"soft studio rim lighting, sharp depth of field, zero syringes, zero needles, zero human skin --ar 4:5"
+        f"【方式A：把原图传给 ChatGPT / Gemini 改图（保持 1:1 高转化商业广告海报构图）】\n"
+        f"请保持 1:1 正方形 (1024x1024) 商业信息流广告海报质感：\n"
+        f"1) 顶部保留/强化 '{brand} PEPTIDES' 分子标识与醒目无衬线英文主标题（如 'FACTORY-DIRECT PEPTIDE SUPPLY' 或 'US COLD-CHAIN STOCK READY'）及站内真实优惠角标（严禁虚构不存在的折扣或 Free Samples）；\n"
+        f"2) 中景更换光影色调与景深环境（如深海蓝现代生科基地 / 日光蓝天洁净厂区 / 冰蓝冷链恒温仓 / 阳光玻璃分析实验室，防跨站撞脸）；\n"
+        f"3) 前景展示透明玻璃冻干西林瓶（底部 1/3 清晰可见白色冻干粉饼）或 10 支装透明吸塑内托，瓶贴仅印 3 行极简清晰粗体字：'{brand}' + 本站真实代号（{sku_str}，每瓶代号不重复）+ 毫克规格，严禁印处方药全称或挤成乱码的微缩长句；\n"
+        f"4) 底部保留干净的四宫格信任图标栏（'99%+ Batch COA | Cold-Chain Stock | 5-8 Day US Delivery | Direct Online Order'），彻底去掉招白嫖的绿色 WhatsApp 询价条、针头、注射器与人体皮肤。\n\n"
+        f"【方式B：直接发给 ChatGPT / Gemini 生成全新 1:1 商业广告海报（英文高精版）】\n"
+        f"Create a high-converting 1:1 square (1024x1024) commercial Meta feed advertisement poster for '{brand} PEPTIDES' "
+        f"(bold graphic ad poster layout + photorealistic 3D studio product rendering, rich depth — NOT a bare empty product snapshot). "
+        f"1. [BACKGROUND]: Deep electric-navy modern illuminated '{brand} PEPTIDES' biotech facility in background depth with crisp cyan rim lighting. "
+        f"2. [TOP HEADER & HEADLINE]: Molecular node icon + '{brand} PEPTIDES', bold sans-serif headline \"FACTORY-DIRECT PEPTIDE SUPPLY\" and subheadline \"99%+ Batch HPLC Purity · Ready for Fast US Dispatch\", plus a 3D metallic badge \"SAVE UP TO $120 · TIERED KITS\". "
+        f"3. [HERO PRODUCT]: Foreground glowing acrylic display stage holding distinct clear glass vials 1/3 filled with white freeze-dried lyophilized powder cake, cobalt-blue flip-off caps with silver crimp collars, crisp 3-line white labels strictly reading '{brand}' / '{sku_str}' (one unique code + mg spec per vial, zero cramped micro-text). "
+        f"4. [BOTTOM 4-ICON BAR]: Framed horizontal strip reading \"99%+ Batch COA\" | \"Cold-Chain Stock\" | \"5-8 Day US Shipping\" | \"Direct Online Order\". "
+        f"5. [EXCLUSIONS]: NO green WhatsApp inquiry bar, NO full prescription drug names, NO syringes, NO needles, NO human skin."
     )
     return keep_good, must_fix, ai_edit_prompt
 
@@ -732,7 +739,7 @@ def analyze_creative_standalone(
             "3. 提炼 3 套 `transferable_formulas`（可迁移创意公式：含结构公式、适用阶段、有效原因、贴合我方品牌的画面脚本）与 3 条 `pitfalls_to_avoid`；\n"
             "4. 给出 3 套 `copy_prescriptions`，每套 `primary_text` 必须严格采用高转化四段式结构（段落间空行）：\n"
             "   ① 痛点/利益 Hook → ② 我方品牌核心价值与真实在售规格 → ③ >=99% HPLC COA 与冷链极速达信任背书 → ④ 明确行动 CTA；\n"
-            "5. 给出可直接复制的 `ai_image_edit_prompt`（含 ChatGPT/Gemini 中文局部改图指令 + Midjourney/Flux 英文重绘 Prompt，严禁针头、注射器或人体皮肤）。"
+            "5. 给出可直接复制给 ChatGPT (`gpt-image-1`) / Gemini 生图的 `ai_image_edit_prompt`：必须生成 1:1 正方形高信息密度商业信息流广告海报（含顶部品牌标识+吸睛痛点英文大标题+符合本站真实配置的立体优惠徽章+生科厂区/冷链仓/实验台景深+透明白色冻干粉饼西林瓶或10支吸塑整盒且每瓶仅印『品牌名+唯一缩写代号+mg规格』三行极简清晰瓶贴+底部四宫格信任条；绝不能生成光秃秃灰白底无字摆拍图，且严禁绿色 WhatsApp 询价条、处方药全称、针头注射器或人体皮肤）。"
         )
         exclusive_brand_on = bool(int((site or {}).get("enforce_exclusive_brand") or 0))
         brand_ctx_line = (

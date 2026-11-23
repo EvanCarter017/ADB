@@ -8,6 +8,7 @@ clustering and intra-account creative similarity penalties across both:
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -587,28 +588,194 @@ def allocate_disjoint_visual_skins(
     return allocations
 
 
+def _extract_clean_dose_str(sku_code: str, spec_label: str = "") -> str:
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(mg|ml|mcg|iu)", f"{spec_label} {sku_code}", re.I)
+    if m:
+        return f"{m.group(1)} {m.group(2).lower()}"
+    num_m = re.search(r"(\d+)$", sku_code.strip())
+    if num_m:
+        return f"{num_m.group(1)} mg"
+    return "10 Vials"
+
+
+def _default_poster_headlines(hook_tag: str, selling_point_tag: str, country_code: str) -> tuple[str, str]:
+    cc = (country_code or "US").upper()
+    if cc == "PR":
+        return (
+            "PUERTO RICO 5-8 DAY FLAT-RATE",
+            "Zero Island Surcharges · 99%+ Batch HPLC Verified Kits",
+        )
+    hk = str(hook_tag or "")
+    sp = str(selling_point_tag or "")
+    if "现货" in hk or "库存" in hk or "发货" in hk:
+        return (
+            "US COLD-CHAIN PEPTIDE STOCK",
+            "In-Stock 10-Vial Kits · 5-8 Day Tracked US Delivery",
+        )
+    if "黑五" in hk or "特惠" in hk or "价格" in hk or "价格" in sp:
+        return (
+            "FACTORY-DIRECT PEPTIDE SUPPLY",
+            "Transparent Multi-Kit Savings · Batch COA Verified",
+        )
+    if "纯度" in hk or "纯度" in sp or "检测" in sp:
+        return (
+            "99%+ HPLC VERIFIED PEPTIDES",
+            "Third-Party Batch COA · Climate-Controlled Stock",
+        )
+    return (
+        "FACTORY-DIRECT PEPTIDE SUPPLY",
+        "99%+ Batch COA Purity · Ready for Fast US Dispatch",
+    )
+
+
 def build_english_image_gen_prompt(
     *,
     brand_name: str,
     sku_codes: list[str],
     skin: dict[str, str],
     trust_callout: str = "RESEARCH USE ONLY · >=99% HPLC COA",
+    sku_items: list[dict[str, Any]] | None = None,
+    hook_tag: str = "",
+    selling_point_tag: str = "",
+    country_code: str = "US",
+    promo_badge_en: str = "SAVE UP TO $120 · TIERED KITS",
+    poster_headline_en: str = "",
+    poster_subheadline_en: str = "",
 ) -> str:
-    """Build a ready-to-paste English AI studio image prompt enforcing the 3 mandatory visual skin locks."""
-    ca = skin["camera_angle_tag"]
-    sc = skin["scene_carrier_tag"]
-    va = skin["vial_arrangement_tag"]
-    cp = skin["cap_palette_tag"]
-    sku_txt = ", ".join(sku_codes[:3]) if sku_codes else "RT40, TR30, NAD100"
+    """Build a structured 5-Zone `1:1` Commercial Meta Ad Poster Prompt for ChatGPT (`gpt-image-1`) / Gemini Imagen.
+
+    Modeled directly on proven high-CTR commercial ad posters (top brand lockup + bold hook headline +
+    3D promo badge + rich architectural/lab/cold-chain depth + crisp lyophilized powder vials/10-vial blister trays
+    with 3-line bold non-garbled labels + framed 4-icon bottom trust bar), while enforcing disjoint cross-site skins.
+    """
+    ca = skin.get("camera_angle_tag") or "TOP_DOWN_45"
+    sc = skin.get("scene_carrier_tag") or "BLISTER_TRAY"
+    va = skin.get("vial_arrangement_tag") or "TEN_KIT_BOX"
+    cp = skin.get("cap_palette_tag") or "BLUE_SILVER"
     clean_brand = (brand_name or "VialCove").strip()
+    cc = (country_code or "US").strip().upper()
+
+    # Deduplicate SKUs while preserving order and pairing exact mg dosage
+    uniq_pairs: list[tuple[str, str]] = []
+    seen_codes: set[str] = set()
+    if sku_items:
+        for it in sku_items:
+            if not isinstance(it, dict):
+                continue
+            code = str(it.get("sku_code") or "").strip().upper()
+            if code and code not in seen_codes:
+                seen_codes.add(code)
+                uniq_pairs.append((code, _extract_clean_dose_str(code, str(it.get("spec_label") or ""))))
+    for raw_c in (sku_codes or []):
+        code = str(raw_c or "").strip().upper()
+        if code and code not in seen_codes:
+            seen_codes.add(code)
+            uniq_pairs.append((code, _extract_clean_dose_str(code)))
+    for fb_c, fb_d in (("RT40", "40 mg"), ("TR30", "30 mg"), ("RT20", "20 mg"), ("NAD100", "100 mg")):
+        if len(uniq_pairs) >= 4:
+            break
+        if fb_c not in seen_codes:
+            seen_codes.add(fb_c)
+            uniq_pairs.append((fb_c, fb_d))
+
+    def_h1, def_h2 = _default_poster_headlines(hook_tag, selling_point_tag, cc)
+    h1 = (poster_headline_en or def_h1).strip()
+    h2 = (poster_subheadline_en or def_h2).strip()
+    cap_en = CAP_PALETTE_PROMPT_EN.get(cp, "cobalt-blue flip-off caps with brushed silver aluminum crimp collars")
+    cam_en = CAMERA_ANGLE_PROMPT_EN.get(ca, "crisp studio perspective")
+
+    # Select foreground count matching arrangement without loose duplicate clutter
+    hero_cnt = 2 if sc == "BLISTER_TRAY" or va == "DUO_PAIR" else (3 if va in ("SINGLE_HERO", "TRIO_STAGGERED") else 4)
+    picked_skus = uniq_pairs[:hero_cnt]
+
+    # 6 mutually distinct poster art-direction environments + foreground carrier setups
+    if sc == "BLISTER_TRAY":
+        s1, s2 = picked_skus[0], picked_skus[1]
+        env_block = (
+            f"Bright daylight biotech campus under a vibrant blue sky with soft white clouds; a modern white glass-and-steel "
+            f"production building signed '{clean_brand} PEPTIDES' in the midground."
+        )
+        hero_block = (
+            f"Shot from {cam_en}: on a sleek brushed-silver foreground counter, display 2 side-by-side crystal-clear molded "
+            f"10-vial protective blister trays (each tray neatly holding 2 rows of 5 clear glass vials = 10 vials per kit, with visible "
+            f"white freeze-dried lyophilized powder cake at the bottom of every vial). Left 10-vial blister tray has {cap_en} and a "
+            f"bold centered white tray label reading '{s1[0]} · {s1[1]}'; right 10-vial blister tray has royal-blue/silver caps and a "
+            f"bold centered white tray label reading '{s2[0]} · {s2[1]}'."
+        )
+    elif sc == "CLEAN_BOX_LINEUP":
+        label_spec = "; ".join(f"Set {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus))
+        env_block = (
+            f"Deep sapphire-navy commercial studio atmosphere with dramatic cool rim lighting and an illuminated modern "
+            f"'{clean_brand} PEPTIDES' architectural fulfillment facility in lower-midground perspective depth."
+        )
+        hero_block = (
+            f"Shot from {cam_en}: across {len(picked_skus)} sleek circular brushed-metal pedestals, display {len(picked_skus)} paired sets "
+            f"(each set = 1 crisp matte-white vertical outer kit box standing behind 1 clear borosilicate glass vial 1/3 filled at the bottom "
+            f"with white freeze-dried lyophilized powder cake, sealed with {cap_en}). Exact bold clean printing ({label_spec})."
+        )
+    elif sc == "ACRYLIC_RISER":
+        label_spec = "; ".join(f"Vial {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus))
+        env_block = (
+            f"Rich midnight-blue high-tech commercial ad background showing a modern illuminated '{clean_brand} PEPTIDES' "
+            f"clean-warehouse and dispatch bays at dusk with crisp glowing cyan light accents."
+        )
+        hero_block = (
+            f"Shot from {cam_en}: centered on a glowing cyan-edged frosted translucent acrylic display stage, line up {len(picked_skus)} "
+            f"distinct clear borosilicate glass vials (each 1/3 filled at the bottom with white freeze-dried lyophilized powder cake, "
+            f"topped with {cap_en}). Each vial has a clean high-contrast white label with ONLY 3 bold lines ({label_spec})."
+        )
+    elif sc == "LAB_TUBE_RACK":
+        label_spec = "; ".join(f"Vial {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus))
+        env_block = (
+            f"Luxury obsidian-black and warm amber-gold spotlight commercial poster with subtle 3D golden molecular node accents "
+            f"and a warm-lit modern '{clean_brand} PEPTIDES' facility in soft background depth."
+        )
+        hero_block = (
+            f"Shot from {cam_en}: on a precision dark-anodized metallic display platform/rack in the foreground, showcase {len(picked_skus)} "
+            f"distinct clear glass lyophilized vials (visible white freeze-dried powder cake at bottom 1/3, sealed with {cap_en}). "
+            f"Each vial wears a crisp white matte label with ONLY 3 bold, ultra-sharp lines ({label_spec})."
+        )
+    elif sc == "DARK_BENCH_COA":
+        label_spec = "; ".join(f"Vial {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus[:3]))
+        env_block = (
+            f"Bright, high-trust sunlit analytical laboratory interior with a panoramic glass window overlooking a modern "
+            f"'{clean_brand} PEPTIDES' biotech building and soft optical microscope bokeh."
+        )
+        hero_block = (
+            f"Shot from {cam_en}: on a sleek dark-slate lab counter, feature {min(3, len(picked_skus))} clear glass lyophilized powder vials "
+            f"(visible white freeze-dried lyophilized powder cake inside bottom, {cap_en}) + 1 white outer kit box, beside a crisp printed analytical certificate card "
+            f"titled 'HPLC PURITY >=99% · BATCH COA VERIFIED' with a sharp chromatogram peak graph and green check badge. "
+            f"Exact 3-line bold vial labels ({label_spec})."
+        )
+    else:  # THERMAL_COOLER_ICE
+        label_spec = "; ".join(f"Vial {i+1}: '{clean_brand}' / '{c}' / '{d}'" for i, (c, d) in enumerate(picked_skus[:3]))
+        env_block = (
+            f"High-contrast frost-blue temperature-controlled US cold-storage warehouse background with crisp clean-air lighting "
+            f"and organized '{clean_brand}' inventory shelving in soft perspective depth."
+        )
+        hero_block = (
+            f"Shot from {cam_en}: in the foreground, an open insulated cold-chain thermal shipping box nestled with frosted blue gel "
+            f"ice packs and {min(3, len(picked_skus))} clear lyophilized peptide vials + 10-vial kit box (visible white freeze-dried cake at "
+            f"bottom, {cap_en}). Exact 3-line bold vial labels ({label_spec})."
+        )
+
+    bottom_icons = (
+        '"99%+ Batch COA" | "PR Island Flat-Rate" | "5-8 Day Delivery" | "Zero Surcharges"'
+        if cc == "PR"
+        else '"99%+ Batch COA" | "Cold-Chain Stock" | "5-8 Day US Shipping" | "Direct Online Order"'
+    )
+
     return (
-        f"Commercial analytical laboratory product photography, {CAMERA_ANGLE_PROMPT_EN.get(ca, ca)}, "
-        f"featuring {VIAL_ARRANGEMENT_PROMPT_EN.get(va, va)} with {CAP_PALETTE_PROMPT_EN.get(cp, cp)}, "
-        f"{SCENE_CARRIER_PROMPT_EN.get(sc, sc)}. "
-        f"Clean minimalist matte vial labels printed strictly with '{clean_brand}' and catalog codes '{sku_txt}' "
-        f"plus crisp micro-text '{trust_callout}'. "
-        f"Sharp studio lighting, 8k optical clarity, zero garbled pseudo-text, "
-        f"strictly NO syringes, NO needles, NO human body parts, NO measuring tapes, NO prescription drug names."
+        f"Create a high-converting 1:1 square (1024x1024) commercial Meta feed advertisement poster for '{clean_brand} PEPTIDES' "
+        f"(bold graphic ad poster layout + photorealistic 3D studio product rendering, rich depth and commercial contrast — NOT a bare empty product photo).\n"
+        f"1. [BACKGROUND & ATMOSPHERE]: {env_block}\n"
+        f"2. [TOP HEADER & BOLD AD TYPOGRAPHY]: Top brand lockup with molecular node icon + '{clean_brand} PEPTIDES'. "
+        f"Large, ultra-crisp bold sans-serif headline: \"{h1}\" with clean subheadline: \"{h2}\".\n"
+        f"3. [HIGH-IMPACT OFFER BADGE]: Prominent 3D metallic-framed callout badge reading \"{promo_badge_en}\" (LIMITED-TIME DIRECT STORE OFFER).\n"
+        f"4. [HERO PRODUCT & RAZOR-SHARP LABELS]: {hero_block} Zero cramped micro-sentences on curved glass.\n"
+        f"5. [BOTTOM 4-ICON TRUST BAR]: Clean framed horizontal bottom strip with 4 minimal vector icons and crisp text: {bottom_icons}.\n"
+        f"6. [STRICT COMPLIANCE EXCLUSIONS]: NO green WhatsApp inquiry bar, NO 'Get Price List' or 'Custom Packaging', "
+        f"NO full prescription drug names (use ONLY the short codes above), NO syringes, NO needles, NO human skin/body parts, NO garbled pseudo-text."
     )
 
 

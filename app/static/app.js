@@ -7968,10 +7968,10 @@
                     <summary style="cursor:pointer; color:var(--primary); font-weight:600;">展开 AI 生图英文指令 & 分市场三槽位文案包</summary>
                     <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
                       <div class="row-between">
-                        <strong>英文生图提示词：</strong>
+                        <strong>英文 1:1 商业广告海报生图提示词（直投 ChatGPT / Gemini）：</strong>
                         <button type="button" class="lumi-btn lumi-btn--small" data-copy-rx-txt="${esc(rx.image_gen_prompt_en || "")}">复制生图指令</button>
                       </div>
-                      <div class="mono" style="background:rgba(15,23,42,0.05); padding:6px; border-radius:6px; word-break:break-word;">${esc(rx.image_gen_prompt_en || "")}</div>
+                      <div class="mono" style="background:rgba(15,23,42,0.05); padding:8px 10px; border-radius:6px; white-space:pre-wrap; line-height:1.55; word-break:break-word;">${esc(rx.image_gen_prompt_en || "")}</div>
                       <div class="row-between" style="margin-top:4px;">
                         <strong>三槽位直购文案（${esc(rx.country_code)}）：</strong>
                         <button type="button" class="lumi-btn lumi-btn--small" data-copy-rx-txt="${esc(`Primary: ${cp.primary_text || ""}\nHeadline: ${cp.headline || ""}\nDescription: ${cp.description || ""}`)}">复制全套文案</button>

@@ -607,3 +607,44 @@ def test_7_async_ai_jobs_and_zero_event_loop_blocking(kv_env, monkeypatch):
             assert slow_res.status_code == 200
 
     asyncio.run(_prove_event_loop_unblocked())
+
+
+def test_8_commercial_ad_poster_prompt_five_zones_and_zero_duplicate_skus(kv_env):
+    """Test 8: Verify prescription `image_gen_prompt_en` generates structured 1:1 commercial ad posters
+    (top brand header + bold hook headline + 3D promo badge + rich scene depth + lyophilized powder cake vials
+    with unique 3-line bold labels + bottom 4-icon trust strip) instead of bare textless lab snapshots.
+    """
+    app, _ = kv_env
+    lm = _login(app, "LM", "buyer123")
+    rx_res = lm.post(
+        "/api/recommendations/generate",
+        json={"site_id": "s0009", "country_code": "US", "batch_size": 4, "allow_llm": False},
+    ).json()
+    assert rx_res["ok"] is True
+    assert len(rx_res["prescriptions"]) == 4
+
+    seen_bg_blocks = set()
+    for rx in rx_res["prescriptions"]:
+        p = rx["image_gen_prompt_en"]
+        assert "1:1 square (1024x1024) commercial Meta feed advertisement poster" in p
+        assert "Commercial analytical laboratory product photography" not in p
+        for zone_hdr in (
+            "1. [BACKGROUND & ATMOSPHERE]:",
+            "2. [TOP HEADER & BOLD AD TYPOGRAPHY]:",
+            "3. [HIGH-IMPACT OFFER BADGE]:",
+            "4. [HERO PRODUCT & RAZOR-SHARP LABELS]:",
+            "5. [BOTTOM 4-ICON TRUST BAR]:",
+            "6. [STRICT COMPLIANCE EXCLUSIONS]:",
+        ):
+            assert zone_hdr in p
+        assert "NO green WhatsApp inquiry bar" in p
+        assert "white freeze-dried" in p
+        bg_line = p.split("1. [BACKGROUND & ATMOSPHERE]:", 1)[1].split("\n", 1)[0]
+        seen_bg_blocks.add(bg_line)
+        # Ensure recommended_skus has unique non-duplicated SKU codes
+        codes = [s["sku_code"] for s in rx["recommended_skus"]]
+        assert len(codes) == len(set(codes))
+
+    # All 4 prescriptions in the batch have distinct poster art-direction backgrounds/carriers
+    assert len(seen_bg_blocks) >= 3
+
