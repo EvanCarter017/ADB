@@ -272,9 +272,10 @@ a { color: var(--primary); text-decoration: none; }
 .app-main {
   flex: 1;
   min-width: 0;
-  max-width: 1460px;
+  max-width: 1720px;
+  width: 100%;
   margin: 0 auto;
-  padding: 16px 20px 60px;
+  padding: 16px 22px 56px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -317,10 +318,11 @@ a { color: var(--primary); text-decoration: none; }
 
 /* ---- Core Card & Surface Components (from ad_brain_v3_1.html) ---- */
 .stage-box {
+  min-width: 0;
   background: var(--surface-bright);
   border: 1px solid var(--stroke-default);
   border-radius: var(--r-l);
-  padding: 16px 18px;
+  padding: 15px 17px;
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -387,27 +389,94 @@ a { color: var(--primary); text-decoration: none; }
 }
 .split-grid {
   display: grid;
-  grid-template-columns: 1.2fr 0.95fr;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.95fr);
   gap: 14px;
   align-items: start;
+}
+.bento-main-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(330px, 0.92fr);
+  gap: 14px;
+  align-items: start;
+}
+.bento-side-main {
+  display: grid;
+  grid-template-columns: minmax(330px, 0.9fr) minmax(0, 1.55fr);
+  gap: 14px;
+  align-items: start;
+}
+.bento-chat-growth {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(360px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.bento-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.bento-sticky {
+  position: sticky;
+  top: 66px;
+}
+.cards-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.cards-grid-5 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+.rx-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 12px;
+}
+.task-csv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+.task-csv-grid .span-2 {
+  grid-column: 1 / -1;
 }
 .grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
+  align-items: start;
 }
 .grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
+  align-items: start;
 }
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
   gap: 12px;
 }
+@media (max-width: 1120px) {
+  .bento-main-side,
+  .bento-side-main,
+  .bento-chat-growth {
+    grid-template-columns: 1fr;
+  }
+  .bento-sticky {
+    position: static;
+  }
+}
 @media (max-width: 920px) {
-  .split-grid, .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  .split-grid, .grid-2, .grid-3, .cards-grid-2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .task-csv-grid { grid-template-columns: 1fr; }
 }
 
 .summary-card {
@@ -718,7 +787,8 @@ textarea.input { resize: vertical; min-height: 76px; }
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 540px;
+  min-height: 180px;
+  max-height: min(560px, calc(100vh - 300px));
   overflow-y: auto;
   padding-right: 4px;
 }
