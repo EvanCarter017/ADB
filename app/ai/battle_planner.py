@@ -370,8 +370,8 @@ def _build_kb_deterministic_plan(ctx: dict[str, Any], det_bp: dict[str, Any]) ->
                 "target_geo_cn": f"仅美国 (US) · 移动设备 · {ctx['age_range']}",
                 "creative_and_probe_cn": f"{sname} {c_tok} · [{rx['allocation_badge_cn']}] {rx['recommended_hook_tag']}+{rx['recommended_selling_tag']}（处方 {rx['prescription_id']}）",
                 "visual_and_copy_mandate_cn": (
-                    f"【跨站三必改锁定】：{sl['camera_angle_cn']} + {sl['scene_carrier_cn']} + {sl['vial_arrangement_cn']}（{sl['cap_palette_cn']}）；"
-                    f"瓶贴印本站在售高毛利规格 `{sk_str}`；{cp.get('promo_rule_cn')}；建议标题：`{cp.get('headline')}`"
+                    f"{sl['camera_angle_cn'].split(' (')[0]} + {sl['scene_carrier_cn'].split(' (')[0]} + {sl['vial_arrangement_cn'].split(' (')[0]} · "
+                    f"SKU `{sk_str}` · 标题 `{cp.get('headline')}`"
                 ),
             }
         )
@@ -649,19 +649,19 @@ def generate_ai_site_battle_plan(
 
 请严格返回以下 JSON 结构（金额必须由你根据简报中的目标成本标尺、槽位与站点总上限 ${ctx['site_cap']:.0f} 独立推算，总和严禁超上限）：
 {{
-  "headline_summary_cn": "一句话拍板今日推荐总预算、系列拆分结构与单组金额",
-  "dual_layer_rationale_cn": "分两段写透：①【四层知识库抽样与竞价分仓逻辑】：结合 L2 槽位后验胜率/现金毛利回报比 POAS、80/20 稳健与探索配比及美/波分仓原因说明预算依据；②【止损标尺与个人防呆要求】：结合 0.5x/1.0x-1.5x/2.0x 成本标尺、L3 反面案例与该投手个人记忆给出盯盘纪律。",
+  "headline_summary_cn": "一句话精炼拍板今日总预算、系列拆分与单组金额（严格 <=45 字）",
+  "dual_layer_rationale_cn": "精炼分 2 点（总字数 <=130 字）：① 分仓与后验胜率依据；② 止损标尺与盯盘纪律。",
   "main_cbo_usd": 0,
   "adset_rows": [
     {{
       "prescription_id": "原样填入第五节对应的 rx_... 处方单编号",
-      "series_and_budget_type": "所属系列名称与预算控制方式（使用『赋能型广告系列预算』官方术语）",
+      "series_and_budget_type": "系列名称（关闭系列预算）",
       "adset_standard_name": "标准广告组名称",
       "daily_budget_usd": "数字类型单组日预算",
       "country_code": "US 或 PR",
-      "target_geo_cn": "地区、移动设备与年龄段摘要",
-      "creative_and_probe_cn": "站点简称 + 探针编号 + 80/20 槽位标签 + 钩子卖点组合",
-      "visual_and_copy_mandate_cn": "严格落实该处方锁定的【跨站三必改：机位透视 + 前景载体 + 瓶数排布与瓶盖色】、本站在售高毛利 SKU 代号、真实阶梯满减及直购英文标题/文案核心句"
+      "target_geo_cn": "US · 移动 · 30-65+（或 PR）",
+      "creative_and_probe_cn": "探针编号 + 钩子×卖点（<=24字）",
+      "visual_and_copy_mandate_cn": "简短执行要点（<=42字：机位+载体+SKU+核心卖点，严禁写长篇大论）"
     }}
   ],
   "meta_setup_steps": [

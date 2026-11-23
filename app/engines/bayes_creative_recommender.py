@@ -619,15 +619,15 @@ def generate_creative_prescriptions(
                 "    {\n"
                 '      "slot_index": 0,\n'
                 '      "chosen_target_tier_cn": "诊所/实验室 B2B | 批发二道经销商 | 高净值科研直采",\n'
-                '      "chosen_layout_type_cn": "上下背书条商业海报 | 中心主视觉10支盒装矩阵 | 去中间商痛点分栏对照 | 阶梯批发实力信息卡",\n'
-                '      "ai_strategy_reason_cn": "1~2句中文说明为何针对该槽位选择此客群切入点、版式与卖点组合",\n'
+                '      "chosen_layout_type_cn": "上下背书条海报 | 10支盒装矩阵 | 去中间商分栏对照 | 阶梯价目表",\n'
+                '      "ai_strategy_reason_cn": "1句简短精炼中文说明为何选此定位（严格不超过36字，不重复机位名）",\n'
                 '      "poster_headline_en": "3~5个全大写英文吸睛主标题词",\n'
                 '      "poster_subheadline_en": "6~10个词的清晰英文利益副标题",\n'
                 '      "image_gen_prompt_en": "完整的英文 1:1 square (1024x1024) commercial Meta feed advertisement poster 生图提示词，包含 1. [BACKGROUND & ATMOSPHERE]: ... 2. [TOP HEADER & BOLD AD TYPOGRAPHY]: ... 3. [HIGH-IMPACT OFFER BADGE]: ... 4. [HERO PRODUCT & RAZOR-SHARP LABELS]: ... 5. [BOTTOM 4-ICON TRUST BAR]: ... 6. [STRICT COMPLIANCE EXCLUSIONS]: ... 六段完整描述，且机位/载体/精确瓶数/瓶盖色与 mandatory_locked_skin 100% 吻合",\n'
                 '      "primary_text": "高转化英文主文案（分段清晰，不重复同一SKU代号）",\n'
                 '      "headline": "Meta 标题槽英文",\n'
                 '      "description": "Meta 描述槽英文",\n'
-                '      "guardrail_note_cn": "结合该槽位打法、反面案例与该投手个人习惯生成的中文实操避坑叮嘱"\n'
+                '      "guardrail_note_cn": "1句简短避坑提醒（严格不超过32字）"\n'
                 "    }\n"
                 "  ]\n"
                 "}"
@@ -688,43 +688,27 @@ def generate_creative_prescriptions(
         ai_dec = ai_slot_decisions.get(idx - 1) or {}
 
         ev_bullets: list[str] = []
-        if ai_dec.get("chosen_layout_type_cn") or ai_dec.get("ai_strategy_reason_cn"):
-            tier_lbl = ai_dec.get("chosen_target_tier_cn") or "诊所/批发高意向买家"
-            lay_lbl = ai_dec.get("chosen_layout_type_cn") or "商业主视觉海报"
-            strat_txt = ai_dec.get("ai_strategy_reason_cn") or "结合四层知识库筛选高客单复购人群。"
-            ev_bullets.append(f"AI 创意拍板【{tier_lbl} × {lay_lbl}】：{strat_txt}")
+        if ai_dec.get("ai_strategy_reason_cn"):
+            ev_bullets.append(ai_dec["ai_strategy_reason_cn"])
         if runs_n >= 0.5:
-            cps_str = f"，实收单均 CPS ${cps_val:.2f}" if cps_val is not None else ""
-            poas_str = f"，现金毛利回报比 (POAS) {poas_val:.2f}x" if poas_val is not None else ""
-            ev_bullets.append(
-                f"{cc} 市场『{slot['hook_tag']}+{slot['selling_point_tag']}』骨架累计结案权重 {runs_n:g} 组（后验胜率 {post_pct}%{cps_str}{poas_str}）。"
-            )
+            cps_str = f" · CPS ${cps_val:.2f}" if cps_val is not None else ""
+            poas_str = f" · POAS {poas_val:.2f}x" if poas_val is not None else ""
+            ev_bullets.append(f"实测 {runs_n:g} 组：胜率 {post_pct}%{cps_str}{poas_str}")
         else:
-            ev_bullets.append(
-                f"{cc} 市场『{slot['hook_tag']}+{slot['selling_point_tag']}』处冷启动探索阶段（分层收缩先验胜率 {post_pct}%，抽样分 {slot['sampled_score']:.3f}）。"
-            )
+            ev_bullets.append(f"冷启动探索：先验胜率 {post_pct}%")
         if matched_vocs:
             top_v = matched_vocs[0]
-            ev_bullets.append(
-                f"叠加 WhatsApp 客服原声 #{top_v['voc_id']}（累计触发 {top_v['hit_count']} 次）：「{top_v['customer_raw_quote'][:60]}」→ 针对性前置回应。"
-            )
-        if float(slot.get("adlib_longevity_boost") or 0.0) > 0 or adlib_30d_cnt > 0:
-            ev_bullets.append(
-                f"外部同行情报库共有 {adlib_30d_cnt} 组存活 >=30 天长寿样本验证该防封门面方向（长寿热度加成 +{float(slot.get('adlib_longevity_boost') or 0.0):.2f}）。"
-            )
-        ev_bullets.append(
-            f"跨站防撞排他锁已避开 {occupied_info['occupied_pairs_count']} 组在投友站/封禁户占用皮相，本单锁定「{skin['camera_angle_cn']} + {skin['scene_carrier_cn']} + {skin['vial_arrangement_cn']}」。"
-        )
+            ev_bullets.append(f"客服原声 ×{top_v['hit_count']}：「{top_v['customer_raw_quote'][:42]}」")
+        if float(slot.get("adlib_longevity_boost") or 0.0) > 0:
+            ev_bullets.append(f"同行长寿验证：{adlib_30d_cnt} 组跑满 30 天+ (+{float(slot['adlib_longevity_boost']):.2f})")
 
+        personal_tip = f"习惯提醒：{pitfall_mems[0]['title_cn']}" if pitfall_mems else ""
         if ai_dec.get("guardrail_note_cn"):
-            combined_guardrail_cn = f"{ai_dec['guardrail_note_cn']} | {buyer_guardrail_cn}"
+            combined_guardrail_cn = ai_dec["guardrail_note_cn"] + (f" · {personal_tip}" if personal_tip else "")
+        elif neg_cases:
+            combined_guardrail_cn = f"避坑：{neg_cases[0]['title_cn']}" + (f" · {personal_tip}" if personal_tip else "")
         else:
-            pitfall_lesson = (
-                f"反面案例警示（{neg_cases[0]['title_cn']}）：{neg_cases[0]['lesson_summary_cn']}"
-                if neg_cases
-                else "实操提醒：海报请突出源头冻干实力、>=99% HPLC COA 与本站真实阶梯价筛除低意向散客，严禁编造后台未配置的百分比假折扣。"
-            )
-            combined_guardrail_cn = f"{pitfall_lesson} | {buyer_guardrail_cn}"
+            combined_guardrail_cn = personal_tip or "促销对齐站内真实阶梯，勿用处方药全称。"
 
         ai_full_prompt = ai_dec.get("image_gen_prompt_en") or ""
         if _is_ai_poster_prompt_safe(ai_full_prompt, max_allowed_pct=max_allowed_pct):
