@@ -218,6 +218,7 @@ def build_buyer_cockpit(
             break
 
     # Phase 4.B.2 (`三不用 #2`): Exclude `LEGACY_UNBOUND` rows missing probe LPV from visit/checkout rate denominators!
+    has_traffic = total_clicks > 0
     bound_or_probed_ads = [
         a
         for a in ads_rows
@@ -227,6 +228,7 @@ def build_buyer_cockpit(
     probe_clicks_denom = sum(int(a["link_clicks"] or 0) for a in bound_or_probed_ads)
     probe_lpv_raw = sum(int(a["landing_page_views"] or 0) for a in bound_or_probed_ads)
     has_probe_funnel_denom = probe_clicks_denom > 0
+    is_legacy_only_traffic = has_traffic and not has_probe_funnel_denom
 
     clean_lpv = min(probe_clicks_denom, probe_lpv_raw) if probe_clicks_denom > 0 else probe_lpv_raw
     ctr_pct = round(total_clicks * 100.0 / total_impr, 2) if total_impr > 0 else 0.0
@@ -235,13 +237,59 @@ def build_buyer_cockpit(
     chk_denom = max(uniq_checkout_users, paid_n)
     chk_to_paid_pct = min(100.0, round(paid_n * 100.0 / chk_denom, 1)) if chk_denom > 0 else 0.0
 
-    benchmarks = [("clicks", 1.8, ctr_pct)]
-    if visit_pct is not None:
-        benchmarks.append(("visits", 75.0, visit_pct))
-    if visit_to_chk_pct is not None:
-        benchmarks.append(("checkouts", 6.5, visit_to_chk_pct))
-    benchmarks.append(("paid", 45.0, chk_to_paid_pct))
-    weakest_key = min(benchmarks, key=lambda x: (x[2] / x[1]) if x[1] > 0 else 1.0)[0] if total_clicks > 0 else "checkouts"
+    weakest_key: str | None = None
+    if has_traffic:
+        benchmarks: list[tuple[str, float, float]] = [("clicks", 1.8, ctr_pct)]
+        if visit_pct is not None:
+            benchmarks.append(("visits", 75.0, visit_pct))
+        if visit_to_chk_pct is not None:
+            benchmarks.append(("checkouts", 6.5, visit_to_chk_pct))
+        if chk_denom > 0:
+            benchmarks.append(("paid", 45.0, chk_to_paid_pct))
+        worst = min(benchmarks, key=lambda x: (x[2] / x[1]) if x[1] > 0 else 1.0)
+        if worst[1] > 0 and (worst[2] / worst[1]) < 1.0:
+            weakest_key = worst[0]
+
+    if not has_traffic:
+        visits_count: int | None = 0
+        visits_rate_label = "暂无数据"
+        visits_bar_pct = 0
+        visits_tip = "当前时间区间暂无广告流量数据，导表同步后自动统计"
+
+        chk_rate_label = "待导流量数据" if uniq_checkout_users > 0 else "暂无数据"
+        chk_bar_pct = 0
+        chk_tip = "当前时间区间暂无广告流量数据，导表同步后自动统计"
+    elif is_legacy_only_traffic:
+        visits_count = None
+        visits_rate_label = "未绑探针（老站基线）"
+        visits_bar_pct = 0
+        visits_tip = "未绑探针（老站基线）：缺失探针不计 0%，不拉低漏斗均值"
+
+        chk_rate_label = "未绑探针（老站基线）"
+        chk_bar_pct = 0
+        chk_tip = "老站基线按实付订单计，缺失探针不计入进站结账率分母"
+    else:
+        visits_count = clean_lpv
+        visits_rate_label = f"洁净进站率 {visit_pct:.1f}%"
+        visits_bar_pct = max(8, min(100, int(round(visit_pct)))) if clean_lpv > 0 else 0
+        visits_tip = (
+            "进站率 <75% 属于链路/斗篷排障信号，严禁盲目砍广告，请先排查落地页加载与斗篷规则"
+            if weakest_key == "visits"
+            else "进站链路正常"
+        )
+
+        if visit_to_chk_pct is not None:
+            chk_rate_label = f"进站结账率 {visit_to_chk_pct:.1f}%"
+            chk_bar_pct = max(8, min(100, int(round(min(100.0, visit_to_chk_pct * 5.0))))) if uniq_checkout_users > 0 else 0
+            chk_tip = (
+                "当前最薄弱环节：进了网站但很少发起结账，建议强化透明阶梯价与质检背书"
+                if weakest_key == "checkouts"
+                else "进站转化健康"
+            )
+        else:
+            chk_rate_label = "暂无进站样本"
+            chk_bar_pct = 0
+            chk_tip = "当前区间尚无有效进站样本，暂不计算进站结账率"
 
     four_step_funnel = [
         {
@@ -249,48 +297,48 @@ def build_buyer_cockpit(
             "title_cn": "1. 广告链接点击",
             "count": total_clicks,
             "unit_cn": "次",
-            "rate_label_cn": f"点击率 {ctr_pct:.2f}%",
-            "bar_pct": 100,
+            "rate_label_cn": f"点击率 {ctr_pct:.2f}%" if total_impr > 0 else "暂无流量数据",
+            "bar_pct": 100 if has_traffic else 0,
             "is_weakest": weakest_key == "clicks",
-            "tip_cn": "点击率偏低说明首图构图或前两行钩子不够吸引人" if weakest_key == "clicks" else "前端吸引力正常",
+            "tip_cn": (
+                "当前时间区间暂无广告流量数据，导表同步后自动统计"
+                if not has_traffic
+                else ("点击率偏低说明首图构图或前两行钩子不够吸引人" if weakest_key == "clicks" else "前端吸引力正常")
+            ),
         },
         {
             "step_key": "visits",
             "title_cn": "2. 成功打开网页（洁净进站率）",
-            "count": clean_lpv if has_probe_funnel_denom else None,
+            "count": visits_count,
             "unit_cn": "人",
-            "rate_label_cn": f"洁净进站率 {visit_pct:.1f}%" if visit_pct is not None else "未绑探针（老站基线）",
-            "bar_pct": max(8, min(100, int(round(visit_pct)))) if visit_pct is not None else 12,
+            "rate_label_cn": visits_rate_label,
+            "bar_pct": visits_bar_pct,
             "is_weakest": weakest_key == "visits",
-            "tip_cn": (
-                "未绑探针（老站基线）：缺失探针不计 0%，不拉低漏斗均值"
-                if visit_pct is None
-                else ("进站率 <75% 属于链路/斗篷排障信号，严禁盲目砍广告，请先排查落地页加载与斗篷规则" if weakest_key == "visits" else "进站链路正常")
-            ),
+            "tip_cn": visits_tip,
         },
         {
             "step_key": "checkouts",
             "title_cn": "3. 发起结账人数（进站结账率）",
             "count": uniq_checkout_users,
             "unit_cn": "人",
-            "rate_label_cn": f"进站结账率 {visit_to_chk_pct:.1f}%" if visit_to_chk_pct is not None else "未绑探针（老站基线）",
-            "bar_pct": max(8, min(100, int(round(min(100.0, visit_to_chk_pct * 5.0))))) if visit_to_chk_pct is not None else 12,
+            "rate_label_cn": chk_rate_label,
+            "bar_pct": chk_bar_pct,
             "is_weakest": weakest_key == "checkouts",
-            "tip_cn": (
-                "老站基线按实付订单计，缺失探针不计入进站结账率分母"
-                if visit_to_chk_pct is None
-                else ("当前最薄弱环节：进了网站但很少发起结账，建议强化透明阶梯价与质检背书" if weakest_key == "checkouts" else "进站转化健康")
-            ),
+            "tip_cn": chk_tip,
         },
         {
             "step_key": "paid",
             "title_cn": "4. 实际付款单数（结账付款率）",
             "count": paid_n,
             "unit_cn": "单",
-            "rate_label_cn": f"结账付款率 {chk_to_paid_pct:.1f}%",
-            "bar_pct": max(8, min(100, int(round(chk_to_paid_pct)))),
+            "rate_label_cn": f"结账付款率 {chk_to_paid_pct:.1f}%" if chk_denom > 0 else ("暂无数据" if not has_traffic else "暂无结账样本"),
+            "bar_pct": max(8, min(100, int(round(chk_to_paid_pct)))) if paid_n > 0 else 0,
             "is_weakest": weakest_key == "paid",
-            "tip_cn": "结账到付款流失较大，注意核查目标区支付通道承接是否顺畅" if weakest_key == "paid" else "付款承接正常",
+            "tip_cn": (
+                "当前时间区间暂无结账与付款数据"
+                if chk_denom == 0
+                else ("结账到付款流失较大，注意核查目标区支付通道承接是否顺畅" if weakest_key == "paid" else "付款承接正常")
+            ),
         },
     ]
 

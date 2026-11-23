@@ -887,12 +887,15 @@
     // Chart 3: Global 5-Step Funnel Waterfall
     const fSteps = c.chart3_funnel_waterfall || [];
     const maxF = Math.max(1, fSteps[0]?.count || 1);
+    const hasGlobalClicks = Number(fSteps[1]?.count || 0) > 0;
     const funnelHtml = fSteps.map((st, idx) => {
       const cntNum = st.count != null ? Number(st.count) : 0;
-      const pctBar = idx === 0 ? 100 : Math.max(6, Math.min(100, Math.round(Math.log10(cntNum + 1) / Math.log10(maxF + 1) * 100)));
-      const warn = st.rate_from_prev_pct != null && ((idx === 2 && st.rate_from_prev_pct < 60) || (idx === 3 && st.rate_from_prev_pct < 5));
+      const pctBar = cntNum <= 0 ? 0 : (idx === 0 ? 100 : Math.max(6, Math.min(100, Math.round(Math.log10(cntNum + 1) / Math.log10(maxF + 1) * 100))));
+      const warn = cntNum > 0 && st.rate_from_prev_pct != null && ((idx === 2 && st.rate_from_prev_pct < 60) || (idx === 3 && st.rate_from_prev_pct < 5));
       const rateSuffix = idx > 0
-        ? (st.rate_from_prev_pct != null ? `（上步转化 ${st.rate_from_prev_pct}%）` : "（未绑探针·老站基线）")
+        ? (st.rate_from_prev_pct != null
+            ? `（上步转化 ${st.rate_from_prev_pct}%）`
+            : (hasGlobalClicks ? "（未绑探针·老站基线）" : "（暂无数据）"))
         : "";
       return `
         <div class="funnel-row">

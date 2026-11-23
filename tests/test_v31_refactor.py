@@ -216,6 +216,15 @@ def test_v31_3_buyer_cockpit_and_strict_403_isolation(v31_env):
     assert len(cp["four_step_funnel"]) == 4
     assert cp["header"]["user_id"] == "u_gh"
 
+    # Empty-traffic today_pt funnel MUST NOT mislabel 0-click windows as legacy unprobed or mark a red weakest step
+    cp_today = gh.get("/api/me/cockpit?range=today_pt").json()
+    today_clicks = cp_today["four_step_funnel"][0]["count"]
+    if today_clicks == 0:
+        for step in cp_today["four_step_funnel"]:
+            assert not step["is_weakest"], f"Empty-traffic step must not be marked weakest: {step}"
+            assert "未绑探针" not in (step.get("rate_label_cn") or ""), f"0-click window must not claim missing probe: {step}"
+            assert step["bar_pct"] == 0 or (step["step_key"] == "paid" and (step["count"] or 0) > 0)
+
     # Confidential COGS fields MUST NOT leak to BUYER inside cited_orders!
     for act in cp["active_campaign_actions"]:
         for ord_row in act["evidence_trace"].get("cited_orders", []):
