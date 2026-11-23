@@ -175,6 +175,113 @@
     return data;
   }
 
+  // ---- Unified Manual AI Generation Loading Engine (Spinner + Live Elapsed Timer + Card Shimmer Banner) ----
+  function buildAiModalSkeletonHtml(stageTitle = "AI 正在深度推演生成中…", subNote = "正在读取四层进化知识库与站内真值数据，请稍候…") {
+    return `
+      <div class="ai-modal-loader">
+        <div class="ai-work-banner" style="margin-bottom:0;">
+          <div class="ai-work-bar"></div>
+          <div class="ai-work-main">
+            <div class="ai-orbit-spinner"></div>
+            <div>
+              <div class="ai-work-stage" data-ai-modal-stage>${esc(stageTitle)}</div>
+              <div class="ai-work-sub">${esc(subNote)}</div>
+            </div>
+          </div>
+          <span class="ai-work-timer" data-ai-modal-timer>0.0s</span>
+        </div>
+        <div class="ai-skeleton-card">
+          <div class="ai-skeleton-line w-40"></div>
+          <div class="ai-skeleton-line w-95"></div>
+          <div class="ai-skeleton-line w-85"></div>
+        </div>
+        <div class="ai-skeleton-card">
+          <div class="ai-skeleton-line w-65"></div>
+          <div class="ai-skeleton-line w-95"></div>
+          <div class="ai-skeleton-line w-65"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function withAiLoading(triggerEl, opts, asyncFn) {
+    const cfg = typeof opts === "string" ? { label: opts } : (opts || {});
+    const btnLabel = cfg.label || "AI 生成中…";
+    const stages = Array.isArray(cfg.stages) && cfg.stages.length
+      ? cfg.stages
+      : [btnLabel, "大模型正在结合四层知识库推演…", "正在校验业务红线与结构化输出…"];
+    const subHint = cfg.subHint || "请勿重复点击，完成后界面将自动刷新";
+    const btn = triggerEl && triggerEl.tagName ? triggerEl : null;
+    if (btn && btn.dataset.aiBusy === "1") return;
+
+    const origHtml = btn ? btn.innerHTML : "";
+    const origDisabled = btn ? btn.disabled : false;
+    let bannerEl = null;
+
+    if (btn) {
+      btn.dataset.aiBusy = "1";
+      btn.disabled = true;
+      btn.classList.add("is-ai-loading");
+      btn.innerHTML = `<span class="ai-spin-ring"></span><span data-ai-btn-txt>${esc(btnLabel)}</span><span class="ai-elapsed-chip" data-ai-btn-sec>0.0s</span>`;
+    }
+
+    const hostCard = cfg.bannerHost !== false
+      ? (cfg.bannerHost || (btn ? btn.closest(".stage-box, .recessed-box, form") : null))
+      : null;
+    if (hostCard && !hostCard.querySelector(":scope > .ai-work-banner")) {
+      bannerEl = document.createElement("div");
+      bannerEl.className = "ai-work-banner";
+      bannerEl.innerHTML = `
+        <div class="ai-work-bar"></div>
+        <div class="ai-work-main">
+          <div class="ai-orbit-spinner"></div>
+          <div>
+            <div class="ai-work-stage" data-ai-stage-txt>${esc(stages[0])}</div>
+            <div class="ai-work-sub">${esc(subHint)}</div>
+          </div>
+        </div>
+        <span class="ai-work-timer" data-ai-banner-sec>0.0s</span>
+      `;
+      hostCard.insertBefore(bannerEl, hostCard.firstChild);
+    }
+
+    const t0 = performance.now();
+    const timerId = setInterval(() => {
+      const elapsed = (performance.now() - t0) / 1000;
+      const secTxt = `${elapsed.toFixed(1)}s`;
+      if (btn) {
+        const chip = btn.querySelector("[data-ai-btn-sec]");
+        if (chip) chip.textContent = secTxt;
+      }
+      if (bannerEl) {
+        const tEl = bannerEl.querySelector("[data-ai-banner-sec]");
+        if (tEl) tEl.textContent = secTxt;
+        const stEl = bannerEl.querySelector("[data-ai-stage-txt]");
+        if (stEl && stages.length > 1) {
+          const idx = elapsed < 3.2 ? 0 : (elapsed < 8.5 ? Math.min(1, stages.length - 1) : Math.min(2, stages.length - 1));
+          stEl.textContent = stages[idx];
+        }
+      }
+    }, 100);
+
+    try {
+      return await asyncFn();
+    } finally {
+      clearInterval(timerId);
+      if (bannerEl && bannerEl.parentNode) {
+        bannerEl.remove();
+      }
+      if (btn) {
+        delete btn.dataset.aiBusy;
+        if (document.body.contains(btn)) {
+          btn.classList.remove("is-ai-loading");
+          btn.disabled = origDisabled;
+          btn.innerHTML = origHtml;
+        }
+      }
+    }
+  }
+
   function registerEvidence(trace) {
     if (!trace) return "";
     const id = "ev_" + (++STATE.evidenceSeq);
@@ -1135,16 +1242,26 @@
     }
     main.querySelectorAll("[data-gen-rpt]").forEach(btn => {
       btn.addEventListener("click", async () => {
+        const rptName = btn.dataset.genRpt === "MONTHLY" ? "月报" : (btn.dataset.genRpt === "WEEKLY" ? "周报" : "日报");
         try {
-          await api("/api/reports/generate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ user_id: h.user_id, report_type: btn.dataset.genRpt }),
+          await withAiLoading(btn, {
+            label: `AI 生成${rptName}中`,
+            stages: [
+              `正在汇总 SQL 实盘准账与历史待办兑现率…`,
+              `Gemini 正在撰写${rptName}归因诊断与改进清单…`,
+              `正在落盘归档并刷新个人看板…`,
+            ],
+          }, async () => {
+            await api("/api/reports/generate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ user_id: h.user_id, report_type: btn.dataset.genRpt }),
+            });
+            toast("AI 报告已按 SQL 准账最新数据重算生成");
+            const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+            STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
+            renderBuyerCockpit();
           });
-          toast("AI 报告已按 SQL 准账最新数据重算生成");
-          const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
-          STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
-          renderBuyerCockpit();
         } catch (err) { toast(err.message); }
       });
     });
@@ -1212,21 +1329,26 @@
       btn.addEventListener("click", async () => {
         const sid = btn.dataset.regenBattlePlan;
         if (!sid || btn.disabled) return;
-        const origHtml = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = "⏳ AI 深度推演中（约15~30秒）…";
         try {
-          await api("/api/battle-plan/generate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ site_id: sid, force: true }),
+          await withAiLoading(btn, {
+            label: "AI 推演方案中",
+            stages: [
+              `正在读取四层进化知识库与 ${sid} 今日瞬时盘面…`,
+              `正在锁定跨站排他 80/20 防撞处方槽位…`,
+              `Gemini 4 首席操盘官正在拍板预算分仓与建组指令…`,
+            ],
+            subHint: "综合 L2 经验贝叶斯后验、Cash POAS 与跨站机位排他锁实时推演",
+          }, async () => {
+            await api("/api/battle-plan/generate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ site_id: sid, force: true }),
+            });
+            await refreshWorkbenchData();
+            toast("AI 首席操盘官已完成今日预算与图文作战方案拍板");
+            renderActiveTab();
           });
-          await refreshWorkbenchData();
-          toast("AI 首席操盘官已完成今日预算与图文作战方案拍板");
-          renderActiveTab();
         } catch (err) {
-          btn.disabled = false;
-          btn.innerHTML = origHtml;
           toast("重算失败：" + err.message);
         }
       });
@@ -1773,20 +1895,30 @@
 
     document.getElementById("form-creative-lab").addEventListener("submit", async e => {
       e.preventDefault();
-      const fd = new FormData(e.target);
+      const formTarget = e.target;
+      const fd = new FormData(formTarget);
       fd.set("scene_mode", STATE.labMode);
-      const subBtn = e.target.querySelector('button[type="submit"]');
-      if (subBtn) { subBtn.disabled = true; subBtn.textContent = "正在比对同行真图并识别画面元素…"; }
+      const subBtn = formTarget.querySelector('button[type="submit"]');
       try {
-        const data = await api("/api/creative-lab/analyze", { method: "POST", body: fd });
-        STATE.labLastResult = data;
-        const h = await api("/api/creative-lab/history");
-        STATE.labHistory = h.history || [];
-        toast("解析完成：已标出对错元素、同行真图比对与 AI 改图指令");
-        renderCreativeLab();
+        await withAiLoading(subBtn, {
+          label: "AI 审图拆解中",
+          bannerHost: formTarget,
+          stages: [
+            "正在提取上传图片 pHash 与视觉构图特征…",
+            "正在检索外部同行长寿真图进行同品类对照…",
+            "Gemini 多模态正在拆解优劣元素并撰写改图指令…",
+          ],
+          subHint: "多模态高清切片审图约需 5~15 秒，请稍候",
+        }, async () => {
+          const data = await api("/api/creative-lab/analyze", { method: "POST", body: fd });
+          STATE.labLastResult = data;
+          const h = await api("/api/creative-lab/history");
+          STATE.labHistory = h.history || [];
+          toast("解析完成：已标出对错元素、同行真图比对与 AI 改图指令");
+          renderCreativeLab();
+        });
       } catch (err) {
         toast("解析失败：" + err.message);
-        if (subBtn) { subBtn.disabled = false; subBtn.textContent = "开始比对同行素材并生成改图方案"; }
       }
     });
 
@@ -2646,12 +2778,15 @@
 
     const formEl = document.getElementById("form-pre-audit");
     const autoInp = document.getElementById("hid-auto-issue");
+    let activeAuditBtn = document.getElementById("btn-submit-direct-issue");
 
-    document.getElementById("btn-submit-audit-only")?.addEventListener("click", () => {
+    document.getElementById("btn-submit-audit-only")?.addEventListener("click", e => {
+      activeAuditBtn = e.currentTarget;
       if (autoInp) autoInp.value = "0";
       formEl?.requestSubmit();
     });
-    document.getElementById("btn-submit-direct-issue")?.addEventListener("click", () => {
+    document.getElementById("btn-submit-direct-issue")?.addEventListener("click", e => {
+      activeAuditBtn = e.currentTarget;
       if (autoInp) autoInp.value = "1";
     });
 
@@ -2682,21 +2817,31 @@
         l1_target_tier: String(fd.get("l1_target_tier") || ""),
         concept_id: String(fd.get("concept_id") || ""),
       };
-      toast(wantAuto ? "正在过 3 秒红线体检并向独立站申请投放链接…" : "正在运行图文合规预审…");
+      const triggerBtn = activeAuditBtn || formEl.querySelector('button[type="submit"]');
       try {
-        const res = await api("/api/creatives/pre-audit", { method: "POST", body: fd });
-        STATE.linkDraftAudit = res;
-        if (res.issued_result) {
-          STATE.linkIssuedResult = res.issued_result;
-          if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
-          await refreshWorkbenchData();
-          toast(`已生成独立站投放链接：${res.issued_result.store_cr_code}`);
-        } else {
-          STATE.linkIssuedResult = null;
-          if (res.verdict === "HARD_GATE_BLOCK") toast("触发封号/撞图红线拦截，请修改后重试");
-        }
-        if (autoInp) autoInp.value = "1";
-        renderIssueLinkPage();
+        await withAiLoading(triggerBtn, {
+          label: wantAuto ? "AI 预审并签发链接中" : "AI 合规预审中",
+          bannerHost: formEl,
+          stages: [
+            "正在核验跨站加框/镜像/贴标防关联多维哈希门禁…",
+            "AI 合规与打分引擎正在扫描禁词、假折扣与站内真实满减…",
+            wantAuto ? "体检通过，正在向独立站签发专属 ?cr=Cxxxx 追踪链接…" : "正在输出图文合规诊断与改优建议…",
+          ],
+        }, async () => {
+          const res = await api("/api/creatives/pre-audit", { method: "POST", body: fd });
+          STATE.linkDraftAudit = res;
+          if (res.issued_result) {
+            STATE.linkIssuedResult = res.issued_result;
+            if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
+            await refreshWorkbenchData();
+            toast(`已生成独立站投放链接：${res.issued_result.store_cr_code}`);
+          } else {
+            STATE.linkIssuedResult = null;
+            if (res.verdict === "HARD_GATE_BLOCK") toast("触发封号/撞图红线拦截，请修改后重试");
+          }
+          if (autoInp) autoInp.value = "1";
+          renderIssueLinkPage();
+        });
       } catch (err) {
         if (autoInp) autoInp.value = "1";
         toast("生成失败：" + err.message);
@@ -2709,30 +2854,37 @@
         e.preventDefault();
         const fd = new FormData(e.target);
         const p = STATE.linkPrefill || {};
+        const cfBtn = cf.querySelector('button[type="submit"]');
         try {
-          STATE.linkIssuedResult = await api("/api/creatives/confirm-link", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              draft_cr_id: STATE.linkDraftAudit.draft_cr_id,
-              use_exploration_bypass: Boolean(fd.get("use_exploration_bypass")),
-              overrides: {
-                hook_tag: p.hook_tag || undefined,
-                format_tag: p.format_tag || undefined,
-                selling_point_tag: p.selling_point_tag || undefined,
-                lang_tag: p.lang_tag,
-                landing_url: p.landing_url || undefined,
-                lp_ver: p.lp_ver || undefined,
-                remark: p.store_remark || undefined,
-                from_ad_id: p.from_ad_id || undefined,
-                call_to_action: p.call_to_action || "SHOP_NOW",
-              },
-            }),
+          await withAiLoading(cfBtn, {
+            label: "正在签发专属链接",
+            bannerHost: cf,
+            stages: ["正在向独立站登记 Cxxxx 探针与免死探索签配置…"],
+          }, async () => {
+            STATE.linkIssuedResult = await api("/api/creatives/confirm-link", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                draft_cr_id: STATE.linkDraftAudit.draft_cr_id,
+                use_exploration_bypass: Boolean(fd.get("use_exploration_bypass")),
+                overrides: {
+                  hook_tag: p.hook_tag || undefined,
+                  format_tag: p.format_tag || undefined,
+                  selling_point_tag: p.selling_point_tag || undefined,
+                  lang_tag: p.lang_tag,
+                  landing_url: p.landing_url || undefined,
+                  lp_ver: p.lp_ver || undefined,
+                  remark: p.store_remark || undefined,
+                  from_ad_id: p.from_ad_id || undefined,
+                  call_to_action: p.call_to_action || "SHOP_NOW",
+                },
+              }),
+            });
+            if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
+            await refreshWorkbenchData();
+            toast(`已签发专属追踪链接：${STATE.linkIssuedResult.store_cr_code}`);
+            renderIssueLinkPage();
           });
-          if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
-          await refreshWorkbenchData();
-          toast(`已签发专属追踪链接：${STATE.linkIssuedResult.store_cr_code}`);
-          renderIssueLinkPage();
         } catch (err) { toast("领链失败：" + err.message); }
       });
     }
@@ -3286,16 +3438,33 @@
     });
   }
 
-  async function openAiRemixPrescriptionsModal(crId) {
-    openModal(`各站差异化裂变处方 · ${crId}`, `
-      <div class="recessed-box small muted">正在读取原图核心要素并按各站品牌生成错位改图处方，请稍候…</div>
-    `);
+  async function openAiRemixPrescriptionsModal(crId, triggerBtn = null) {
+    openModal(
+      `各站差异化裂变处方 · ${crId}`,
+      buildAiModalSkeletonHtml(
+        "正在拆解种子赢家基因并生成跨站错峰裂变处方…",
+        "AI 正在按各在投站点品牌、在售高毛利 SKU 与排他机位自动重写指令与文案"
+      )
+    );
+    const modalStart = performance.now();
+    const modalTick = setInterval(() => {
+      const elapsed = (performance.now() - modalStart) / 1000;
+      const tNode = document.querySelector("#modal-body [data-ai-modal-timer]");
+      const sNode = document.querySelector("#modal-body [data-ai-modal-stage]");
+      if (tNode) tNode.textContent = `${elapsed.toFixed(1)}s`;
+      if (sNode && elapsed > 3.5) {
+        sNode.textContent = "Gemini 正在为各独立站分配不撞车的机位载体与合规英文文案…";
+      }
+    }, 100);
     try {
-      const res = await api("/api/horse-race/ai-remix-prescriptions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ seed_global_cr_id: crId }),
-      });
+      const res = await withAiLoading(triggerBtn, { label: "AI 裂变中", bannerHost: false }, () =>
+        api("/api/horse-race/ai-remix-prescriptions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ seed_global_cr_id: crId }),
+        })
+      );
+      clearInterval(modalTick);
       const dnaHtml = (res.core_winning_dna || []).map(d => `<div class="small" style="padding:2px 0;">• ${esc(d)}</div>`).join("");
       const cardsHtml = (res.prescriptions || []).map((p, idx) => `
         <div class="recessed-box" style="gap:8px;">
@@ -3341,6 +3510,7 @@
         btn.addEventListener("click", () => copyText(btn.dataset.rxCopy || ""));
       });
     } catch (err) {
+      clearInterval(modalTick);
       const bodyEl = document.getElementById("modal-body");
       if (bodyEl) {
         bodyEl.innerHTML = `<div class="banner-err small">生成裂变处方失败：${esc(err.message)}</div>`;
@@ -3455,7 +3625,7 @@
     });
 
     container.querySelectorAll("[data-hr-ai-remix]").forEach(btn => {
-      btn.addEventListener("click", () => openAiRemixPrescriptionsModal(btn.dataset.hrAiRemix));
+      btn.addEventListener("click", () => openAiRemixPrescriptionsModal(btn.dataset.hrAiRemix, btn));
     });
 
     container.querySelectorAll("[data-hr-promote]").forEach(btn => {
@@ -3923,37 +4093,47 @@
 
     document.getElementById("btn-intel-refresh-summary")?.addEventListener("click", async e => {
       const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = "生成总结中…";
       try {
-        await api("/api/intel/synthesize", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ min_days: 3, save_to_memory: false }),
+        await withAiLoading(btn, {
+          label: "AI 提炼趋势中",
+          stages: [
+            "正在聚合全球长寿同行创意簇与承接链路分布…",
+            "Gemini 正在提炼 4 条核心选品与视觉过审打法…",
+          ],
+        }, async () => {
+          await api("/api/intel/synthesize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ min_days: 3, save_to_memory: false }),
+          });
+          await reloadGallery();
+          toast("已刷新外部大盘视觉流派与过审打法总结");
         });
-        await reloadGallery();
-        toast("已刷新外部大盘视觉流派与过审打法总结");
       } catch (err) {
-        btn.disabled = false;
-        btn.textContent = "🧠 刷新 AI 趋势洞察";
         toast(err.message);
       }
     });
 
     document.getElementById("btn-intel-pin-memory")?.addEventListener("click", async e => {
       const btn = e.currentTarget;
-      btn.disabled = true;
       try {
-        await api("/api/intel/synthesize", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ min_days: 3, save_to_memory: true }),
+        await withAiLoading(btn, {
+          label: "AI 沉淀记忆中",
+          stages: [
+            "正在提炼高置信外部趋势并写入团队长期记忆库…",
+            "正在同步刷新工作台知识上下文…",
+          ],
+        }, async () => {
+          await api("/api/intel/synthesize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ min_days: 3, save_to_memory: true }),
+          });
+          await refreshWorkbenchData();
+          await reloadGallery();
+          toast("已将最新外部同行趋势沉淀至主管全局记忆库");
         });
-        await refreshWorkbenchData();
-        await reloadGallery();
-        toast("已将最新外部同行趋势沉淀至主管全局记忆库");
       } catch (err) { toast(err.message); }
-      finally { btn.disabled = false; }
     });
   }
 
@@ -4112,42 +4292,51 @@
 
     document.getElementById("btn-tech-run-now").addEventListener("click", async e => {
       const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = "已启动后台采集…";
       try {
-        const r = await api("/api/tech/scrapers/run", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ async_bg: true }),
+        await withAiLoading(btn, {
+          label: "启动采集与 AI 打标中",
+          stages: [
+            "正在拉取全球同行广告流并执行 pHash 归并去重…",
+            "正在调度多模态模型对新增原图进行视觉打标…",
+          ],
+        }, async () => {
+          const r = await api("/api/tech/scrapers/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ async_bg: true }),
+          });
+          toast(r.note || "采集任务已启动，可点【刷新状态】查看实时进度");
+          setTimeout(async () => {
+            if (STATE.activeTab === "tech_scrapers") {
+              STATE.techOverview = await api("/api/tech/overview");
+              renderTechScrapers();
+            }
+          }, 2500);
         });
-        toast(r.note || "采集任务已启动，可点【刷新状态】查看实时进度");
-        setTimeout(async () => {
-          if (STATE.activeTab === "tech_scrapers") {
-            STATE.techOverview = await api("/api/tech/overview");
-            renderTechScrapers();
-          }
-        }, 2500);
       } catch (err) {
-        btn.disabled = false;
-        btn.textContent = "⚡ 立即执行一轮采集 → 去重 → AI 打标";
         toast(err.message);
       }
     });
 
-    document.getElementById("btn-tech-test-scraper").addEventListener("click", async () => {
+    document.getElementById("btn-tech-test-scraper").addEventListener("click", async e => {
+      const btn = e.currentTarget;
       const prov = document.getElementById("sel-tech-def-prov").value;
-      toast(`正在测试 ${prov} 通道单条拉取连通性…`);
       try {
-        const r = await api("/api/tech/scrapers/test", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ provider: prov, keyword: "Lyophilized Peptides", country: "US" }),
+        await withAiLoading(btn, {
+          label: `测试 ${prov} 连通中`,
+          stages: [`正在测试 ${prov} 通道单条拉取连通性与响应延迟…`],
+        }, async () => {
+          const r = await api("/api/tech/scrapers/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ provider: prov, keyword: "Lyophilized Peptides", country: "US" }),
+          });
+          if (r.ok) {
+            toast(`连通正常 (${r.provider}) · 延迟 ${r.latency_ms}ms · 返回 ${r.fetched_count} 条样本`);
+          } else {
+            toast(`连通失败 (${r.provider})：${r.error}`);
+          }
         });
-        if (r.ok) {
-          toast(`连通正常 (${r.provider}) · 延迟 ${r.latency_ms}ms · 返回 ${r.fetched_count} 条样本`);
-        } else {
-          toast(`连通失败 (${r.provider})：${r.error}`);
-        }
       } catch (err) { toast(err.message); }
     });
 
@@ -4300,12 +4489,18 @@
       } catch (err) { toast(err.message); }
     });
 
-    document.getElementById("btn-tech-test-ai").addEventListener("click", async () => {
+    document.getElementById("btn-tech-test-ai").addEventListener("click", async e => {
+      const btn = e.currentTarget;
       const body = Object.fromEntries(new FormData(document.getElementById("form-tech-llm")).entries());
-      toast("正在呼叫大模型接口实测延迟…");
       try {
-        const r = await api("/api/ai/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-        toast(r.ok ? `连通成功：${r.model} · 延迟 ${r.latency_ms}ms` : `连通失败：${r.error || "未知错误"}`);
+        await withAiLoading(btn, {
+          label: "实测 AI 连通中",
+          bannerHost: document.getElementById("form-tech-llm"),
+          stages: ["正在向大模型网关发起真实推理握手并实测首包延迟…"],
+        }, async () => {
+          const r = await api("/api/ai/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          toast(r.ok ? `连通成功：${r.model} · 延迟 ${r.latency_ms}ms` : `连通失败：${r.error || "未知错误"}`);
+        });
       } catch (err) { toast(err.message); }
     });
   }
@@ -4481,13 +4676,13 @@
   // =========================================================================
   // PROTOTYPE 1: 主动复盘分析 + 本地 SQLite 双螺旋持久记忆 + 成长诊断
   // =========================================================================
-  async function runStreamingReviewTurn({ question, preset_key, labelHint, forceNewSession, isAdminView }) {
+  async function runStreamingReviewTurn({ question, preset_key, labelHint, forceNewSession, isAdminView, triggerEl }) {
     const streamEl = document.getElementById("review-chat-stream");
     const askInput = document.querySelector('#form-review-ask input[name="question"]');
     const submitBtn = document.querySelector('#form-review-ask button[type="submit"]');
     const displayQ = question || labelHint || "正在发起实盘诊断…";
 
-    // 1. Optimistic UI at 0ms — zero stateless freeze!
+    // 1. Optimistic UI at 0ms — animated orbital spinner + shimmer skeleton bars!
     if (streamEl) {
       const emptyHint = streamEl.querySelector(".recessed-box");
       if (emptyHint) emptyHint.remove();
@@ -4499,11 +4694,15 @@
       const aiDiv = document.createElement("div");
       aiDiv.className = "msg-ai";
       aiDiv.innerHTML = `
-        <div class="ai-live-status">
-          <span class="pulse-dot"></span>
+        <div class="ai-live-status" style="display:flex; align-items:center; gap:8px;">
+          <span class="ai-orbit-spinner" style="width:18px; height:18px;"></span>
           <span id="live-stage-txt">正在挂载实盘账本、14维访客画像与本地持久记忆… (0.0s)</span>
         </div>
-        <div id="live-stream-md" class="small muted">等待首字输出…</div>
+        <div id="live-stream-md" style="display:flex; flex-direction:column; gap:7px; padding-top:6px;">
+          <div class="ai-skeleton-line w-65"></div>
+          <div class="ai-skeleton-line w-95"></div>
+          <div class="ai-skeleton-line w-85"></div>
+        </div>
       `;
       streamEl.appendChild(aiDiv);
       streamEl.scrollTop = streamEl.scrollHeight;
@@ -4511,7 +4710,13 @@
     if (askInput) askInput.value = "";
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = "流式分析中…";
+      submitBtn.classList.add("is-ai-loading");
+      submitBtn.innerHTML = `<span class="ai-spin-ring"></span><span>流式分析中…</span>`;
+    }
+    if (triggerEl && triggerEl !== submitBtn && triggerEl.tagName) {
+      triggerEl.disabled = true;
+      triggerEl.classList.add("is-ai-loading");
+      triggerEl.innerHTML = `<span class="ai-spin-ring"></span><span>${esc(triggerEl.textContent.trim().slice(0, 18))}</span>`;
     }
 
     const t0 = performance.now();
@@ -4573,6 +4778,7 @@
             stagePrefix = "正在实时流式生成结构化结论";
             const mdBox = document.getElementById("live-stream-md");
             if (mdBox) {
+              mdBox.removeAttribute("style");
               mdBox.className = "";
               mdBox.innerHTML = renderSimpleMd(accMd);
               if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
@@ -4907,6 +5113,7 @@
               </div>
               <div class="chip-row">
                 <span class="small muted">未绑专属链接 ${card.wild_unregistered_count} 条 · 日报待办兑现率 ${card.daily_action_fulfillment_pct != null ? card.daily_action_fulfillment_pct + "%" : "暂无记录"}</span>
+                <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-eval-coaching="${esc(card.user_id)}">🔄 AI 重评五维得分</button>
                 ${evidenceBtnHtml(card.evidence_trace)}
               </div>
             </div>
@@ -4952,24 +5159,46 @@
     const prewarmBtn = document.getElementById("btn-prewarm-recs");
     if (prewarmBtn) {
       prewarmBtn.addEventListener("click", async () => {
-        prewarmBtn.disabled = true;
-        prewarmBtn.textContent = "预热中…";
         try {
-          const rec = await api("/api/review/recommendations/prewarm", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ days: 7 }),
+          await withAiLoading(prewarmBtn, {
+            label: "AI 预热推荐中",
+            stages: ["正在后台并行重算预设复盘建议卡片…"],
+          }, async () => {
+            const rec = await api("/api/review/recommendations/prewarm", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ days: 7 }),
+            });
+            STATE.reviewRecommendations = rec;
+            toast("已在后台启动刷新，完成后自动更新");
+            renderReviewAndMemoryHub(isAdminView);
           });
-          STATE.reviewRecommendations = rec;
-          toast("已在后台启动刷新，完成后自动更新");
-          renderReviewAndMemoryHub(isAdminView);
         } catch (err) {
-          prewarmBtn.disabled = false;
-          prewarmBtn.textContent = "刷新推荐";
           toast("刷新失败：" + err.message);
         }
       });
     }
+
+    main.querySelectorAll("[data-eval-coaching]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const targetUid = btn.dataset.evalCoaching;
+        if (!targetUid) return;
+        try {
+          await withAiLoading(btn, {
+            label: "AI 重评五维中",
+            stages: [
+              "正在聚合归因规范度、止损纪律与测试产出数据…",
+              "Gemini 正在重算五维情境评分与可执行改进建议…",
+            ],
+          }, async () => {
+            await api(`/api/coaching/evaluate/${encodeURIComponent(targetUid)}`, { method: "POST" });
+            await refreshWorkbenchData();
+            toast("已完成投手五维能力 AI 实时重评");
+            renderReviewAndMemoryHub(isAdminView);
+          });
+        } catch (err) { toast("重评失败：" + err.message); }
+      });
+    });
 
     const modeSel = document.getElementById("sel-ask-mode");
     if (modeSel) {
@@ -4986,6 +5215,7 @@
           question: q,
           forceNewSession: true,
           isAdminView,
+          triggerEl: btn,
         });
       });
     });
@@ -5096,6 +5326,7 @@
           labelHint: btn.dataset.presetLabel || btn.textContent.trim(),
           forceNewSession: true,
           isAdminView,
+          triggerEl: btn,
         });
       });
     });
@@ -5107,6 +5338,7 @@
           question: btn.dataset.fupQ,
           forceNewSession: false,
           isAdminView,
+          triggerEl: btn,
         });
       });
     });
@@ -5185,6 +5417,7 @@
           question: btn.dataset.dimReview,
           forceNewSession: true,
           isAdminView,
+          triggerEl: btn,
         });
       });
     });
@@ -5967,9 +6200,15 @@
     // SKU Cost / Retail Sheet Upload -> Decoupled Scope + Unified Short/Full Name + CNY/USD Mapping Modal
     document.getElementById("form-sku-upload").addEventListener("submit", async e => {
       e.preventDefault();
-      const fd = new FormData(e.target);
+      const formSku = e.target;
+      const fd = new FormData(formSku);
+      const skuBtn = formSku.querySelector('button[type="submit"]');
       try {
-        const prev = await api("/api/admin/skus/parse-preview", { method: "POST", body: fd });
+        const prev = await withAiLoading(skuBtn, {
+          label: "AI 智能识别表头中",
+          bannerHost: formSku,
+          stages: ["正在解析报价表结构并由 AI 自动映射成本档与售价列…"],
+        }, () => api("/api/admin/skus/parse-preview", { method: "POST", body: fd }));
         STATE.skuPreviewData = prev;
         const m = prev.suggested_mapping || {};
         const initScope = prev.suggested_import_scope || "COST_ONLY";
@@ -6472,19 +6711,25 @@
       const btn = e.currentTarget;
       const sid = btn.dataset.siteId || siteId;
       if (!sid) return;
-      btn.disabled = true;
-      toast("正在从四层知识库抽取 80/20 跨站防撞处方单…");
       try {
-        STATE.rxBundle = await api("/api/recommendations/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ site_id: sid, country_code: STATE.rxCountry || "US", batch_size: 4 }),
+        await withAiLoading(btn, {
+          label: "AI 生成 80/20 处方中",
+          stages: [
+            "正在扫描全队在投机位排他锁与封禁死户高危皮相…",
+            "正在执行 80% 稳健赢家 + 20% 探索钩子分层贝叶斯抽样…",
+            "正在生成不撞车生图指令与本地化三槽位合规文案…",
+          ],
+        }, async () => {
+          STATE.rxBundle = await api("/api/recommendations/generate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ site_id: sid, country_code: STATE.rxCountry || "US", batch_size: 4 }),
+          });
+          toast(`已生成 ${STATE.rxBundle.batch_size} 张跨站防撞处方单（避让占用皮相 ${STATE.rxBundle.occupied_pairs_avoided_count} 组）`);
+          rerenderFn();
         });
-        toast(`已生成 ${STATE.rxBundle.batch_size} 张跨站防撞处方单（避让占用皮相 ${STATE.rxBundle.occupied_pairs_avoided_count} 组）`);
-        rerenderFn();
       } catch (err) {
         toast("生成处方失败：" + err.message);
-        btn.disabled = false;
       }
     });
 
@@ -6526,23 +6771,43 @@
 
     root.querySelector("#form-voc-quick")?.addEventListener("submit", async e => {
       e.preventDefault();
-      const body = Object.fromEntries(new FormData(e.target).entries());
+      const qForm = e.target;
+      const qBtn = qForm.querySelector('button[type="submit"]');
+      const body = Object.fromEntries(new FormData(qForm).entries());
       try {
-        await api("/api/voc/quick-tag", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-        STATE.vocData = await api("/api/voc/insights");
-        toast("客户原声已脱敏入库，对应国家探索槽位权重已同步刷新");
-        rerenderFn();
+        await withAiLoading(qBtn, {
+          label: "脱敏入库并刷新权重中",
+          bannerHost: qForm,
+          stages: ["正在执行正则隐私脱敏并刷新对应国家探索槽位加成…"],
+        }, async () => {
+          await api("/api/voc/quick-tag", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          STATE.vocData = await api("/api/voc/insights");
+          toast("客户原声已脱敏入库，对应国家探索槽位权重已同步刷新");
+          rerenderFn();
+        });
       } catch (err) { toast("录入失败：" + err.message); }
     });
 
     root.querySelector("#form-voc-batch")?.addEventListener("submit", async e => {
       e.preventDefault();
-      const body = Object.fromEntries(new FormData(e.target).entries());
+      const bForm = e.target;
+      const bBtn = bForm.querySelector('button[type="submit"]');
+      const body = Object.fromEntries(new FormData(bForm).entries());
       try {
-        const res = await api("/api/voc/batch-extract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-        STATE.vocData = await api("/api/voc/insights");
-        toast(`批量脱敏提炼完成：新增 ${res.inserted_count} 条客户异议金矿`);
-        rerenderFn();
+        await withAiLoading(bBtn, {
+          label: "AI 脱敏提炼中",
+          bannerHost: bForm,
+          stages: [
+            "正在本地抹除客户邮箱、电话与西语/英语街道地址…",
+            "Gemini 正在提炼高频成交抗拒点与本地化转化钩子…",
+            "正在更新 L2 探索加成并刷新原声金矿…",
+          ],
+        }, async () => {
+          const res = await api("/api/voc/batch-extract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          STATE.vocData = await api("/api/voc/insights");
+          toast(`批量脱敏提炼完成：新增 ${res.inserted_count} 条客户异议金矿`);
+          rerenderFn();
+        });
       } catch (err) { toast("提炼失败：" + err.message); }
     });
 
@@ -6763,22 +7028,33 @@
       renderAdminKnowledgeVault();
     });
 
-    document.getElementById("btn-kv-stage-sync")?.addEventListener("click", async () => {
+    document.getElementById("btn-kv-stage-sync")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
       try {
-        const res = await api("/api/knowledge/stage-weekly-sync", { method: "POST" });
-        STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
-        toast(`已生成同步预览 ${res.batch_id}：结案 ${res.settled_creatives_cnt} 组 · 死户免责剔除 ${res.censored_early_ban_cnt} 组`);
-        renderAdminKnowledgeVault();
+        await withAiLoading(btn, {
+          label: "校准预演计算中",
+          stages: [
+            "正在扫描 T+72h 结案样本与封禁户未满初筛免责名单…",
+            "正在重算三层经验贝叶斯后验与现金毛利回报比 POAS…",
+          ],
+        }, async () => {
+          const res = await api("/api/knowledge/stage-weekly-sync", { method: "POST" });
+          STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
+          toast(`已生成同步预览 ${res.batch_id}：结案 ${res.settled_creatives_cnt} 组 · 死户免责剔除 ${res.censored_early_ban_cnt} 组`);
+          renderAdminKnowledgeVault();
+        });
       } catch (err) { toast(err.message); }
     });
 
     main.querySelectorAll("[data-kv-apply]").forEach(btn => {
       btn.addEventListener("click", async () => {
         try {
-          await api(`/api/knowledge/batches/${encodeURIComponent(btn.dataset.kvApply)}/apply`, { method: "POST" });
-          STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
-          toast("知识库周度批次已正式生效写入！");
-          renderAdminKnowledgeVault();
+          await withAiLoading(btn, { label: "写入知识库中", stages: ["正在原子写入 L2 槽位后验与 L3 反差案例库…"] }, async () => {
+            await api(`/api/knowledge/batches/${encodeURIComponent(btn.dataset.kvApply)}/apply`, { method: "POST" });
+            STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
+            toast("知识库周度批次已正式生效写入！");
+            renderAdminKnowledgeVault();
+          });
         } catch (err) { toast(err.message); }
       });
     });
@@ -6786,10 +7062,12 @@
     main.querySelectorAll("[data-kv-rollback]").forEach(btn => {
       btn.addEventListener("click", async () => {
         try {
-          await api(`/api/knowledge/batches/${encodeURIComponent(btn.dataset.kvRollback)}/rollback`, { method: "POST" });
-          STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
-          toast("已一键无损回滚至上一版本知识库快照！");
-          renderAdminKnowledgeVault();
+          await withAiLoading(btn, { label: "无损回滚中", stages: ["正在还原上一版本后验权重与案例快照…"] }, async () => {
+            await api(`/api/knowledge/batches/${encodeURIComponent(btn.dataset.kvRollback)}/rollback`, { method: "POST" });
+            STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry)}`);
+            toast("已一键无损回滚至上一版本知识库快照！");
+            renderAdminKnowledgeVault();
+          });
         } catch (err) { toast(err.message); }
       });
     });
