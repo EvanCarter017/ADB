@@ -86,7 +86,7 @@ def test_1_topology_auditor_zero_islands_and_tech_desensitization(topo_env):
 
     assert topo["ok"] is True
     assert topo["healthy"] is True, f"Topology unhealthy: {json.dumps(topo, ensure_ascii=False, indent=2)}"
-    assert topo["active_tables_count"] == 36
+    assert topo["active_tables_count"] == 40
     assert "cross_site_clone_workorders" in topo["retired_tables_absent"]
     assert topo["retired_dead_tables_purged"] is True
     assert topo["retired_dual_engines_purged"] is True
@@ -109,7 +109,7 @@ def test_1_topology_auditor_zero_islands_and_tech_desensitization(topo_env):
     adm_topo = admin.get("/api/admin/topology-audit")
     assert adm_topo.status_code == 200
     assert adm_topo.json()["healthy"] is True
-    assert adm_topo.json()["active_tables_count"] == 36
+    assert adm_topo.json()["active_tables_count"] == 40
 
 
 def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env, monkeypatch):
@@ -210,6 +210,9 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
     # runs `/api/creative-lab/analyze` -> gets side-by-side `peer_benchmarks` + `lab_analysis_id`
     # -> issues link with ZERO image re-upload!
     # -------------------------------------------------------------------------
+    # Star the peer creative so the buyer can explicitly select it as manual comparison benchmark (V4 On-Demand Peer Selection)
+    assert gh.post("/api/adlib/favorites/save", json={"id": intel_id, "folder": "默认收藏"}).status_code == 200
+
     fresh_shot_bytes = _make_distinct_image(313)
     lab_res = gh.post(
         "/api/creative-lab/analyze",
@@ -217,6 +220,7 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
             "scene_mode": "PRE_LAUNCH_DRAFT",
             "site_id": "s0008",
             "target_country": "US",
+            "selected_intel_ids_json": json.dumps([intel_id]),
             "primary_text": "Direct US warehouse dispatch for RT40 & NAD100 10-vial kits. >=99% HPLC batch COA verified, cold-chain packed with tiered clinic wholesale pricing.",
             "headline_text": "RT40 & NAD100 10-Vial Kits · >=99% COA",
             "description_text": "US Cold-Chain · Tiered Clinic Wholesale",
@@ -282,9 +286,10 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
         "报告开始日期,报告结束日期,广告系列名称,广告组名称,广告名称,广告编号,国家/地区,已花费金额 (USD),展示次数,链接点击量,落地页浏览量,网站购物\n"
         f"{today_pt},{today_pt},ABO_S0008_TEST,SET_01_{cr_code},{ad_name},{ad_id},US,42.00,1850,28,26,1\n"
     )
+    assert gh.post("/api/ad-accounts/FS_TOPO_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     csv_up = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_TOPO_01", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("s0008_daily.csv", csv_text.encode("utf-8"), "text/csv")},
     )
     assert csv_up.status_code == 200, csv_up.text

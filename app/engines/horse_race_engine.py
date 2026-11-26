@@ -44,7 +44,7 @@ from ..config.dynamic_registry import (
 )
 from ..ingestors.store_sync import is_bot_or_datacenter_visit
 from ..utils.image_hash import compute_bytes_md5_and_phash, phash_similarity, resolve_creative_media_urls
-from ..utils.tz_clock import account_day_utc_window, is_legacy_plus8_timezone, today_pt_str
+from ..utils.tz_clock import account_day_utc_window, expand_store_daily_end_date, is_legacy_plus8_timezone, today_pt_str
 from .evidence_builder import (
     build_cited_ads,
     build_cited_orders,
@@ -374,7 +374,7 @@ def compute_visitor_sa_by_creative(
                 "office_flagship_pct": None,
                 "catalog_dwell_pct": None,
                 "persona_status": "PENDING_PROBE",
-                "persona_badge_cn": "画像待接入 (默认50分)",
+                "persona_badge_cn": "",
             }
             continue
 
@@ -550,6 +550,7 @@ def _extract_store_bridge_truth_for_creative(
         "sales_usd": 0.0,
     }
     if cv.get("store_daily_truth_json") and (start_date_pt or end_date_pt):
+        eff_end_store = expand_store_daily_end_date(end_date_pt, cv.get("store_timezone"))
         try:
             d_map = json.loads(cv["store_daily_truth_json"])
             if isinstance(d_map, dict) and d_map:
@@ -560,7 +561,7 @@ def _extract_store_bridge_truth_for_creative(
                     d_norm = str(dk)[:10]
                     if start_date_pt and d_norm < start_date_pt:
                         continue
-                    if end_date_pt and d_norm > end_date_pt:
+                    if eff_end_store and d_norm > eff_end_store:
                         continue
                     matched_days.append(dv)
                 if matched_days:
@@ -704,7 +705,19 @@ def load_site_bridge_alerts(con: sqlite3.Connection, site_ids: list[str] | None 
     params: list[Any] = []
     if site_ids is not None:
         if not site_ids:
-            return {"by_site": {}, "total_unreg_ads": 0, "total_missing_param_ads": 0, "untagged_alert_sites": [], "unregistered_ads": [], "missing_param_ads": []}
+            return {
+                "by_site": {},
+                "total_unreg_ads": 0,
+                "total_missing_param_ads": 0,
+                "total_actionable_unreg_ads": 0,
+                "total_actionable_missing_param_ads": 0,
+                "total_noise_unreg_ads": 0,
+                "untagged_alert_sites": [],
+                "unregistered_ads": [],
+                "missing_param_ads": [],
+                "has_any_alert": False,
+                "has_actionable_alert": False,
+            }
         clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
         params.extend(site_ids)
     rows = con.execute(
@@ -717,6 +730,9 @@ def load_site_bridge_alerts(con: sqlite3.Connection, site_ids: list[str] | None 
     untagged_sites: list[dict[str, Any]] = []
     total_unreg = 0
     total_missing = 0
+    total_noise = 0
+    from ..ingestors.store_sync import enrich_site_bridge_alerts
+
     for r in rows:
         sid = str(r["site_id"])
         try:
@@ -725,14 +741,16 @@ def load_site_bridge_alerts(con: sqlite3.Connection, site_ids: list[str] | None 
             obj = {}
         if not isinstance(obj, dict):
             continue
+        obj = enrich_site_bridge_alerts(con, sid, obj)
         obj["site_id"] = sid
         obj["site_display_name"] = r["site_display_name"]
         obj["bridge_last_sync_at"] = r["bridge_last_sync_at"]
         obj["bridge_last_status"] = r["bridge_last_status"]
         obj["bridge_last_latency_ms"] = r["bridge_last_latency_ms"]
         by_site[sid] = obj
-        total_unreg += int(obj.get("unreg_ads_count") or 0)
-        total_missing += int(obj.get("missing_param_ads_count") or 0)
+        total_unreg += int(obj.get("actionable_unreg_ads_count") or 0)
+        total_missing += int(obj.get("actionable_missing_param_ads_count") or 0)
+        total_noise += int(obj.get("noise_unreg_count") or 0)
         for u in (obj.get("unregistered_ads") or []):
             if isinstance(u, dict):
                 all_unreg.append({**u, "site_id": sid, "site_display_name": r["site_display_name"]})
@@ -749,14 +767,19 @@ def load_site_bridge_alerts(con: sqlite3.Connection, site_ids: list[str] | None 
                     "untagged_share_pct": float(obj.get("untagged_share_pct") or 0.0),
                 }
             )
+    has_actionable = bool(total_unreg > 0 or total_missing > 0 or untagged_sites)
     return {
         "by_site": by_site,
         "total_unreg_ads": total_unreg,
         "total_missing_param_ads": total_missing,
+        "total_actionable_unreg_ads": total_unreg,
+        "total_actionable_missing_param_ads": total_missing,
+        "total_noise_unreg_ads": total_noise,
         "untagged_alert_sites": untagged_sites,
         "unregistered_ads": all_unreg[:40],
         "missing_param_ads": all_missing[:40],
-        "has_any_alert": bool(total_unreg > 0 or total_missing > 0 or untagged_sites),
+        "has_any_alert": has_actionable,
+        "has_actionable_alert": has_actionable,
     }
 
 
@@ -907,7 +930,8 @@ def compute_site_dynamic_priors(reg: DynamicRegistry, site_ids: list[str] | None
     """
     cpqi_target = reg.get_float("cpqi_target_usd", 35.0)
     tau_site = reg.get_float("site_prior_tau_usd", 300.0)
-    sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 75.0)
+    sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 50.0)
+    link_sentinel_enabled = reg.get_bool("link_anomaly_sentinel_enabled", True)
     mu_0 = 100.0 / max(1.0, cpqi_target)
 
     sites = reg.list_sites(active_only=False)
@@ -975,12 +999,8 @@ def compute_site_dynamic_priors(reg: DynamicRegistry, site_ids: list[str] | None
         else:
             clean_v = min(clk, lpv)
         clean_v_pct = min(100.0, (clean_v * 100.0 / clk)) if clk > 0 else 100.0
-
-        # Exclude link-fault / cloak-misblock anomalies from contaminating site baseline `mu_s`!
-        has_lpv_signal = (r["st_valid_v"] is not None) or bool(v_info and v_info["has_probe_data"]) or int(r["has_lpv_m"] or 1) == 1
-        if has_lpv_signal and sp >= 15.0 and clk > 0 and clean_v_pct < sentinel_min_pct:
-            site_excluded_link_faults[sid] = site_excluded_link_faults.get(sid, 0) + 1
-            continue
+        meta_lpv_pct = min(100.0, (lpv * 100.0 / clk)) if (clk > 0 and lpv > 0) else None
+        eff_load_pct = max(meta_lpv_pct, clean_v_pct) if meta_lpv_pct is not None else clean_v_pct
 
         ow = ord_wa_14d.get(cr_id, {})
         probe_ic = v_info["probe_checkout_sessions"] if v_info else 0
@@ -995,6 +1015,18 @@ def compute_site_dynamic_priors(reg: DynamicRegistry, site_ids: list[str] | None
         dedup_ic = first_party_ic if first_party_ic > 0 else max(int(r["csv_ic"] or 0), int(r["csv_pur"] or 0))
         qual_wa = max(int(ow.get("qualified_wa_cnt") or 0), int(r["cr_wa"] or 0))
         intent_cnt = dedup_ic + qual_wa
+
+        # Exclude genuine broken-link anomalies from contaminating site baseline `mu_s` (calibrated 1.A rule)
+        has_lpv_signal = (r["st_valid_v"] is not None) or bool(v_info and v_info["has_probe_data"]) or int(r["has_lpv_m"] or 1) == 1
+        if (
+            link_sentinel_enabled
+            and has_lpv_signal
+            and intent_cnt == 0
+            and sp >= 15.0
+            and ((clk >= 15 and eff_load_pct < sentinel_min_pct) or (clk >= 5 and lpv == 0 and clean_v == 0))
+        ):
+            site_excluded_link_faults[sid] = site_excluded_link_faults.get(sid, 0) + 1
+            continue
 
         site_clean_spend[sid] = site_clean_spend.get(sid, 0.0) + sp
         site_clean_intent[sid] = site_clean_intent.get(sid, 0) + intent_cnt
@@ -1298,7 +1330,7 @@ def detect_cbo_fatigue_cannibals(
                 peer_hint = f"释放给同组赢家 {peer_winners[0]}" if peer_winners else "释放给同组高效素材"
                 hook_val = round(float(a["hook_rate_pct"]), 2) if a["hook_rate_pct"] is not None else None
                 hook_txt = f"，前3秒完播率跌至 {hook_val:.1f}%（优秀线 20%-25%）" if (hook_val is not None and hook_val < 20.0) else ""
-                cpa_txt = f"单均成本飙至 ${cpa:.2f}（超保本线 ${b_cpa:.0f}）" if cpa is not None else f"空烧 ${sp:.2f} 零成交"
+                cpa_txt = f"单均成本飙至 ${cpa:.2f}（超预警线 ${b_cpa:.0f}）" if cpa is not None else f"空烧 ${sp:.2f} 零成交"
                 alerts.append(
                     {
                         "site_id": sid,
@@ -1343,7 +1375,8 @@ def build_horse_race_war_room(
     ref_now = now_utc or datetime.now(timezone.utc)
     cpqi_target = reg.get_float("cpqi_target_usd", 35.0)
     tau_cr = reg.get_float("creative_prior_tau_usd", 50.0)
-    sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 75.0)
+    sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 50.0)
+    link_sentinel_enabled = reg.get_bool("link_anomaly_sentinel_enabled", True)
     low_ctr_fuse_pct = reg.get_float("early_low_ctr_fuse_pct", 0.8)
     mu_0 = 100.0 / max(1.0, cpqi_target)
 
@@ -1366,7 +1399,7 @@ def build_horse_race_war_room(
     cv_rows = reg.con.execute(
         f"""
         SELECT c.*, s.site_display_name, s.daily_budget_cap_usd, s.site_status, s.is_active AS site_is_active,
-               u.display_name AS creator_name, u.buyer_code
+               s.store_timezone, u.display_name AS creator_name, u.buyer_code
         FROM creatives_vault c
         JOIN sites s ON s.site_id = c.site_id
         LEFT JOIN users_and_buyers u ON u.user_id = c.created_by_user_id
@@ -1807,14 +1840,30 @@ def build_horse_race_war_room(
         vip_global_pts = round(0.20 * wholesale_vip_weight, 1)
         score_global = round(lift_pts + persona_pts + vip_global_pts, 1)
 
-        # ---- Verdict State Machine (with strict Breakeven / CPQI Guardrails, Messaging Track & `LEGACY_UNBOUND` 80/20 Isolation) ----
+        # ---- Verdict State Machine (with calibrated 1.A Real Page-Load Sentinel, Breakeven/CPQI Guardrails & Legacy Isolation) ----
+        meta_lpv_pct = min(100.0, round(raw_lpv * 100.0 / clicks, 1)) if (clicks > 0 and raw_lpv > 0) else None
+        store_raw_pct = min(100.0, round(raw_visit_numer * 100.0 / clicks, 1)) if (clicks > 0 and raw_visit_numer > 0) else None
+        load_rate_candidates = [x for x in (meta_lpv_pct, store_raw_pct) if x is not None]
+        effective_load_rate_pct = max(load_rate_candidates) if load_rate_candidates else clean_visit_rate_pct
+        has_page_open_proof = (max(raw_atc, store_atc) >= 2) or (intent_cnt >= 1) or (paid_cnt >= 1)
+
         sentinel_link_anomaly = (
-            (not is_legacy_missing_probe)
+            link_sentinel_enabled
+            and (not is_legacy_missing_probe)
             and (not is_msg_obj and not is_pure_messaging)
-            and clean_visit_rate_pct is not None
+            and (not has_page_open_proof)
+            and effective_load_rate_pct is not None
             and (
-                (spend >= 15.0 and clicks > 0 and clean_visit_rate_pct < sentinel_min_pct)
-                or (spend >= 15.0 and impr >= 300 and clicks >= 5 and (clean_visits_out or 0) == 0)
+                (spend >= 15.0 and clicks >= 15 and effective_load_rate_pct < sentinel_min_pct)
+                or (spend >= 15.0 and clicks >= 30 and clean_visit_rate_pct is not None and clean_visit_rate_pct < 20.0)
+                or (
+                    spend >= 15.0
+                    and impr >= 300
+                    and clicks >= 5
+                    and raw_lpv == 0
+                    and (raw_visit_numer or 0) == 0
+                    and (clean_visits_out or 0) == 0
+                )
             )
         )
         early_low_ctr = (
@@ -1859,6 +1908,7 @@ def build_horse_race_war_room(
         action_guide_cn = "保护锁生效中：耐心跑满 48 小时，严禁手痒提前乱调预算重置学习期"
         falsified_tag = cv.get("falsified_reason") or ""
 
+        has_csv_snap = bool(sp_info)
         if (
             attr_mode != "LEGACY_UNBOUND"
             and cohort == "standard_abo"
@@ -1866,9 +1916,14 @@ def build_horse_race_war_room(
             and not has_any_delivery_or_traffic
         ):
             verdict_code = "PENDING_LAUNCH"
-            verdict_badge_cn = "⏸️ 已签发待开跑"
-            verdict_style = "muted"
-            action_guide_cn = "专属追踪链接已签发但尚无广告消耗与进站访客，不占本轮在跑赛马槽位；上线开跑产生流量后自动入榜"
+            if has_csv_snap:
+                verdict_badge_cn = "⏳ 0 消耗冷启动"
+                verdict_style = "tag"
+                action_guide_cn = "已从 Meta CSV 同步到该计划，当前 0 消耗/0 曝光，正在等 Meta 分配流量；起量后自动进入 48h 赛马保护期"
+            else:
+                verdict_badge_cn = "⏸️ 已领链·待开跑"
+                verdict_style = "muted"
+                action_guide_cn = "专属追踪链接已创建，尚无广告消耗与进站访客；开跑起量或上传 Meta CSV 后自动开始核算数据"
             score_personal = 0.0
             score_global = 0.0
         elif (
@@ -1946,7 +2001,7 @@ def build_horse_race_war_room(
                     f"单次咨询 ${msg_cpr_usd:.0f} 偏贵"
                     if (is_pure_messaging and msg_cpr_usd is not None)
                     else (
-                        f"每单 ${realized_cpa:.0f} 超保本线"
+                        f"每单 ${realized_cpa:.0f} 超预警线"
                         if (paid_cnt > 0 and realized_cpa is not None)
                         else "成本偏贵"
                     )
@@ -1974,7 +2029,7 @@ def build_horse_race_war_room(
             verdict_code = "LINK_ANOMALY_HOLD"
             verdict_badge_cn = "⚡ 网页打不开·先别关"
             verdict_style = "warn"
-            action_guide_cn = f"打开率仅 {clean_visit_rate_pct:.0f}%，先找技术排查网页速度"
+            action_guide_cn = f"真实加载率仅 {effective_load_rate_pct:.0f}%，先找技术排查网页速度"
         elif early_low_ctr:
             verdict_code = "EARLY_LOW_CTR_FUSE"
             verdict_badge_cn = "🛑 几乎没人点·关停"
@@ -2037,7 +2092,7 @@ def build_horse_race_war_room(
             if paid_cnt >= 1 or (has_vip_signal and hours_elapsed < 120.0):
                 verdict_code = "COST_OVER_CAP_TRIM"
                 cost_txt = (
-                    f"每单 ${realized_cpa:.0f} 超保本线"
+                    f"每单 ${realized_cpa:.0f} 超预警线"
                     if (paid_cnt > 0 and realized_cpa is not None)
                     else "大客询价待成交"
                 )
@@ -2169,7 +2224,7 @@ def build_horse_race_war_room(
                 f"{cr_id}（归因：{attr_mode} · 分仓：{cohort}）站内赛马分 {score_personal} 分 · 跨站增益 {lift_i}x（总榜分 {score_global}）："
                 f"目标国花费 ${spend:.2f}，合格高意向 {intent_cnt} 人（去重结账 {dedup_ic} + 批发WA {qual_wa}，"
                 f"CPQI {'—' if cpqi_usd is None else '$'+str(cpqi_usd)} vs 目标线 ${cpqi_target:g}），"
-                f"实付 {paid_cnt} 单，A级B2B画像 {b2b_persona} 分，洁净进站率 {visit_txt_ev}（外链CTR与进站率正向加分严格=0%）。"
+                f"实付 {paid_cnt} 单，洁净进站率 {visit_txt_ev}（外链CTR与进站率正向加分严格=0%）。"
             ),
             formula_breakdown=[
                 {"label": "收缩高意向效率 (55%)", "raw_value": f"I={intent_cnt} / CPQI={'—' if cpqi_usd is None else '$'+str(cpqi_usd)} / λ̂={lambda_hat_i:.2f}", "weight": 0.55, "contribution": intent_pts},
@@ -2184,7 +2239,7 @@ def build_horse_race_war_room(
             cited_benchmarks=[
                 {"label": "合格高意向生死线 (CPQI_target)", "value": f"${cpqi_target:.2f} / 人"},
                 {"label": f"本站动态先验基线 μ_s ({sid})", "value": f"{mu_s:.2f} 意向/$100（等效 CPQI ${s_prior['equiv_baseline_cpqi_usd']}）"},
-                {"label": f"{cc} 实付参考保本线", "value": f"${b_cpa:.2f} / 单"},
+                {"label": f"{cc} 实付参考预警线", "value": f"${b_cpa:.2f} / 单"},
             ],
             viewer_role=viewer_role,
         )
@@ -2289,6 +2344,7 @@ def build_horse_race_war_room(
             "outbound_clicks": clicks,
             "clean_visits": clean_visits_out,
             "clean_visit_rate_pct": clean_visit_rate_pct,
+            "effective_load_rate_pct": effective_load_rate_pct,
             "raw_visit_rate_pct": raw_visit_rate_pct,
             "click_to_visit_pct": clean_visit_rate_pct,
             "lpv_rate_pct": clean_visit_rate_pct,
@@ -2298,6 +2354,7 @@ def build_horse_race_war_room(
             "click_to_visit_loss_pct": click_to_visit_loss_pct,
             "probe_status_label_cn": probe_status_label_cn,
             # Store `AdBrain_Bridge` Full Funnel & 15-Dim Profiles Truth
+            "has_csv_snapshot": has_csv_snap,
             "has_store_bridge_truth": bool(st is not None),
             "store_visitors": int(st["visitors"]) if st else None,
             "store_valid_visitors": int(st["valid_visitors"]) if st else None,
@@ -2321,13 +2378,20 @@ def build_horse_race_war_room(
             "vpo_count": paid_cnt,
             "wa_high_intent_leads": qual_wa,
             "paid_revenue_usd": paid_rev,
-            "paid_profit_usd": paid_profit,
-            "pre_ad_acct_margin_usd": pre_ad_acct_margin,
-            "pre_ad_cash_margin_usd": pre_ad_cash_margin,
-            "real_ad_outlay_usd": real_ad_outlay,
-            "cash_poas_ratio": cash_poas_ratio,
+            "gross_roi": round(paid_rev / spend, 2) if spend > 0 else None,
+            **(
+                {
+                    "paid_profit_usd": paid_profit,
+                    "pre_ad_acct_margin_usd": pre_ad_acct_margin,
+                    "pre_ad_cash_margin_usd": pre_ad_cash_margin,
+                    "real_ad_outlay_usd": real_ad_outlay,
+                    "cash_poas_ratio": cash_poas_ratio,
+                    "net_poas": net_poas,
+                }
+                if str(viewer_role or "").upper() == "ADMIN"
+                else {}
+            ),
             "realized_cps_usd": realized_cps,
-            "net_poas": net_poas,
             "realized_cpa_usd": realized_cpa,
             "checkout_cpa_usd": cpqi_usd,
             "vso_cpa_usd": cpqi_usd,
@@ -2378,12 +2442,13 @@ def build_horse_race_war_room(
         elif cohort == "legacy_falsified" or lc_state == "BLACKLISTED":
             tab4_falsified.append(card)
         else:
-            # `standard_abo`
+            # `standard_abo`: EVERY link-issued active creative enters `tab1_personal` immediately (even $0 / 0-visit),
+            # while `pending_launch_creatives` still tracks $0/0-traffic items so live ABO slot counters stay accurate.
             if lc_state == "RETIRED" and verdict_code in ("FALSIFIED_STOP", "EARLY_LOW_CTR_FUSE"):
                 tab4_falsified.append(card)
-            elif verdict_code == "PENDING_LAUNCH":
-                pending_launch_creatives.append(card)
             else:
+                if verdict_code == "PENDING_LAUNCH":
+                    pending_launch_creatives.append(card)
                 tab1_personal.append(card)
 
         # ---- Cross-Site Top 10 Candidate Gate (Section 4.4) ----
@@ -2397,10 +2462,10 @@ def build_horse_race_war_room(
         ):
             tab2_candidates.append(card)
 
-    # Sort all tabs strictly by Real Spend / Paid Orders / Horse-Race Score — NEVER let $0 unuploaded rows fake #1 above real-spend winners!
+    # Sort all tabs strictly by Real Spend -> Live Traffic -> CSV-Imported $0 Cold Start -> Newly Issued Pending Links
     tab1_personal.sort(
         key=lambda x: (
-            0 if x["spend_usd"] > 0 else 1,
+            0 if x["spend_usd"] > 0 else (1 if x["verdict_code"] != "PENDING_LAUNCH" else (2 if x.get("has_csv_snapshot") else 3)),
             -x["paid_orders_cnt"],
             -x["score_personal"],
             -(x["qualified_intent_cnt"] * 10 + (x["store_valid_visitors"] or 0)),
@@ -2474,7 +2539,8 @@ def build_horse_race_war_room(
     # Top 4 Command Summary Metrics
     active_sites_in_scope = [s for s in active_sites_all if (site_ids is None or s["site_id"] in site_ids)]
     max_safe_abo_slots = max(3, len(active_sites_in_scope) * 3)
-    in_race_cnt = len(tab1_personal)
+    in_race_cnt = sum(1 for x in tab1_personal if x["verdict_code"] != "PENDING_LAUNCH")
+    pending_launch_cnt = len(pending_launch_creatives)
     protected_cnt = sum(1 for x in tab1_personal if x["verdict_code"] == "PROTECTED_48H")
     b2b_seed_cnt = sum(1 for x in tab1_personal if "B2B高潜苗子" in (x.get("verdict_sub_tag") or ""))
     link_hold_cnt = sum(1 for x in tab1_personal if x["verdict_code"] == "LINK_ANOMALY_HOLD")
@@ -2496,6 +2562,7 @@ def build_horse_race_war_room(
     summary_cards = {
         "abo_slots": {
             "active_abo_count": in_race_cnt,
+            "pending_launch_count": pending_launch_cnt,
             "max_safe_slots": max_safe_abo_slots,
             "within_per_site_limit": in_race_cnt <= max_safe_abo_slots,
             "abo_budget_share_pct": abo_budget_share_pct,
@@ -2543,12 +2610,83 @@ def build_horse_race_war_room(
         if x.get("cashier_diagnosis")
     ]
 
+    # Attach canonical 4-stage funnel fault locator to every evaluated creative & build joint Meta x Store summary
+    from .upload_diagnoser import classify_4stage_fault
+
+    fault_dist: dict[str, int] = {}
+    for x in all_evaluated:
+        st_b = x.get("store_bridge_truth") or {}
+        f4 = classify_4stage_fault(
+            spend_usd=float(x.get("spend_usd") or 0.0),
+            impressions=int(x.get("impressions") or 0),
+            link_clicks=int(x.get("link_clicks") or 0),
+            ctr_pct=float(x.get("ctr_pct") or 0.0),
+            clean_visit_rate_pct=x.get("clean_visit_rate_pct"),
+            flagship_pct=x.get("flagship_device_pct"),
+            b2b_score=x.get("b2b_persona_score"),
+            checkouts=int(x.get("checkouts_initiated") or 0) or int(st_b.get("checkout") or 0),
+            cashier_entries=int(st_b.get("cashier") or 0),
+            paid_orders=int(x.get("paid_orders_cnt") or 0) or int(st_b.get("orders") or 0),
+            stage1_spend_usd=22.0,
+            breakeven_cpa_usd=float(x.get("breakeven_cpa_usd") or 100.0),
+        )
+        x["fault_stage_code"] = f4["fault_stage_code"]
+        x["fault_stage_cn"] = f4["fault_stage_cn"]
+        x["fault_stage_detail_cn"] = f4["fault_stage_detail_cn"]
+        if x.get("cohort_mode") != "legacy_unverified":
+            fault_dist[f4["fault_stage_code"]] = fault_dist.get(f4["fault_stage_code"], 0) + 1
+
+    joint_vis = build_cited_visitors(reg.con, site_ids=site_ids, start_date_pt=start_date_pt, end_date_pt=end_date_pt)
+    if joint_vis["total_n"] == 0 and (start_date_pt or end_date_pt):
+        joint_vis = build_cited_visitors(reg.con, site_ids=site_ids)
+    ord_scope_sql = f"AND site_id IN ({','.join('?' * len(site_ids))})" if site_ids else ""
+    ord_scope_params = list(site_ids) if site_ids else []
+    ord_agg = reg.con.execute(
+        f"""
+        SELECT COUNT(*) AS tot_ord,
+               COUNT(CASE WHEN payment_status = 'PAID' THEN 1 END) AS paid_ord,
+               COALESCE(SUM(CASE WHEN payment_status = 'PAID' THEN gross_paid_usd ELSE 0 END), 0) AS paid_rev
+        FROM unified_orders
+        WHERE is_internal_test = 0 {ord_scope_sql}
+        """,
+        ord_scope_params,
+    ).fetchone()
+    fb_agg = reg.con.execute(
+        f"""
+        SELECT COALESCE(SUM(spend_usd), 0) AS sp,
+               COALESCE(SUM(impressions), 0) AS impr,
+               COALESCE(SUM(link_clicks), 0) AS clk,
+               COALESCE(SUM(fb_purchases), 0) AS fb_pur
+        FROM v_ad_canonical_latest
+        WHERE 1=1 {ord_scope_sql}
+        """,
+        ord_scope_params,
+    ).fetchone()
+    tot_ord_n = int(ord_agg["tot_ord"] or 0) if ord_agg else 0
+    paid_ord_n = int(ord_agg["paid_ord"] or 0) if ord_agg else 0
+    fb_pur_n = int(fb_agg["fb_pur"] or 0) if fb_agg else 0
+    joint_meta_store_summary = {
+        "meta_spend_usd": round(float(fb_agg["sp"] or 0.0), 2) if fb_agg else 0.0,
+        "meta_impressions": int(fb_agg["impr"] or 0) if fb_agg else 0,
+        "meta_link_clicks": int(fb_agg["clk"] or 0) if fb_agg else 0,
+        "meta_fb_purchases": fb_pur_n,
+        "store_total_orders": tot_ord_n,
+        "store_paid_orders": paid_ord_n,
+        "store_unpaid_checkouts": max(0, tot_ord_n - paid_ord_n),
+        "store_paid_revenue_usd": round(float(ord_agg["paid_rev"] or 0.0), 2) if ord_agg else 0.0,
+        "cashier_pay_rate_pct": round(paid_ord_n * 100.0 / tot_ord_n, 1) if tot_ord_n > 0 else None,
+        "capi_gap_orders": paid_ord_n - fb_pur_n,
+        "visitors_tiered": joint_vis,
+        "fault_stage_distribution": fault_dist,
+    }
+
     return {
         "ok": True,
         "cpqi_target_usd": cpqi_target,
         "gateway_outage_shield": gateway_shield,
         "bridge_alerts": bridge_alerts,
         "cashier_bottleneck_alerts": cashier_bottleneck_alerts,
+        "joint_meta_store_summary": joint_meta_store_summary,
         "cbo_fatigue_cannibals": cbo_cannibals,
         "country_market_watermarks": country_watermarks,
         "probe_funnel_averages": probe_funnel_averages,
@@ -2586,7 +2724,19 @@ def _empty_war_room_payload(cpqi_target: float, gateway_shield: dict[str, Any]) 
         "ok": True,
         "cpqi_target_usd": cpqi_target,
         "gateway_outage_shield": gateway_shield,
-        "bridge_alerts": {"by_site": {}, "total_unreg_ads": 0, "total_missing_param_ads": 0, "untagged_alert_sites": [], "unregistered_ads": [], "missing_param_ads": [], "has_any_alert": False},
+        "bridge_alerts": {
+            "by_site": {},
+            "total_unreg_ads": 0,
+            "total_missing_param_ads": 0,
+            "total_actionable_unreg_ads": 0,
+            "total_actionable_missing_param_ads": 0,
+            "total_noise_unreg_ads": 0,
+            "untagged_alert_sites": [],
+            "unregistered_ads": [],
+            "missing_param_ads": [],
+            "has_any_alert": False,
+            "has_actionable_alert": False,
+        },
         "cashier_bottleneck_alerts": [],
         "cbo_fatigue_cannibals": [],
         "country_market_watermarks": {"countries": {}, "by_country_list": [], "us_vs_pr_cannibalization_alert": False, "cannibalization_note_cn": ""},
@@ -2833,7 +2983,7 @@ def reclassify_legacy_cohorts_and_audit(
     `legacy_falsified`, `legacy_unverified`, `standard_abo`), compute missing MD5/pHash/L1/L2B fingerprints,
     and return the structured human-readable 《存量数据分仓体检清单》.
     """
-    sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 75.0)
+    sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 50.0)
     be_us = float(dynamic_breakeven_cpa(reg, "US")["breakeven_cpa_usd"])
     be_pr = float(dynamic_breakeven_cpa(reg, "PR")["breakeven_cpa_usd"])
 
@@ -2923,9 +3073,18 @@ def reclassify_legacy_cohorts_and_audit(
     falsified_list: list[dict[str, Any]] = []
     unverified_cr_list: list[dict[str, Any]] = []
 
+    cutover_obj = reg.get_hyperparam("methodology_cutover_json", {})
+    archived_cutover_ids = {
+        str(x).strip()
+        for x in ((cutover_obj.get("archived_cr_ids") if isinstance(cutover_obj, dict) else None) or [])
+        if str(x).strip()
+    }
+
     for r in all_cvs:
         cr_id = r["global_cr_id"]
         if cr_id not in target_set:
+            continue
+        if str(r["lifecycle_state"] or "").upper() in ("LEGACY_ARCHIVED", "ARCHIVED_DUP") or cr_id in archived_cutover_ids:
             continue
         if normalize_attribution_mode(dict(r).get("attribution_mode")) == "LEGACY_UNBOUND":
             continue
@@ -3145,7 +3304,7 @@ def _map_verdict_to_unified_action(card: dict[str, Any]) -> tuple[str, str]:
     if vcode == "FALSIFIED_STOP":
         return "STOP_NOW", "❌ 满窗证伪·立即关停止损"
     if vcode == "COST_OVER_CAP_TRIM":
-        return "TRIM_COST", "⚠️ 成本超保本线·严禁加预算（下调预算或换新图）"
+        return "TRIM_COST", "⚠️ 成本超预警线·严禁加预算（下调预算或换新图）"
     if vcode == "CHAMPION_PROMOTE":
         return "SCALE_UP", "🏆 胜出待晋升·锁Post ID入主力(+20%)"
     if vcode == "MAIN_SERVING":
@@ -3194,7 +3353,8 @@ def evaluate_running_ads_unified(
 
     war = war_room_cache or build_horse_race_war_room(reg, site_ids=site_ids, viewer_role=viewer_role)
     cpqi_target = float(war.get("cpqi_target_usd") or reg.get_float("cpqi_target_usd", 35.0))
-    sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 75.0)
+    sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 50.0)
+    link_sentinel_enabled = reg.get_bool("link_anomaly_sentinel_enabled", True)
     low_ctr_fuse_pct = reg.get_float("early_low_ctr_fuse_pct", 0.8)
 
     creatives_by_id: dict[str, dict[str, Any]] = {}
@@ -3281,6 +3441,7 @@ def evaluate_running_ads_unified(
                SUM(v.impressions) AS ad_impressions,
                SUM(v.link_clicks) AS ad_clicks,
                SUM(v.landing_page_views) AS ad_lpv,
+               SUM(COALESCE(v.adds_to_cart, 0)) AS ad_atc,
                MAX(COALESCE(v.has_lpv_metric, 1)) AS has_lpv_m,
                SUM(v.checkouts_initiated) AS ad_ic,
                SUM(v.fb_purchases) AS ad_pur,
@@ -3358,6 +3519,7 @@ def evaluate_running_ads_unified(
         ad_impr = int(r["ad_impressions"] or 0)
         ad_clk = int(r["ad_clicks"] or 0)
         ad_lpv = int(r["ad_lpv"] or 0)
+        ad_atc = int(r["ad_atc"] or 0)
         ad_ic = int(r["ad_ic"] or 0)
         ad_pur = int(r["ad_pur"] or 0)
         ad_msg = int(r["ad_msg"] or 0)
@@ -3388,6 +3550,7 @@ def evaluate_running_ads_unified(
             reason_cn = str(cr["action_guide_cn"])
             cpqi_usd = cr["cpqi_usd"]
             clean_visit_pct = cr["clean_visit_rate_pct"]
+            eff_load_pct_ad = cr.get("effective_load_rate_pct", clean_visit_pct)
             ctr_pct = float(cr["ctr_pct"])
             spend_display = ad_sp if ad_sp > 0 else float(cr["spend_usd"])
             intent_cnt = int(cr["qualified_intent_cnt"])
@@ -3400,6 +3563,7 @@ def evaluate_running_ads_unified(
             cpqi_usd = round(ad_sp / intent_cnt, 2) if (intent_cnt > 0 and ad_sp > 0) else None
             realized_cpa = round(ad_sp / paid_cnt, 2) if paid_cnt > 0 else None
             clean_visit_pct = ad_visit_pct
+            eff_load_pct_ad = ad_visit_pct
             ctr_pct = ad_ctr
             spend_display = ad_sp
             eff_target = 15.0 if is_msg_ad else cpqi_target
@@ -3410,7 +3574,7 @@ def evaluate_running_ads_unified(
                     verdict_badge_cn = "🏅 历史实盘验证赢家（Legacy Proven Seed）"
                     action_code = "RESURRECT_WINNER_REMAKE"
                     action_label_cn = "🏅 历史验证赢家·可绑Cxxxx新户翻拍"
-                    reason_cn = f"老站实盘跑出 {ad_pur} 单且 CPA ${realized_cpa:.2f} <= 保本线 ${b_cpa:.2f}，可提取结构绑新站 Cxxxx 上新测试。"
+                    reason_cn = f"老站实盘跑出 {ad_pur} 单且 CPA ${realized_cpa:.2f} <= 预警线 ${b_cpa:.2f}，可提取结构绑新站 Cxxxx 上新测试。"
                 elif ad_pur == 0 and ad_impr >= 500 and ad_ctr < min_ctr_rule:
                     verdict_code = "LEGACY_LOW_CTR_FAILED"
                     verdict_badge_cn = f"📉 前端钩子不及格 (CTR {ad_ctr:.2f}%)"
@@ -3429,12 +3593,24 @@ def evaluate_running_ads_unified(
                     action_code = "ISOLATED_LEGACY"
                     action_label_cn = "📦 老站未绑码基线（免操作）"
                     reason_cn = f"老站未绑探针历史记录（花费 ${ad_sp:.2f}），仅计入国家竞价水位与沉没成本基线。"
-            elif (not is_msg_ad) and ad_sp >= 15.0 and ad_clk > 0 and ad_visit_pct is not None and ad_visit_pct < sentinel_min_pct:
+            elif (
+                link_sentinel_enabled
+                and (not is_msg_ad)
+                and ad_atc < 2
+                and intent_cnt == 0
+                and paid_cnt == 0
+                and ad_sp >= 15.0
+                and ad_visit_pct is not None
+                and (
+                    (ad_clk >= 15 and ad_visit_pct < sentinel_min_pct)
+                    or (ad_clk >= 5 and ad_lpv == 0 and ad_visit_pct == 0.0)
+                )
+            ):
                 verdict_code = "LINK_ANOMALY_HOLD"
                 verdict_badge_cn = "⚡ 链路排障挂起·未绑码"
                 action_code = "HOLD_CHECK_TECH"
                 action_label_cn = "⚡ 链路排障挂起（严禁砍计划·先查斗篷/测速并补绑C码）"
-                reason_cn = f"严禁盲砍！花费 ${ad_sp:.2f} 但洁净进站率仅 {ad_visit_pct:.1f}%（<{sentinel_min_pct:g}%），请先查斗篷/落地页测速并执行广告归位绑回 Cxxxx。"
+                reason_cn = f"严禁盲砍！花费 ${ad_sp:.2f} 但页面加载率仅 {ad_visit_pct:.1f}%（<{sentinel_min_pct:g}%），请先查斗篷/落地页测速并执行广告归位绑回 Cxxxx。"
             elif ad_sp >= 25.0 and ad_impr >= 400 and ad_ctr < low_ctr_fuse_pct and intent_cnt == 0:
                 verdict_code = "EARLY_LOW_CTR_FUSE"
                 verdict_badge_cn = "🛑 24h极低CTR熔断·未绑码"
@@ -3590,6 +3766,7 @@ def evaluate_running_ads_unified(
                 "ad_row_spend_usd": round(ad_sp, 2),
                 "ctr_pct": ctr_pct,
                 "clean_visit_rate_pct": clean_visit_pct,
+                "effective_load_rate_pct": eff_load_pct_ad,
                 "click_to_visit_pct": clean_visit_pct,
                 "qualified_intent_cnt": intent_cnt,
                 "messaging_conversations_cnt": ad_msg,
@@ -3718,7 +3895,7 @@ def build_site_1600_battle_blueprints(
             raw_web_set = int(round(0.5 * click_sample_floor + 0.5 * verify_48h_anchor))
             per_abo_usd = float(max(15, min(int(min(35.0, max_per_set_cap)), raw_web_set)))
             abo_budget_basis_cn = (
-                f"基于本站历史真实点击单价 ${real_web_cpc:.2f}（保底日均 ~18 次点击）与保本线 ${b_cpa:.0f} 自动推算为 ${per_abo_usd:g}/组/天"
+                f"基于本站历史真实点击单价 ${real_web_cpc:.2f}（保底日均 ~18 次点击）与预警线 ${b_cpa:.0f} 自动推算为 ${per_abo_usd:g}/组/天"
             )
             is_cold_start_budget = False
         elif int(us_fleet_wm.get("link_clicks") or 0) >= 10 and float(us_fleet_wm.get("web_cpc_usd") or 0.0) > 0:
@@ -3728,7 +3905,7 @@ def build_site_1600_battle_blueprints(
             raw_web_set = int(round(0.5 * click_sample_floor + 0.5 * verify_48h_anchor))
             per_abo_usd = float(max(15, min(int(min(35.0, max_per_set_cap)), raw_web_set)))
             abo_budget_basis_cn = (
-                f"本站为冷启动新站，已自动引用全盘历史市场基线（含老站水位 CPC ${real_web_cpc:.2f}）与保本线 ${b_cpa:.0f} 推算为 ${per_abo_usd:g}/组/天"
+                f"本站为冷启动新站，已自动引用全盘历史市场基线（含老站水位 CPC ${real_web_cpc:.2f}）与预警线 ${b_cpa:.0f} 推算为 ${per_abo_usd:g}/组/天"
             )
             is_cold_start_budget = True
         else:
@@ -3839,6 +4016,36 @@ def build_site_1600_battle_blueprints(
             if c["verdict_code"] in ("PROTECTED_48H", "SETTLING_72H", "LINK_ANOMALY_HOLD", "GATEWAY_HOLD_PROTECT")
             and c["global_cr_id"] in active_abo_budget_by_cr
         ][: (max_abo_slots if max_abo_slots > 0 else 3)]
+        # Also count newly-launched `ACTIVE` ABO ad sets with real `daily_budget_usd > 0` that have $0 spend so far today
+        # (so we never tell the buyer to duplicate already-ACTIVE ad sets or blow past the daily budget cap!)
+        surviving_ids = {c["global_cr_id"] for c in surviving_abo_crs}
+        excluded_ids = (
+            {a.get("global_cr_id") for a in pause_ads if a.get("global_cr_id")}
+            | {c["global_cr_id"] for c in all_eligible_winners}
+            | {c["global_cr_id"] for c in cost_over_cap_creatives}
+            | surviving_ids
+        )
+        max_slot_lim = max_abo_slots if max_abo_slots > 0 else 3
+        for a in active_site_ads:
+            if len(surviving_abo_crs) >= max_slot_lim:
+                break
+            cid_z = a.get("global_cr_id")
+            if (
+                not cid_z
+                or str(cid_z) in excluded_ids
+                or str(a.get("budget_type") or "ABO").upper() != "ABO"
+                or float(a.get("daily_budget_usd") or 0.0) <= 0.0
+            ):
+                continue
+            excluded_ids.add(str(cid_z))
+            surviving_abo_crs.append(
+                {
+                    "global_cr_id": str(cid_z),
+                    "spend_usd": round(float(a.get("spend_usd") or 0.0), 2),
+                    "hours_left_48h": 48,
+                    "verdict_badge_cn": "🛡️ 刚开启·待起量 (48h保护)",
+                }
+            )
         site_cbo_cannibals = [x for x in (war.get("cbo_fatigue_cannibals") or []) if x["site_id"] == sid]
         site_cpa_ladder = build_dynamic_target_cpa_ladder(b_cpa)
         occupied_slots = len(surviving_abo_crs)
@@ -3921,7 +4128,7 @@ def build_site_1600_battle_blueprints(
             rec_primary_cbo = 0.0
             winner_campaigns_cnt = 0
             cbo_action = "NO_WINNER_DO_NOT_OPEN_CBO"
-            winner_reason_cn = "当前无跑赢保本线的网站赢家，系统锁死不开主力系列预算($0)，仅跑 1-1-1 独立测款系列"
+            winner_reason_cn = "当前无跑赢预警线的网站赢家，系统锁死不开主力系列预算($0)，仅跑 1-1-1 独立测款系列"
         elif n_win == 1:
             base_cbo = cur_cbo if cur_cbo > 0 else min(round(site_cap * 0.70, 2), max_cbo_room)
             scaled_cbo = float(math.floor(base_cbo * (1.0 + min(0.20, max_cbo_step))))
@@ -3998,7 +4205,7 @@ def build_site_1600_battle_blueprints(
 
         if cost_over_cap_creatives:
             over_names = "、".join(c["global_cr_id"] for c in cost_over_cap_creatives[:3])
-            step_lines.append(f"⚠️ 成本预警：{over_names} 单均获客成本已超保本线 ${b_cpa:.0f}，严禁加预算，建议下调预算并用新图接替")
+            step_lines.append(f"⚠️ 成本预警：{over_names} 单均获客成本已超预警线 ${b_cpa:.0f}，严禁加预算，建议下调预算并用新图接替")
 
         if hold_tech_ads:
             h_names = "、".join(a["ad_name"][:28] for a in hold_tech_ads[:2])
@@ -4006,9 +4213,9 @@ def build_site_1600_battle_blueprints(
 
         if n_win >= 2:
             w_names = "、".join(w["global_cr_id"] for w in scale_winners[:3])
-            step_lines.append(f"② 主力系列：{w_names} 均跑赢保本线，合入 1 个主力 CBO 系列（预算设为 ${rec_primary_cbo:g}/天）")
+            step_lines.append(f"② 主力系列：{w_names} 均跑赢预警线，合入 1 个主力 CBO 系列（预算设为 ${rec_primary_cbo:g}/天）")
         elif n_win == 1:
-            step_lines.append(f"② 赢家系列：{scale_winners[0]['global_cr_id']} 成本健康跑赢保本线，保持独立 1-1-1 赢家系列稳产扩量（预算 ${rec_primary_cbo:g}/天）")
+            step_lines.append(f"② 赢家系列：{scale_winners[0]['global_cr_id']} 成本健康跑赢预警线，保持独立 1-1-1 赢家系列稳产扩量（预算 ${rec_primary_cbo:g}/天）")
         else:
             step_lines.append("② 主力 CBO：本站当前无达标网站赢家，今日不开 CBO（$0）")
 
@@ -4046,8 +4253,14 @@ def build_site_1600_battle_blueprints(
                 "default_age_range": s.get("default_age_range") or "30-65+",
                 "has_cloak_enabled": bool(s.get("has_cloak_enabled", 1)),
                 "daily_budget_cap_usd": site_cap,
+                "default_daily_budget_cap_usd": float(s.get("default_daily_budget_cap_usd") or site_cap),
+                "admin_override_budget_cap_usd": s.get("admin_override_budget_cap_usd"),
+                "effective_budget_cap_usd": site_cap,
+                "budget_override_by": s.get("budget_override_by"),
+                "budget_override_updated_at": s.get("budget_override_updated_at"),
                 "secondary_geo_cap_usd": sec_cap,
                 "breakeven_cpa_usd": round(b_cpa, 2),
+                "warning_line_cpa_usd": round(b_cpa, 2),
                 "dynamic_cpa_ladder": site_cpa_ladder,
                 "cbo_fatigue_cannibals": site_cbo_cannibals,
                 "historical_web_cpc_usd": real_web_cpc,
@@ -4187,7 +4400,7 @@ def build_site_1600_battle_blueprints(
                 "buckets": [
                     {
                         "bucket": "PRIMARY_US_CBO",
-                        "label": "1. 主力赢家系列（仅放跑赢保本线的网站验证赢家）",
+                        "label": "1. 主力赢家系列（仅放跑赢预警线的网站验证赢家）",
                         "current_usd": round(cur_cbo, 2),
                         "recommended_usd": rec_primary_cbo,
                         "rule_note": "有达标网站赢家时稳产扩量(+20%)；无赢家时严格为 $0 不硬开 CBO",
@@ -4512,3 +4725,376 @@ def generate_ai_remix_prescriptions(
         viewer_role="ADMIN",
         allow_llm=allow_llm,
     )
+
+
+def build_horse_race_board(
+    reg: DynamicRegistry,
+    site_ids: list[str] | None = None,
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    country_filter: str | None = None,
+    viewer_role: str = "ADMIN",
+) -> dict[str, Any]:
+    """Arbitrary-date/range Horse-Race board (`GET /api/horse-race/board`).
+    - Defaults to current US-West settlement date `today_pt_str()`.
+    - Strictly aggregates `v_ad_canonical_latest` (`DAILY_CANONICAL` only) + window orders + visitor profiles.
+    - ZERO automatic LLM calls on GET; returns `ai_analysis_unlocked = False` + ready data counts for manual unlock.
+    """
+    con = reg.con
+    today_pt = today_pt_str()
+    s_pt = str(start_date or "").strip()[:10] or today_pt
+    e_pt = str(end_date or "").strip()[:10] or s_pt
+    if s_pt > e_pt:
+        s_pt, e_pt = e_pt, s_pt
+
+    war = build_horse_race_war_room(
+        reg,
+        site_ids=site_ids,
+        viewer_role=viewer_role,
+        country_filter=country_filter,
+        start_date_pt=s_pt,
+        end_date_pt=e_pt,
+    )
+
+    # Filter creatives that actually had activity inside `[s_pt, e_pt]` (or still show all active in window)
+    clauses = ["COALESCE(settlement_date_pt, report_end_date) BETWEEN ? AND ?"]
+    params: list[Any] = [s_pt, e_pt]
+    if site_ids is not None:
+        if not site_ids:
+            clauses.append("1=0")
+        else:
+            clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
+            params.extend(site_ids)
+    if country_filter:
+        clauses.append("country_code = ?")
+        params.append(country_filter.strip().upper())
+
+    snap_stat = con.execute(
+        f"""
+        SELECT COUNT(*) AS rows_cnt,
+               COUNT(DISTINCT global_cr_id) AS crs_cnt,
+               COALESCE(SUM(spend_usd), 0) AS sp,
+               COALESCE(SUM(impressions), 0) AS impr,
+               COALESCE(SUM(link_clicks), 0) AS clk,
+               COALESCE(SUM(landing_page_views), 0) AS lpv,
+               COALESCE(SUM(adds_to_cart), 0) AS atc,
+               COALESCE(SUM(checkouts_initiated), 0) AS ic,
+               COALESCE(SUM(fb_purchases), 0) AS fb_pur
+        FROM v_ad_canonical_latest
+        WHERE {' AND '.join(clauses)}
+        """,
+        params,
+    ).fetchone()
+
+    ord_clauses = ["is_internal_test = 0", "COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?"]
+    ord_params: list[Any] = [s_pt, e_pt]
+    vis_clauses = ["COALESCE(settlement_date_pt, substr(visited_at_gmt, 1, 10)) BETWEEN ? AND ?"]
+    vis_params: list[Any] = [s_pt, e_pt]
+    if site_ids is not None:
+        if not site_ids:
+            ord_clauses.append("1=0")
+            vis_clauses.append("1=0")
+        else:
+            ph = ",".join("?" * len(site_ids))
+            ord_clauses.append(f"site_id IN ({ph})")
+            ord_params.extend(site_ids)
+            vis_clauses.append(f"site_id IN ({ph})")
+            vis_params.extend(site_ids)
+    if country_filter:
+        ord_clauses.append("country_code = ?")
+        ord_params.append(country_filter.strip().upper())
+
+    ord_stat = con.execute(
+        f"""
+        SELECT COUNT(*) AS total_orders,
+               COUNT(CASE WHEN payment_status = 'PAID' THEN 1 END) AS paid_orders,
+               COALESCE(SUM(CASE WHEN payment_status = 'PAID' THEN gross_paid_usd ELSE 0 END), 0) AS gross_sales_usd
+        FROM unified_orders
+        WHERE {' AND '.join(ord_clauses)}
+        """,
+        ord_params,
+    ).fetchone()
+    vis_stat = con.execute(
+        f"SELECT COUNT(*) AS vis_cnt FROM visitor_profiles_14d WHERE {' AND '.join(vis_clauses)}",
+        vis_params,
+    ).fetchone()
+
+    spend_val = round(float(snap_stat["sp"] or 0.0), 2) if snap_stat else 0.0
+    gross_sales = round(float(ord_stat["gross_sales_usd"] or 0.0), 2) if ord_stat else 0.0
+    paid_n = int(ord_stat["paid_orders"] or 0) if ord_stat else 0
+    war_items_for_vis = war.get("all_scored_creatives") or war.get("all_verified_items") or []
+    bridge_vis_sum = sum(
+        int(it.get("store_valid_visitors") or it.get("clean_visits") or 0)
+        for it in war_items_for_vis
+    )
+    eff_visitors_cnt = max(int(vis_stat["vis_cnt"] or 0) if vis_stat else 0, bridge_vis_sum)
+
+    ready_summary = {
+        "start_date_pt": s_pt,
+        "end_date_pt": e_pt,
+        "window_pt": f"{s_pt} ~ {e_pt}" if s_pt != e_pt else s_pt,
+        "csv_rows_cnt": int(snap_stat["rows_cnt"] or 0) if snap_stat else 0,
+        "active_creatives_cnt": int(snap_stat["crs_cnt"] or 0) if snap_stat else 0,
+        "visitors_14d_cnt": eff_visitors_cnt,
+        "paid_orders_cnt": paid_n,
+        "total_spend_usd": spend_val,
+        "gross_sales_usd": gross_sales,
+        "gross_roi": round(gross_sales / spend_val, 2) if spend_val > 0 else None,
+        "impressions": int(snap_stat["impr"] or 0) if snap_stat else 0,
+        "link_clicks": int(snap_stat["clk"] or 0) if snap_stat else 0,
+        "landing_page_views": int(snap_stat["lpv"] or 0) if snap_stat else 0,
+        "adds_to_cart": int(snap_stat["atc"] or 0) if snap_stat else 0,
+        "checkouts_initiated": int(snap_stat["ic"] or 0) if snap_stat else 0,
+        "panel_purchases": int(snap_stat["fb_pur"] or 0) if snap_stat else 0,
+    }
+
+    return {
+        "ok": True,
+        "start_date_pt": s_pt,
+        "end_date_pt": e_pt,
+        "window_pt": ready_summary["window_pt"],
+        "ai_analysis_unlocked": False,
+        "ready_summary": ready_summary,
+        "war_room": war,
+    }
+
+
+def run_horse_race_window_ai_analysis(
+    settings: Any,
+    con: sqlite3.Connection,
+    *,
+    site_ids: list[str] | None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    country_filter: str | None = None,
+    viewer_role: str = "BUYER",
+    allow_llm: bool = True,
+) -> dict[str, Any]:
+    """On-demand Multi-Source Formatted AI Diagnosis for the selected Horse-Race date window (`POST /api/horse-race/window-ai-analysis`).
+    Fuses `creatives_vault` + `v_ad_canonical_latest` (`DAILY_CANONICAL`) + `visitor_profiles_14d` / `STORE_BRIDGE_15D` + `unified_orders`.
+    NEVER called automatically on page load or filter change — strictly invoked via explicit user button click!
+    """
+    from ..ai.llm_router import LLMRouter
+
+    reg = DynamicRegistry(con)
+    board = build_horse_race_board(
+        reg,
+        site_ids=site_ids,
+        start_date=start_date,
+        end_date=end_date,
+        country_filter=country_filter,
+        viewer_role=viewer_role,
+    )
+    s_pt = board["start_date_pt"]
+    e_pt = board["end_date_pt"]
+    summary = board["ready_summary"]
+    war = board["war_room"]
+
+    all_items = list(war.get("all_scored_creatives") or war.get("all_verified_items") or [])
+    active_window_items = [
+        it for it in all_items
+        if float(it.get("spend_usd") or 0.0) > 0 or int(it.get("paid_orders_cnt") or 0) > 0 or int(it.get("clean_visits") or 0) > 0
+    ]
+    top_items = sorted(active_window_items or all_items, key=lambda x: (-float(x.get("spend_usd") or 0.0), -int(x.get("paid_orders_cnt") or 0)))[:12]
+
+    be_us = float(dynamic_breakeven_cpa(reg, "US", site_ids[0] if (site_ids and len(site_ids) == 1) else None)["breakeven_cpa_usd"])
+
+    # Gather 14-D visitor breakdown inside window
+    vis_clauses = ["COALESCE(settlement_date_pt, substr(visited_at_gmt, 1, 10)) BETWEEN ? AND ?"]
+    vis_params: list[Any] = [s_pt, e_pt]
+    if site_ids:
+        vis_clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
+        vis_params.extend(site_ids)
+    vis_rows = con.execute(
+        f"""
+        SELECT device_tier_inferred, os_name, ip_type, region_state, funnel_stage, is_bot_or_datacenter
+        FROM visitor_profiles_14d
+        WHERE {' AND '.join(vis_clauses)}
+        LIMIT 300
+        """,
+        vis_params,
+    ).fetchall()
+    tot_v = len(vis_rows)
+    bot_v = sum(1 for r in vis_rows if int(r["is_bot_or_datacenter"] or 0) == 1)
+    flagship_v = sum(1 for r in vis_rows if str(r["device_tier_inferred"] or "") == "TIER_1_FLAGSHIP")
+    ios_v = sum(1 for r in vis_rows if "ios" in str(r["os_name"] or "").lower())
+    clean_v = max(0, tot_v - bot_v)
+
+    compact_creatives = []
+    for it in top_items:
+        compact_creatives.append(
+            {
+                "global_cr_id": it.get("global_cr_id"),
+                "country": it.get("target_country") or "US",
+                "hook_selling": f"{it.get('hook_tag') or ''} × {it.get('selling_point_tag') or ''}",
+                "spend_usd": round(float(it.get("spend_usd") or 0.0), 2),
+                "ctr_pct": it.get("ctr_pct"),
+                "clean_visit_rate_pct": it.get("clean_visit_rate_pct"),
+                "qualified_intent_cnt": int(it.get("qualified_intent_cnt") or 0),
+                "paid_orders_cnt": int(it.get("paid_orders_cnt") or 0),
+                "realized_cpa_usd": it.get("realized_cpa_usd"),
+                "b2b_persona_score": it.get("b2b_persona_score"),
+                "verdict_badge_cn": it.get("verdict_badge_cn"),
+                "action_guide_cn": it.get("action_guide_cn"),
+            }
+        )
+
+    sp = summary["total_spend_usd"]
+    clk = summary["link_clicks"]
+    lpv = summary["landing_page_views"]
+    atc = summary["adds_to_cart"]
+    ic = summary["checkouts_initiated"]
+    paid = summary["paid_orders_cnt"]
+    sales = summary["gross_sales_usd"]
+    roi = summary["gross_roi"]
+    cpa = round(sp / paid, 2) if (paid > 0 and sp > 0) else None
+    lpv_pct = min(100.0, round(lpv * 100.0 / clk, 1)) if clk > 0 else None
+
+    # Deterministic structured multi-column cards (always ready, also enriched by LLM when active)
+    cards: list[dict[str, Any]] = [
+        {
+            "category": "CSV_FUNNEL",
+            "badge_cn": "报表漏斗体检",
+            "title_cn": f"区间消耗 ${sp:,.2f} · 实付 {paid} 单 · ROI {f'{roi:.2f}x' if roi is not None else '—'}",
+            "metrics_strip": [
+                f"花费 ${sp:,.2f}",
+                f"点击 {clk}",
+                f"LPV {lpv}" + (f" ({lpv_pct}%)" if lpv_pct is not None else ""),
+                f"加购 {atc} / 结账 {ic}",
+                f"实付 {paid} 单 (${sales:,.2f})",
+            ],
+            "diagnosis_cn": (
+                f"当前窗口（{summary['window_pt']}）混合单均广告费 {f'${cpa:.2f}' if cpa is not None else '暂无实付'} vs 预警线 ${be_us:.0f}。"
+                + (
+                    f"点击到打开率 {lpv_pct}% 偏低，优先检查落地页加载速度与跳转链，切勿盲目砍图。"
+                    if (lpv_pct is not None and clk >= 15 and lpv_pct < 70.0)
+                    else (
+                        "有结账发起但实付偏低，重点核对收单支付方式（Apple Pay / 信用卡通道拒付，注意我方无分期通道）与 WhatsApp 私域漏单。"
+                        if (ic >= 2 and paid == 0)
+                        else (
+                            "当前区间暂无广告消耗数据，请先上传对应美西结算日的 Meta CSV 报表或切换有消耗的历史日期。"
+                            if sp <= 0
+                            else "前端消耗与站内转化链路数据已对齐，重点对照下方素材卡片执行留优汰劣。"
+                        )
+                    )
+                )
+            ),
+            "action_steps": [
+                "先核对面板购买数与独立站实付单数差异，排查延迟回传与私域成交",
+                f"任何单均成本高于预警线 ${be_us:.0f} 且无加购/结账信号的测试组果断止损",
+            ],
+        },
+        {
+            "category": "CREATIVE_RACE",
+            "badge_cn": "赛马素材拆解",
+            "title_cn": f"窗口涉及 {len(compact_creatives)} 套素材 · 聚焦头部出单基因与空烧止血",
+            "metrics_strip": [
+                f"在跑/活跃 {len(compact_creatives)} 套",
+                f"胜出/主力 {sum(1 for c in compact_creatives if '赢家' in str(c.get('verdict_badge_cn') or '') or '主力' in str(c.get('verdict_badge_cn') or ''))} 套",
+                f"待止损 {sum(1 for c in compact_creatives if '淘汰' in str(c.get('verdict_badge_cn') or '') or '止损' in str(c.get('verdict_badge_cn') or ''))} 套",
+            ],
+            "diagnosis_cn": (
+                "头部素材表现："
+                + "；".join(
+                    f"{c['global_cr_id']}（{c['hook_selling']}，花费 ${c['spend_usd']:.1f}，实付 {c['paid_orders_cnt']} 单，{c['verdict_badge_cn']}）"
+                    for c in compact_creatives[:3]
+                )
+                if compact_creatives
+                else "所选时间窗口内暂无素材花费记录，可切换至近 7 天或历史有投日期复盘。"
+            ),
+            "action_steps": [
+                "保留跑赢预警线的素材原帖不动，单次加预算不超过 20%",
+                "对高点击 0 加购素材检查首图是否承诺过满导致进站落差",
+            ],
+        },
+        {
+            "category": "VISITOR_14D",
+            "badge_cn": "独立站 14 维访客画像",
+            "title_cn": f"洁净访客 {clean_v} 人 · 旗舰终端占比 {round(flagship_v * 100.0 / max(1, clean_v), 1) if clean_v else 0}%",
+            "metrics_strip": [
+                f"原始访问 {tot_v}",
+                f"过滤机房/爬虫 {bot_v}",
+                f"旗舰/高端机 {flagship_v}",
+                f"iOS 访客 {ios_v}",
+            ],
+            "diagnosis_cn": (
+                f"窗口内独立站 14 维探针共记录 {tot_v} 次访问（剔除 {bot_v} 次机房/爬虫后净访客 {clean_v} 人），"
+                f"高端/旗舰终端占比 {round(flagship_v * 100.0 / max(1, clean_v), 1) if clean_v else 0}%。"
+                if tot_v > 0
+                else "所选窗口内独立站 14 维访客探针暂无明细记录，可先点击右上角【刷新网站订单】同步最新访客真值。"
+            ),
+            "action_steps": [
+                "若低端安卓秒跳占比高，复核版位是否严格勾选仅移动设备 + FB/IG 且关闭 Audience Network",
+                "高净值访客深浏览但未付款时，检查商品页价格透明度与批次 COA 展示位置",
+            ],
+        },
+    ]
+
+    headline_summary_cn = (
+        f"赛马窗口 {summary['window_pt']} 多源诊断完成：消耗 ${sp:,.2f}，独立站实付 {paid} 单（销售额 ${sales:,.2f}，ROI {f'{roi:.2f}x' if roi is not None else '—'}）。"
+    )
+    engine_mode = "MULTI_SOURCE_DETERMINISTIC"
+    model_used = "local-multi-source-fusion"
+
+    if allow_llm:
+        router = LLMRouter(settings)
+        st = router.public_status()
+        if st.get("active"):
+            prompt_payload = {
+                "window_pt": summary["window_pt"],
+                "warning_line_cpa_usd": be_us,
+                "summary": summary,
+                "visitor_14d": {
+                    "raw_visits": tot_v,
+                    "bot_filtered": bot_v,
+                    "clean_visits": clean_v,
+                    "flagship_visits": flagship_v,
+                    "ios_visits": ios_v,
+                },
+                "creatives": compact_creatives[:8],
+            }
+            ai_prompt = (
+                "你是资深跨境科研多肽广告投放数据分析师。请融合以下【素材属性 + Meta CSV 报表 + 独立站 14 维访客与实付订单】数据，"
+                "输出结构清晰、适合前端多栏卡片排版的实战中文诊断 JSON（严禁提及货本/净利/POAS，仅用销售额、ROI、预警线与实战漏斗指标）：\n"
+                f"{json.dumps(prompt_payload, ensure_ascii=False)}\n"
+                '返回严格 JSON：{"headline_summary_cn": "一句话核心结论", "cards": ['
+                '{"category": "CSV_FUNNEL", "badge_cn": "报表漏斗体检", "title_cn": "...", "metrics_strip": ["..."], "diagnosis_cn": "...", "action_steps": ["...", "..."]},'
+                '{"category": "CREATIVE_RACE", "badge_cn": "赛马素材拆解", "title_cn": "...", "metrics_strip": ["..."], "diagnosis_cn": "...", "action_steps": ["...", "..."]},'
+                '{"category": "VISITOR_14D", "badge_cn": "独立站 14 维访客画像", "title_cn": "...", "metrics_strip": ["..."], "diagnosis_cn": "...", "action_steps": ["...", "..."]}'
+                "]}"
+            )
+            ai_resp = router.generate_json(ai_prompt, use_pro=False, reasoning_effort="low")
+            if isinstance(ai_resp, dict) and isinstance(ai_resp.get("cards"), list) and len(ai_resp["cards"]) >= 2:
+                headline_summary_cn = str(ai_resp.get("headline_summary_cn") or headline_summary_cn)
+                cards = [
+                    {
+                        "category": str(c.get("category") or f"CARD_{idx}"),
+                        "badge_cn": str(c.get("badge_cn") or "多源分析"),
+                        "title_cn": str(c.get("title_cn") or "诊断结论"),
+                        "metrics_strip": [str(m) for m in (c.get("metrics_strip") or [])][:5],
+                        "diagnosis_cn": str(c.get("diagnosis_cn") or ""),
+                        "action_steps": [str(a) for a in (c.get("action_steps") or [])][:4],
+                    }
+                    for idx, c in enumerate(ai_resp["cards"][:4])
+                    if isinstance(c, dict)
+                ]
+                engine_mode = str(st.get("engine_mode") or "LLM_LIVE")
+                model_used = str(st.get("model") or "gemini")
+
+    ref_id = f"hr_ai_{s_pt}_{e_pt}_{'_'.join(site_ids or ['all'])[:24]}"
+    return {
+        "ok": True,
+        "analysis_ref_id": ref_id,
+        "target_type": "HORSE_RACE_WINDOW_AI",
+        "start_date_pt": s_pt,
+        "end_date_pt": e_pt,
+        "window_pt": summary["window_pt"],
+        "warning_line_cpa_usd": be_us,
+        "engine_mode": engine_mode,
+        "model_used": model_used,
+        "headline_summary_cn": headline_summary_cn,
+        "ready_summary": summary,
+        "cards": cards,
+        "generated_at": utc_now_iso(),
+    }

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
@@ -42,9 +43,12 @@ LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN = (
     "凡是已封禁或历史停用的旧账户/旧站，投手已无法登录后台修改，绝对禁止输出“关停该组”、“调预算”、“改链接”等针对旧死户的执行指令；对旧户赢家只提炼视觉卖点到当前在投活户重做，对旧户亏损只做避坑总结。\n\n"
     "【铁律 2 — 严禁对 legacy_unbound 老站数据妄下转化死刑】：\n"
     "老站未绑追踪探针的历史数据中，前端点击率达标但账面显示 0 成交的广告可能存在私域漏记，严禁直接定性为不转化废片，仅提示可在新活户绑新链接小预算重测。\n\n"
-    "【铁律 3 — 全程说人话、严禁泄露代码词或算假 $0 成本】：\n"
+    "【铁律 3 — 全程说人话、严禁泄露代码词或算假 $0 成本，严守成本隔离】：\n"
     "在返回给用户的标题和正文中，绝对禁止出现 `is_operable`、`SQL 准账`、`BANNED`、`LEGACY_UNBOUND`、`BOUND_VERIFIED`、`CPQI`、同步毫秒数（如 `1534ms`）等内部字段名，绝对禁止罗列一长串 18 位广告 ID；"
-    "若本期独立站已有实付订单但广告花费为 $0.00（尚未导入在投户 CSV 花费表），必须写明“待导入在投户 CSV 花费表后核算单均成本”，严禁写出“单均 CPA $0.00”或“比保本线省 $XX”；且不要在正文第一行重复打印报告总标题。"
+    "对外统一称呼单均成本阈值为“预警线”（严禁出现“保本线”字样），且严禁在投手报告中提及货值成本、COGS、毛利、账面净利润或现金回报比 POAS，只呈现广告花费、实收总销售额、粗放 ROI 与单均付款成本；"
+    "若本期独立站已有实付订单但广告花费为 $0.00（尚未导入在投户 CSV 花费表），必须写明“待导入在投户 CSV 花费表后核算单均成本”，严禁写出“单均 CPA $0.00”或“比预警线省 $XX”；且不要在正文第一行重复打印报告总标题。\n\n"
+    "【铁律 4 — 严守 Meta 黑箱与独立站选择偏差边界】：\n"
+    "外部报表只观测穿过定向→Andromeda检索→GEM精排→总价值竞价→Pacing后的幸存曝光，严禁把高 CPM 或不起量武断归因为“Andromeda 检索层排斥”；任何涉及平台内部黑箱偏好的推测必须标注【业务工作假设】，一切裁决以端到端实盘成本、站内相对提升度与 30 天现金回报为准。"
 )
 
 
@@ -604,6 +608,28 @@ def _query_sql_truth_window(
     }
 
 
+def _sanitize_buyer_report_markdown(text: str) -> str:
+    """Ensure BUYER-visible periodic reports never display `保本线` or legacy pre-V4 profit/COGS figures."""
+    if not text:
+        return text
+    cleaned = text.replace("保本线", "预警线")
+    # Strip pre-V4 cached clauses like `，当前账面净利润 $1,286.08` or `，账面毛利 $123.45`
+    cleaned = re.sub(
+        r"[，,]\s*(?:当前)?(?:账面)?(?:净)?(?:毛利|净利润|利润|货值成本|COGS)\s*(?:约|为)?\s*`?\$?-?[0-9][0-9,]*(?:\.[0-9]+)?`?",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"(?:当前)?(?:账面)?(?:净)?(?:毛利|净利润|货值成本|COGS)\s*(?:约|为)?\s*`?\$?-?[0-9][0-9,]*(?:\.[0-9]+)?`?",
+        "（仅展示销售额与粗放 ROI）",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = cleaned.replace("净 ROI", "粗放 ROI").replace("净ROI", "粗放 ROI")
+    return cleaned
+
+
 def _parse_report_row(r: sqlite3.Row, viewer_role: str = "BUYER") -> dict[str, Any]:
     d = dict(r)
     for col in ("site_ids_json", "sql_truth_json", "digest_json", "action_commitments_json", "evidence_trace_json"):
@@ -613,11 +639,19 @@ def _parse_report_row(r: sqlite3.Row, viewer_role: str = "BUYER") -> dict[str, A
             d[col.replace("_json", "")] = [] if col in ("site_ids_json", "action_commitments_json") else {}
     if str(viewer_role or "").upper() != "ADMIN":
         if isinstance(d.get("sql_truth"), dict):
-            d["sql_truth"] = {k: v for k, v in d["sql_truth"].items() if k != "acct_net_profit_usd"}
+            d["sql_truth"] = {
+                k: v
+                for k, v in d["sql_truth"].items()
+                if k not in ("acct_net_profit_usd", "cogs_usd", "net_profit_usd", "cash_poas_ratio")
+            }
             d["sql_truth_json"] = json.dumps(d["sql_truth"], ensure_ascii=False)
         if isinstance(d.get("evidence_trace"), dict):
             d["evidence_trace"] = scrub_evidence_for_role(d["evidence_trace"], viewer_role)
             d["evidence_trace_json"] = json.dumps(d["evidence_trace"], ensure_ascii=False)
+        if isinstance(d.get("markdown_body"), str):
+            d["markdown_body"] = _sanitize_buyer_report_markdown(d["markdown_body"])
+        if isinstance(d.get("title_cn"), str):
+            d["title_cn"] = d["title_cn"].replace("保本线", "预警线")
     return d
 
 
@@ -826,15 +860,15 @@ def generate_periodic_report(
     )
     visit_str = f"{sql_truth['click_to_visit_pct']}%" if sql_truth.get("click_to_visit_pct") is not None else "待导入点击数据"
     be_cmp = (
-        f"低于保本线 ${be_cpa:.0f}（单均省 ${be_cpa - sql_truth['avg_paid_cpa_usd']:.1f}）"
+        f"低于预警线 ${be_cpa:.0f}（单均省 ${be_cpa - sql_truth['avg_paid_cpa_usd']:.1f}）"
         if sql_truth["avg_paid_cpa_usd"] is not None and sql_truth["avg_paid_cpa_usd"] <= be_cpa
         else (
-            f"高于保本线 ${be_cpa:.0f}"
+            f"高于预警线 ${be_cpa:.0f}"
             if sql_truth["avg_paid_cpa_usd"] is not None
             else (
-                f"补传花费后对比保本线 ${be_cpa:.0f}"
+                f"补传花费后对比预警线 ${be_cpa:.0f}"
                 if int(sql_truth["paid_orders_cnt"] or 0) > 0
-                else f"保本线 ${be_cpa:.0f}"
+                else f"预警线 ${be_cpa:.0f}"
             )
         )
     )
@@ -928,7 +962,7 @@ def generate_periodic_report(
         title_cn = f"{pkey} 月度总结 · {u_row['display_name']}"
         roi_str = f"{sql_truth['net_roi']:.2f}x" if sql_truth["net_roi"] is not None else "待导花费后计算"
         grade = (
-            "A 级主力投手（单均成本稳居保本线内，具备扩预算资格）"
+            "A 级主力投手（单均成本稳居预警线内，具备扩预算资格）"
             if (sql_truth["avg_paid_cpa_usd"] is not None and float(sql_truth["spend_usd"] or 0) > 0 and sql_truth["avg_paid_cpa_usd"] <= be_cpa)
             else "B 级稳健投手（建议补齐每日花费归因并提升新图胜率）"
         )
@@ -966,11 +1000,11 @@ def generate_periodic_report(
         clean_truth_for_llm = {
             k: v
             for k, v in sql_truth.items()
-            if k not in ("bridge_alerts", "creative_verdicts")
+            if k not in ("bridge_alerts", "creative_verdicts", "acct_net_profit_usd", "cogs_usd", "net_profit_usd", "cash_poas_ratio")
         }
         clean_truth_for_llm["untagged_bridge_summary"] = {
-            "unregistered_ads_count": int(br_raw.get("total_unreg_ads") or 0),
-            "missing_param_ads_count": int(br_raw.get("total_missing_param_ads") or 0),
+            "unregistered_ads_count": int(br_raw.get("total_actionable_unreg_ads", br_raw.get("total_unreg_ads")) or 0),
+            "missing_param_ads_count": int(br_raw.get("total_actionable_missing_param_ads", br_raw.get("total_missing_param_ads")) or 0),
             "untagged_alert_sites": br_raw.get("untagged_alert_sites") or [],
         }
         prompt = (

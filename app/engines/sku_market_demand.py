@@ -200,6 +200,76 @@ def scan_intel_creatives_for_catalog_skus(
                 pg = str(r["page_name"] or r["ext_ad_id"] or f"#{r['id']}")
                 st["sample_peer_pages"].append(f"{pg} ({days_run}d)")
 
+    # Also fuse 8-dim `adlib_deep_cache` (`COMPANY_ADS` full US active matrices & `LANDING_INFO` scraped prices)
+    try:
+        deep_rows = con.execute(
+            """
+            SELECT cache_kind, target_id, payload_json
+            FROM adlib_deep_cache
+            WHERE cache_kind IN ('COMPANY_ADS', 'LANDING_INFO')
+            ORDER BY fetched_at DESC
+            LIMIT 60
+            """
+        ).fetchall()
+    except sqlite3.Error:
+        deep_rows = []
+
+    for dr in deep_rows:
+        try:
+            payload = json.loads(dr["payload_json"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        kind = str(dr["cache_kind"] or "")
+        if kind == "COMPANY_ADS":
+            c_ads = payload.get("ads") if isinstance(payload.get("ads"), list) else []
+            for ma in c_ads[:30]:
+                if not isinstance(ma, dict):
+                    continue
+                m_blob = f"{ma.get('title') or ''} {ma.get('body') or ''}"
+                m_low = m_blob.lower()
+                m_days = int(ma.get("days") or 0)
+                for code, m in matchers.items():
+                    hit = bool(m["code_re"].search(m_blob)) or any(
+                        (term in m_low if (" " in term or "+" in term or "-" in term) else bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", m_low)))
+                        for term in m["terms"]
+                    )
+                    if hit:
+                        st = stats[code]
+                        st["deep_matrix_ads_cnt"] = int(st.get("deep_matrix_ads_cnt") or 0) + 1
+                        if m_days >= 14:
+                            st["long_lived_peer_ads_cnt"] += 1
+                        if m_days > st["max_peer_running_days"]:
+                            st["max_peer_running_days"] = m_days
+        elif kind == "LANDING_INFO":
+            prod = payload.get("product") if isinstance(payload.get("product"), dict) else {}
+            p_title = str(prod.get("title") or payload.get("title") or "")
+            p_vars = prod.get("variants") if isinstance(prod.get("variants"), list) else []
+            var_blob = p_title + " " + " ".join(str(v.get("name") or "") for v in p_vars[:10] if isinstance(v, dict))
+            var_low = var_blob.lower()
+            var_prices = [
+                float(v["price"])
+                for v in p_vars[:10]
+                if isinstance(v, dict) and v.get("price") is not None and str(v["price"]).replace(".", "", 1).isdigit()
+            ]
+            if not var_prices and prod.get("price") is not None:
+                try:
+                    var_prices = [float(prod["price"])]
+                except (TypeError, ValueError):
+                    var_prices = []
+            if var_prices:
+                for code, m in matchers.items():
+                    hit = bool(m["code_re"].search(var_blob)) or any(
+                        (term in var_low if (" " in term or "+" in term or "-" in term) else bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", var_low)))
+                        for term in m["terms"]
+                    )
+                    if hit:
+                        st = stats[code]
+                        bucket = st.setdefault("competitor_scraped_prices_usd", [])
+                        if len(bucket) < 8:
+                            bucket.append(round(min(var_prices), 2))
+
     return stats
 
 

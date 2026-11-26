@@ -285,10 +285,10 @@ def test_adlib_team_wide_rbac_credit_masking_and_8d_penetration(adlib_env):
     h_buyer = _auth_headers(client, "GH", "buyer123")
     h_tech = _auth_headers(client, "tech", "tech888")
 
-    # 1. Topology closure remains 100% healthy with 36 active tables
+    # 1. Topology closure remains 100% healthy with 40 active tables (including site_adlib_favorites per-site isolation table)
     topo = client.get("/api/admin/topology-audit", headers=h_admin).json()
     assert topo["healthy"] is True
-    assert topo["active_tables_count"] == 36
+    assert topo["active_tables_count"] == 40
 
     # 2. TECH is strictly blocked (403) from business/creative External Ad Library endpoints
     assert client.post("/api/adlib/search", headers=h_tech, json={"query": "Peptides"}).status_code == 403
@@ -427,3 +427,77 @@ def test_skill_monitoring_baseline_diff_and_kb_linkage(adlib_env):
     ).status_code == 200
     del_r = client.delete(f"/api/admin/users/{cr_u['user_id']}", headers=h_admin)
     assert del_r.status_code == 200
+
+
+def test_adlib_favorites_folders_and_creative_lab_quick_stage(adlib_env):
+    client, _ = adlib_env
+    h_buyer = _auth_headers(client, "GH", "buyer123")
+    h_tech = _auth_headers(client, "tech", "tech888")
+
+    # TECH strictly forbidden on all favorites endpoints
+    assert client.get("/api/adlib/favorites", headers=h_tech).status_code == 403
+    assert client.post("/api/adlib/favorites/save", headers=h_tech, json={"id": 1}).status_code == 403
+    assert client.post("/api/adlib/favorites/remove", headers=h_tech, json={"id": 1}).status_code == 403
+    assert client.post("/api/adlib/favorites/folders", headers=h_tech, json={"action": "create", "name": "X"}).status_code == 403
+
+    # Create a custom folder
+    f_create = client.post("/api/adlib/favorites/folders", headers=h_buyer, json={"action": "create", "name": "美区瓶拍精选"})
+    assert f_create.status_code == 200
+    assert "美区瓶拍精选" in f_create.json()["folders"]
+
+    # Fetch live search ads and bookmark the first ad into the custom folder with a note
+    s_r = client.post("/api/adlib/search", headers=h_buyer, json={"mode": "keyword", "query": "Peptides", "country": "US"}).json()
+    sample_ad = s_r["ads"][0]
+    save_r = client.post(
+        "/api/adlib/favorites/save",
+        headers=h_buyer,
+        json={"ad": sample_ad, "folder": "美区瓶拍精选", "note": "右下角COA构图干净，适合改TR20"},
+    )
+    assert save_r.status_code == 200
+    saved = save_r.json()
+    assert saved["ok"] is True
+    assert saved["folder"] == "美区瓶拍精选"
+    assert saved["favorites_count"] >= 1
+    intel_id = saved["id"]
+
+    # List favorites filtered by folder and search note
+    fav_list = client.get("/api/adlib/favorites?folder=美区瓶拍精选&q=TR20", headers=h_buyer).json()
+    assert fav_list["ok"] is True
+    assert len(fav_list["items"]) == 1
+    assert fav_list["items"][0]["id"] == intel_id
+    assert fav_list["items"][0]["folder"] == "美区瓶拍精选"
+    assert "TR20" in fav_list["items"][0]["note"]
+    assert sample_ad["id"] in fav_list["starred_folder_map"]
+
+    # Quick-pick stage directly by intel_id into Creative Lab
+    staged = client.post("/api/adlib/stage-for-lab", headers=h_buyer, json={"intel_id": intel_id}).json()
+    assert staged["ok"] is True
+    assert staged["intel_id"] == intel_id
+    assert staged["ad_archive_id"] == sample_ad["id"]
+    assert staged["favorite_folder"] == "美区瓶拍精选"
+    assert "TR20" in staged["favorite_note"]
+    assert "HPLC" in staged["primary_text"]
+
+    # Delete custom folder -> item safely moves back to 默认收藏
+    f_del = client.post("/api/adlib/favorites/folders", headers=h_buyer, json={"action": "delete", "name": "美区瓶拍精选"})
+    assert f_del.status_code == 200
+    after_del = client.get("/api/adlib/favorites", headers=h_buyer).json()
+    moved = next(it for it in after_del["items"] if it["id"] == intel_id)
+    assert moved["folder"] == "默认收藏"
+
+    # Remove from favorites -> starred=False, still preserved when include_unstarred=true
+    rem = client.post("/api/adlib/favorites/remove", headers=h_buyer, json={"id": intel_id}).json()
+    assert rem["ok"] is True
+    fav_after_rem = client.get("/api/adlib/favorites", headers=h_buyer).json()
+    assert all(it["id"] != intel_id for it in fav_after_rem["items"])
+    all_after_rem = client.get("/api/adlib/favorites?include_unstarred=true", headers=h_buyer).json()
+    assert any(it["id"] == intel_id and it["starred"] is False for it in all_after_rem["items"])
+
+    # Hot keywords: 4 starter defaults + auto-added from search history + removable custom term
+    assert client.get("/api/adlib/hot-keywords", headers=h_tech).status_code == 403
+    hk0 = client.get("/api/adlib/hot-keywords", headers=h_buyer).json()["keywords"]
+    assert [x["term"] for x in hk0[:4]] == ["Peptides", "Peptide Vials", "Peptide distributor", "Peptide Factory"]
+    s_custom = client.post("/api/adlib/search", headers=h_buyer, json={"mode": "keyword", "query": "BPC-157 Kit", "country": "US"}).json()
+    assert any(x["term"] == "BPC-157 Kit" and not x["is_default"] for x in s_custom["hot_keywords"])
+    rem_hk = client.post("/api/adlib/hot-keywords/remove", headers=h_buyer, json={"term": "BPC-157 Kit"}).json()
+    assert all(x["term"] != "BPC-157 Kit" for x in rem_hk["keywords"])

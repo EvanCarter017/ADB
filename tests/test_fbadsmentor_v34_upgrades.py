@@ -76,9 +76,10 @@ def test_v34_1_31col_csv_cbo_fatigue_payment_drop_shield_and_9sec_diagnosis(v34_
         "US_ABO_Creative_Test,Test_Set_Wholesale,Ad04_HighCart_CardDrop_C0504,ACTIVE,3420,4788,1.40,USD,125.00,1,11,18,8,1.94,3.09,52,0.74,box.png,,60.00,,12.50,125.00,0,,AUCTION,OUTCOME_SALES,45,DAILY,,2026-11-15,2026-11-21\n"
         "US_ABO_Creative_Test,Test_Set_New24h,Ad05_New_24h_C0505,ACTIVE,410,451,1.10,USD,27.96,0,1,2,1,2.33,2.66,9,0.00,nad.png,,62.00,,0.00,,0,,AUCTION,OUTCOME_SALES,30,DAILY,,2026-11-21,2026-11-21\n"
     )
+    assert gh.post("/api/ad-accounts/FS_V34_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     up = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_V34_01", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("meta_32col.csv", csv_32col.encode("utf-8-sig"), "text/csv")},
     )
     assert up.status_code == 200, up.text
@@ -185,9 +186,12 @@ def test_v34_2_creative_lab_20dim_formulas_4para_copy_and_roas_sandbox_rbac(v34_
     assert len(r["tof_mof_bof_matrix"]) == 3
     assert len(r["pitfalls_to_avoid"]) >= 3
     assert "### 一、" in r["strategy_report_md"]
-    # Verify 4-paragraph spacing on primary_text
-    p0 = r["copy_prescriptions"][0]["primary_text"]
-    assert len([seg for seg in p0.split("\n\n") if seg.strip()]) == 4
+    # Verify V4 diverse 3-style commercial copy prescriptions (no longer uniform 4-paragraph template)
+    copies = r["copy_prescriptions"]
+    assert len(copies) == 3
+    assert len({c.get("style_code") for c in copies}) == 3
+    p0 = copies[0]["primary_text"]
+    assert len([seg for seg in p0.split("\n\n") if seg.strip()]) >= 3
 
     # 2. Executive Company-Level ROAS Sandbox: strict RBAC (403 for BUYER and TECH) & exact scaling formulas
     assert gh.get("/api/admin/roas-sandbox").status_code == 403

@@ -71,9 +71,10 @@ def test_1_blank_result_indicator_zero_fake_purchases_and_nan_inf_guard(env_004)
         "报告开始日期,报告结束日期,广告系列名称,广告系列投放,已花费金额 (USD),展示次数,链接点击量,落地页浏览量,成效,成效指标\n"
         "2026-11-20,2026-11-21,GH_Traffic_C0401,active,60.00,2200,25,22,25,\n"
     )
+    assert gh.post("/api/ad-accounts/FS_004_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     resp = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_004_01", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("traffic_blank_ind.csv", csv_blank_ind.encode("utf-8-sig"), "text/csv")},
     )
     assert resp.status_code == 200, resp.text
@@ -144,7 +145,7 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
     )
     r_d1 = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "GH_ACC_B", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": (f"GH_ACC_B_{d1_pt}.csv", day1_csv.encode("utf-8"), "text/csv")},
     )
     assert r_d1.status_code == 200, r_d1.text
@@ -174,7 +175,7 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
     )
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "GH_ACC_B", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": (f"GH_ACC_B_{d2_pt}.csv", day2_csv.encode("utf-8"), "text/csv")},
     ).status_code == 200
 
@@ -199,7 +200,7 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
     )
     r_as = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "GH_ACC_A", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("GH_ACC_A_adsets.csv", adset_csv.encode("utf-8"), "text/csv")},
     )
     assert r_as.status_code == 200, r_as.text
@@ -219,15 +220,23 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
 
     # Identically named dead ads in TWO DIFFERENT ad accounts (`GH_ACC_A` vs `GH_ACC_B`) must NOT be merged together,
     # and `pause_immediately_ads` preserves `ad_account_id`, `campaign_name_raw`, and `adset_name`!
-    same_name_two_accs = (
+    same_name_acc_a = (
         "Reporting starts,Reporting ends,Account ID,Campaign name,Ad set name,Ad ID,Ad name,Delivery,Amount spent (USD),Impressions,Link clicks,Landing page views\n"
         f"{d2_pt},{d2_pt},GH_ACC_A,Camp_Dead_A,Set_Dead_A,ad_da_1,Shared_Dead_Name,active,55.00,900,25,23\n"
+    )
+    same_name_acc_b = (
+        "Reporting starts,Reporting ends,Account ID,Campaign name,Ad set name,Ad ID,Ad name,Delivery,Amount spent (USD),Impressions,Link clicks,Landing page views\n"
         f"{d2_pt},{d2_pt},GH_ACC_B,Camp_Dead_B,Set_Dead_B,ad_db_1,Shared_Dead_Name,active,58.00,950,27,24\n"
     )
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
-        files={"file": ("two_accs.csv", same_name_two_accs.encode("utf-8"), "text/csv")},
+        data={"site_id": "s0008", "ad_account_id": "GH_ACC_A", "snapshot_kind": "DAILY_CANONICAL"},
+        files={"file": ("acc_a.csv", same_name_acc_a.encode("utf-8"), "text/csv")},
+    ).status_code == 200
+    assert gh.post(
+        "/api/csv/upload",
+        data={"site_id": "s0008", "ad_account_id": "GH_ACC_B", "snapshot_kind": "DAILY_CANONICAL"},
+        files={"file": ("acc_b.csv", same_name_acc_b.encode("utf-8"), "text/csv")},
     ).status_code == 200
 
     bp = next(b for b in gh.get("/api/workbench").json()["battle_blueprints_1600"] if b["site_id"] == "s0008")
@@ -411,13 +420,14 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
     ).status_code == 200
 
     # Upload $45 spend with 15 `$3` messaging chats on `s0008` -> MUST NOT unlock Website `main_cbo_70pct_usd`!
+    assert gh.post("/api/ad-accounts/FS_004_04/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     msg_csv = (
         "报告开始日期,报告结束日期,广告系列名称,广告系列投放,广告组预算,广告组预算类型,已花费金额 (USD),展示次数,链接点击量,落地页浏览量,成效,成效指标\n"
         "2026-11-18,2026-11-21,GH_Msg_Chat_C0430,active,15,单日预算,45.00,1600,30,0,15,actions:onsite_conversion.messaging_conversation_started_7d\n"
     )
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_004_04", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("msg_3usd.csv", msg_csv.encode("utf-8"), "text/csv")},
     ).status_code == 200
 
@@ -529,7 +539,7 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
     )
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_004_04", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("win1.csv", win1_csv.encode("utf-8"), "text/csv")},
     ).status_code == 200
 
@@ -552,7 +562,7 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
     )
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_004_04", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("win2.csv", win2_csv.encode("utf-8"), "text/csv")},
     ).status_code == 200
 

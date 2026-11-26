@@ -204,7 +204,7 @@ def test_4_gb18030_csv_parser_us_pr_split_and_wild_reclamation(test_env):
 
     res = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_-_2", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("guanghui_gb18030.csv", gb_bytes, "text/csv")},
     )
     assert res.status_code == 200, res.text
@@ -303,7 +303,7 @@ def test_6_dual_track_gate_phash_anti_association_and_store_link_api(test_env):
             "post_format": "LINK_CARD",
             "primary_text": "HPLC >=99% Batch COA Verified (RT40 & BB20 10-Vial Kits). Cold-storage stocked — shop online with pricing on our website.",
             "headline_text": "Dalhoben · 10-Vial Kits · Shop Direct Online",
-            "description_text": "Cold Storage · 5-8 Days Delivery · Apple Pay & Klarna",
+            "description_text": "Cold Storage · 5-8 Days Delivery · Secure Card & Apple Pay",
             "page_name_used": "Dalhoben Official Lab",
         },
         files={"file": ("clean_kit.png", clean_img, "image/png")},
@@ -377,7 +377,7 @@ def test_7_intraday_isolation_14d_stitch_calibration_and_dynamic_remix(test_env)
     ).encode("utf-8")
     assert mg.post(
         "/api/csv/upload",
-        data={"site_id": "s0010", "snapshot_kind": "INTRADAY_DIFF"},
+        data={"site_id": "s0010", "ad_account_id": "MG_US_PRIME_01", "snapshot_kind": "INTRADAY_DIFF"},
         files={"file": ("intraday_2300.csv", intra_csv, "text/csv")},
     ).status_code == 200
 

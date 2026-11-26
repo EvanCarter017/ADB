@@ -33,6 +33,7 @@ from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
 from .knowledge_calibrator import (
     ENTRY_GATEWAY_SKUS,
     OBJECTION_CATEGORY_META,
+    compute_market_angle_fit,
     ensure_knowledge_vault_initialized,
     refresh_live_boosts_on_posteriors,
 )
@@ -384,21 +385,29 @@ def generate_creative_prescriptions(
             },
         ]
 
-    # Compute Exploitation Utility for each arm
+    # Compute Exploitation Utility for each arm (with cold-start US Quality/COA vs PR Price/Logistics market alignment)
     for arm in l3_rows:
         a_p = max(0.05, float(arm.get("alpha_post") or 1.0))
         b_p = max(0.05, float(arm.get("beta_post") or 3.0))
         post_mean = a_p / (a_p + b_p)
         poas_eff = min(float(arm["cash_poas_ratio"] if arm.get("cash_poas_ratio") is not None else 1.0) / 2.5, 1.0)
         poas_eff = max(0.0, poas_eff)
+        runs_n = float(arm.get("settled_runs_n") or 0.0)
+        fit_tier, fit_delta = compute_market_angle_fit(cc, str(arm.get("hook_tag") or ""), str(arm.get("selling_point_tag") or ""))
+        market_bias = (fit_delta * 1.6) if runs_n < 3.0 else 0.0
         # Small deterministic site jitter (<= 0.008) breaks exact cold-start ties differently across sites
         tie_j = (int(hashlib.md5(f"{site_id}:{arm['slot_key']}".encode()).hexdigest()[:4], 16) / 65535.0) * 0.008
+        arm["market_fit_tier"] = fit_tier
         arm["post_mean"] = round(post_mean, 4)
-        arm["exploit_utility"] = round(0.55 * post_mean + 0.45 * poas_eff + tie_j, 5)
+        arm["exploit_utility"] = round(0.55 * post_mean + 0.45 * poas_eff + market_bias + tie_j, 5)
 
-    settled_pool = [a for a in l3_rows if float(a.get("settled_runs_n") or 0.0) >= 0.5]
-    unsettled_sorted = sorted([a for a in l3_rows if float(a.get("settled_runs_n") or 0.0) < 0.5], key=lambda x: -x["exploit_utility"])
-    exploit_candidates = sorted(settled_pool, key=lambda x: -x["exploit_utility"]) + unsettled_sorted
+    strong_settled = [
+        a for a in l3_rows
+        if float(a.get("settled_runs_n") or 0.0) >= 3.0
+        or (float(a.get("settled_runs_n") or 0.0) >= 0.5 and a.get("market_fit_tier") != "MISMATCH")
+    ]
+    other_sorted = sorted([a for a in l3_rows if a not in strong_settled], key=lambda x: -x["exploit_utility"])
+    exploit_candidates = sorted(strong_settled, key=lambda x: -x["exploit_utility"]) + other_sorted
 
     chosen_slots: list[dict[str, Any]] = []
     used_hook_sell: set[tuple[str, str]] = set()
@@ -458,6 +467,9 @@ def generate_creative_prescriptions(
 
     if not explore_pool:
         explore_pool = [a for a in l3_rows if (str(a["hook_tag"]), str(a["selling_point_tag"])) not in used_hook_sell] or l3_rows
+    aligned_explore = [a for a in explore_pool if compute_market_angle_fit(cc, str(a.get("hook_tag") or ""), str(a.get("selling_point_tag") or ""))[0] != "MISMATCH"]
+    if aligned_explore:
+        explore_pool = aligned_explore
 
     scored_explore: list[tuple[float, dict[str, Any]]] = []
     for ea in explore_pool:
@@ -465,7 +477,8 @@ def generate_creative_prescriptions(
         b_p = max(0.1, float(ea.get("beta_post") or 3.0))
         v_b = float(ea.get("voc_demand_boost") or 0.0)
         l_b = float(ea.get("adlib_longevity_boost") or 0.0)
-        theta = rng.betavariate(a_p, b_p) + 0.15 * v_b + 0.15 * l_b
+        _, fit_d = compute_market_angle_fit(cc, str(ea.get("hook_tag") or ""), str(ea.get("selling_point_tag") or ""))
+        theta = rng.betavariate(a_p, b_p) + 0.15 * v_b + 0.15 * l_b + fit_d
         scored_explore.append((theta, ea))
     scored_explore.sort(key=lambda x: -x[0])
 
@@ -601,12 +614,12 @@ def generate_creative_prescriptions(
             "   - 海报商业版式 (`chosen_layout_type_cn`：上下背书条商业海报 | 中心主视觉10支盒装矩阵 | 去中间商痛点分栏对照 | 阶梯批发实力信息卡)；\n"
             "   - 完整的英文 `1:1 (1024x1024)` 商业广告海报生图提示词 (`image_gen_prompt_en`)：必须是带顶部品牌标 + 吸睛英文大标题 + 真实利益/实力徽章 + 高清冻干白色粉饼西林瓶/10支套盒主视觉 + 清晰不乱码的 3 行瓶贴 (`品牌 / SKU缩写 / mg规格`) + 底部 4 图标信任底栏的完整商业信息流海报（严禁写成无字纯产品摄影图！）；\n"
             "   - 物理与光学一致性铁律：`image_gen_prompt_en` 中的机位透视、前景载体道具、前景精确瓶数/盒数、瓶盖铝圈颜色必须与该槽输入的 `mandatory_locked_skin` 100% 一致（例如锁定 MACRO_CLOSEUP 时背景必须是浅景深光学虚化，绝不能写远景整栋建筑；锁定 FIVE_ROW 必须画恰好 5 支；锁定 TEN_KIT_BOX 画完整 10 支套盒）！\n"
-            "3. Meta 保命硬红线（仅限真封号项）：严禁出现任何受控处方药全称（如 Semaglutide/Tirzepatide/Retatrutide/Ozempic/Mounjaro）、严禁出现针头/注射器/人体皮肤/软尺量腰、严禁编造超过 `max_allowed_discount_pct` 的虚假百分比折扣。"
+            "3. Meta 保命硬红线与文案双禁令（仅限真封号项 + 业务铁律）：严禁出现任何受控处方药全称（如 Semaglutide/Tirzepatide/Retatrutide/Ozempic/Mounjaro）、严禁出现针头/注射器/人体皮肤/软尺量腰、严禁编造超过 `max_allowed_discount_pct` 的虚假百分比折扣；【全站文案双禁令】：① 严禁在 `primary_text`/`headline`/`description` 中出现任何站点域名或网址（.com/.net/.org/.shop/.store/.io 或 http/www，行动号召改为引导点击下方按钮如 Tap 'Shop Now' below）；② 我方独立站无分期付款选项，严禁在海报或文案中出现 Klarna / Afterpay / Affirm / Clearpay / Sezzle / Zip Pay / Pay in 4 / 4-Pay / 4 pagos / installment / BNPL / 分期结账等词汇！"
         )
         market_note = (
-            "目标市场为波多黎各 (PR)：海报标题与三槽位英文文案必须明确突出 Puerto Rico 5-8 Day Flat-Rate Delivery、Zero Island Surcharges 与免清关焦虑。"
+            "目标市场为波多黎各 (PR)：主打【价格优势 / 低价门槛 / 物流时效与无额外运费】（可搭配发货速度、现货库存、源头厂家等通用词），突出 5-8 Day Direct to PR、透明平价运费与官网安全直付（严禁提分期/Klarna/Afterpay）。"
             if cc == "PR"
-            else "目标市场为美国 (US)：请结合各槽位 `hook_tag` × `selling_point_tag` 差异化突出 US Cold-Chain Stock、>=99% Batch HPLC COA、Factory-Direct Tiered Bulk Supply 或本站真实生效阶梯立减，引导高意向买家进站查价直采。"
+            else "目标市场为美国 (US)：主打【质量背书 / 批次级第三方 COA 检验报告 / >=99% HPLC&MS 纯度验真】（可搭配发货速度、现货库存、源头厂家等通用词），引导高客单买家信任直购；不把低价作为美区头号噱头。"
         )
         def _build_pair_prompt(sub_briefs: list[dict[str, Any]]) -> str:
             return (
@@ -744,15 +757,22 @@ def generate_creative_prescriptions(
             default_headline = f"{brand_name} · >=99% COA 10-Vial Kits ({sku_join}) · US Stock"
             default_desc = "Factory-Direct Tiered Pricing · 5-8 Day Tracked US Dispatch"
 
-        copy_pack = {
-            "primary_text": (ai_dec["primary_text"] if ai_dec.get("primary_text") else default_primary),
-            "headline": (ai_dec["headline"] if ai_dec.get("headline") else default_headline),
-            "description": (ai_dec["description"] if ai_dec.get("description") else default_desc),
-            "chosen_target_tier_cn": ai_dec.get("chosen_target_tier_cn") or "诊所/实验室 B2B 与批发直采",
-            "chosen_layout_type_cn": ai_dec.get("chosen_layout_type_cn") or "商业广告信息流海报",
-            "promo_rule_cn": promo_cn,
-            "url_params_reminder_cn": "完整带 ?cr=Cxxxx 探针的追踪链接请粘贴至 Meta『网站网址 (Website URL)』，底下的『网址参数 (URL parameters)』框保持留空防重复拼接。",
-        }
+        from ..ai.compliance_scanner import collect_all_site_domains, sanitize_copy_dict_prohibitions
+
+        all_doms_rx = collect_all_site_domains(reg)
+        copy_pack = sanitize_copy_dict_prohibitions(
+            {
+                "primary_text": (ai_dec["primary_text"] if ai_dec.get("primary_text") else default_primary),
+                "headline": (ai_dec["headline"] if ai_dec.get("headline") else default_headline),
+                "description": (ai_dec["description"] if ai_dec.get("description") else default_desc),
+                "chosen_target_tier_cn": ai_dec.get("chosen_target_tier_cn") or "诊所/实验室 B2B 与批发直采",
+                "chosen_layout_type_cn": ai_dec.get("chosen_layout_type_cn") or "商业广告信息流海报",
+                "promo_rule_cn": promo_cn,
+                "url_params_reminder_cn": "完整带 ?cr=Cxxxx 探针的追踪链接请粘贴至 Meta『网站网址 (Website URL)』，底下的『网址参数 (URL parameters)』框保持留空防重复拼接。",
+            },
+            all_doms_rx,
+            is_spanish=(cc == "PR"),
+        )
 
         evidence_trace = {
             "summary_reason_cn": " ".join(ev_bullets),

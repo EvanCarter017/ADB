@@ -199,35 +199,36 @@ def seed_factory_defaults(con: sqlite3.Connection) -> None:
             (code, en, cn, spec, ret, c1, c50, c100, ccust, json.dumps(tiers, ensure_ascii=False), heat, pin, wtag, prom, now),
         )
 
-    # 6. Payment Channels (clean fee & reserve config only, no rescue script templates!)
+    # 6. Payment Channels (clean fee & reserve config only; installment/BNPL channels disabled per No-Installment Iron Law)
     channels_seed = [
-        ("REPAY_CARD", "repay.global · 信用卡/借记卡", 0.12, 0.10, 180, 0),
-        ("REPAY_APPLEPAY", "repay.global · Apple Pay", 0.12, 0.10, 180, 0),
-        ("REPAY_AFTERPAY", "repay.global · Afterpay 分期", 0.12, 0.10, 180, 0),
-        ("REPAY_KLARNA", "repay.global · Klarna 分期", 0.12, 0.10, 180, 0),
-        ("REPAY_CASHAPP", "repay.global · Cash App", 0.12, 0.10, 180, 0),
-        ("ZELLE", "Zelle 美区直转", 0.03, 0.00, 0, 1),
-        ("PAYPAL", "PayPal 收款通道", 0.06, 0.05, 90, 1),
+        ("REPAY_CARD", "repay.global · 信用卡/借记卡", 0.12, 0.10, 180, 0, 1),
+        ("REPAY_APPLEPAY", "repay.global · Apple Pay", 0.12, 0.10, 180, 0, 1),
+        ("REPAY_AFTERPAY", "repay.global · Afterpay（已停用/无分期）", 0.12, 0.10, 180, 0, 0),
+        ("REPAY_KLARNA", "repay.global · Klarna（已停用/无分期）", 0.12, 0.10, 180, 0, 0),
+        ("REPAY_CASHAPP", "repay.global · Cash App", 0.12, 0.10, 180, 0, 1),
+        ("ZELLE", "Zelle 美区直转", 0.03, 0.00, 0, 1, 1),
+        ("PAYPAL", "PayPal 收款通道", 0.06, 0.05, 90, 1, 1),
     ]
-    for code, dname, fee, res_r, res_d, prov in channels_seed:
+    for code, dname, fee, res_r, res_d, prov, act in channels_seed:
         con.execute(
             """
             INSERT INTO payment_channels (
                 channel_code, display_name, fee_rate, reserve_rate, reserve_days,
                 is_rate_provisional, rescue_templates_json, is_active, effective_from
-            ) VALUES (?, ?, ?, ?, ?, ?, '{}', 1, '2026-11-01')
+            ) VALUES (?, ?, ?, ?, ?, ?, '{}', ?, '2026-11-01')
             """,
-            (code, dname, fee, res_r, res_d, prov),
+            (code, dname, fee, res_r, res_d, prov, act),
         )
 
-    # 8. Dynamic Compliance & Deprecated Brand Lexicon
+    # 8. Dynamic Compliance & Deprecated Brand Lexicon (focused strictly on genuine Meta ban triggers & business iron laws)
     lexicon_seed = [
-        ("BANNED_MEDICAL_TERM", None, r"\b(slimming|weight[\s\-_]*loss|lose\s+weight|fat\s+burn|burn\s+fat|appetite\s+control|insulin\s+sensitivity|muscle\s+growth|obesity\s+cure)\b", "HARD_BLOCK", "直白减肥/控食欲/增肌医疗药理词，极易触发封号"),
+        ("BANNED_MEDICAL_TERM", None, r"\b(slimming|weight[\s\-_]*loss|lose\s+weight|fat\s+burn|burn\s+fat|obesity\s+cure)\b", "HARD_BLOCK", "直白减肥/治病药理词，极易触发封号"),
         ("BANNED_MEDICAL_TERM", None, r"(s[e3]m[a4]?glut[i1]d|t[i1]rz[e3]p[a4]?t[i1]d|r[e3]t[a4]?trut[i1]d|[o0]z[e3]mp[i1]c|w[e3]g[o0]vy|m[o0]unj[a4]r[o0]|z[e3]pb[o0]und)", "HARD_BLOCK", "受控GLP处方药全称或数字谐音变体，请改用 RT30/TR20 等规范缩写"),
-        ("BANNED_MEDICAL_TERM", None, r"\b(subcutan[e3][o0]us|[i1]nj[e3]ct(?:[i1][o0]ns?)?|syr[i1]ng[e3]s?|n[e3][e3]dl[e3]s?|rx[\s\-_]*[o0]nly|human\s+consumption)\b", "HARD_BLOCK", "人体皮下注射/针管器械/处方药红线词"),
-        ("BANNED_VISUAL_RULE", None, r"(waist[\s_\-]*tape|软尺量腰|软尺勒腰|01.*02.*03|胖瘦剪影|before[\s/_&-]*after|身材对比|shirtless\s+muscle|赤裸肌肉|胰岛素笔)", "HARD_BLOCK", "高危封号视觉特征（软尺量腰/身材对比/赤裸肌肉/针头）"),
+        ("BANNED_MEDICAL_TERM", None, r"\b(subcutan[e3][o0]us|[i1]nj[e3]ct(?:[i1][o0]ns?)?|syr[i1]ng[e3]s?|n[e3][e3]dl[e3]s?)\b", "HARD_BLOCK", "人体皮下注射/针管器械红线词"),
+        ("BANNED_VISUAL_RULE", None, r"(waist[\s_\-]*tape|软尺量腰|软尺勒腰|胖瘦剪影|before[\s/_&-]*after|身材对比|shirtless\s+muscle|赤裸肌肉|胰岛素笔)", "HARD_BLOCK", "高危封号视觉特征（软尺量腰/身材对比/赤裸肌肉/针头）"),
+        ("BANNED_FAKE_PAYMENT_CLAIM", None, r"(\b(?:klarna|afterpay|affirm|sezzle|zip\s*pay|bnpl|buy\s+now\s+pay\s+later|pay\s+in\s+4|4[\s\-]*pay|4\s+pagos|installments?|split\s+pay(?:ments?)?)\b|分期付款|支持分期|分期结账|先买后付)", "HARD_BLOCK", "铁律禁词：我方独立站无分期付款选项，严禁出现 Klarna / Afterpay / Affirm / Pay in 4 / 分期等虚假支付承诺，请改为官网安全直付（信用卡/借记卡、Apple Pay）"),
         ("DEPRECATED_BRAND_WORD", None, r"\bvialcove(?:plus)?\b", "HARD_BLOCK", "已停用旧品牌词 VialCove 残留拦截，请替换为本站当前品牌"),
-        ("BAD_PAGE_REGEX", None, r"(truftgrompe|poradond|[\u0e00-\u0e7f]{2,}|[bcdfghjklmnpqrstvwxz]{6,})", "HARD_BLOCK", "发帖主页名称异常乱码，严重拉低客户信任度"),
+        ("BAD_PAGE_REGEX", None, r"(truftgrompe|poradond|[\u0e00-\u0e7f]{2,})", "HARD_BLOCK", "发帖主页名称异常乱码，严重拉低客户信任度"),
         ("BANNED_INQUIRY_PHRASE", None, r"\b(dm\s+for\s+price|inbox\s+for\s+price|message\s+us\s+for\s+price)\b", "SOFT_PENALTY", "纯私信问价无官网价格引导词，易招只聊不付白嫖客"),
     ]
     for etype, scope_sid, pat, sev, rnote in lexicon_seed:
@@ -364,7 +365,7 @@ def seed_demo_operational_records(settings: AppSettings, con: sqlite3.Connection
             "s0008_C0005", "s0008", "u_gh", "C0005", "US", "LINK_CARD", 1, "PureLyo_RT40_Kit",
             "HPLC >=99% Batch COA Verified (RT40 / TR30 10-Vial Blister Kits). Cold-storage stocked — shop online with transparent pricing on our website.",
             "PureLyo · RT40 & TR30 10-Vial Kits · Shop Direct",
-            ">=99% COA · 5-8 Days Delivery · Apple Pay & Klarna",
+            ">=99% COA · 5-8 Days Delivery · Secure Card & Apple Pay",
             "发货速度", "单图", "纯度", "英文", "CATEGORY", "bestselling", "KIT_10VIAL", 92.0, 2, "TOP10_ACTIVE", t_settled_iso,
         ),
         (
@@ -385,7 +386,7 @@ def seed_demo_operational_records(settings: AppSettings, con: sqlite3.Connection
             "s0010_C0003", "s0010", "u_mg", "C0003", "PR", "LINK_CARD", 3, "Dalhoben_PR_Observe",
             "Stock disponible para envío rápido a Puerto Rico y EE.UU. Kits de 10 viales >=99% COA — precios directos en dalhoben.com.",
             "Dalhoben · Envío Directo a Puerto Rico · Kits 10 Viales",
-            "Apple Pay / Klarna 4 Pagos · Pureza >=99% COA",
+            "Pago Seguro con Tarjeta y Apple Pay · Pureza >=99% COA",
             "发货速度", "单图", "冷链", "西班牙语", "CATEGORY", "bestselling", "KIT_10VIAL", 86.0, 3, "OBSERVE", None,
         ),
         (

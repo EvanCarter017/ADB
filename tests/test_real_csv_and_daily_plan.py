@@ -61,9 +61,10 @@ def test_real_meta_csv_messaging_inactive_abo_and_no_false_cloak_alert(clean_env
         '2026-11-21,2026-11-21,在跑互动系列_C0201,active,"点击后 7 天内或浏览后 1 天内",4,actions:onsite_conversion.messaging_conversation_started_7d,620,1.12,4.50,10,单日预算,18.00,进行中,820,21.95,12,,1.50,1.46,16,1.95,1.12,,,,\n'
         '2026-10-24,2026-11-21,005@01,inactive,"点击后 7 天内或浏览后 1 天内",,,0,0,,5,单日预算,0,进行中,0,0,,,,,0,0,0,,,,\n'
     )
+    assert gh.post("/api/ad-accounts/FS_REAL_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     resp = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_REAL_01", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("meta_real.csv", real_csv.encode("utf-8-sig"), "text/csv")},
     )
     assert resp.status_code == 200, resp.text
@@ -135,9 +136,10 @@ def test_no_winner_holds_cbo_over_breakeven_blocks_scale_and_dedups_copies(clean
         "2026-11-18,2026-11-20,1 - 广告副本,active,52.00,1100,38,34,0,\n"
         "2026-11-18,2026-11-20,1 - 广告副本,active,51.00,1050,35,31,0,\n"
     )
+    assert gh.post("/api/ad-accounts/FS_REAL_02/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_REAL_02", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("b1.csv", csv_batch_1.encode("utf-8"), "text/csv")},
     ).status_code == 200
 
@@ -148,7 +150,7 @@ def test_no_winner_holds_cbo_over_breakeven_blocks_scale_and_dedups_copies(clean
     )
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_REAL_02", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("b2.csv", csv_batch_2.encode("utf-8"), "text/csv")},
     ).status_code == 200
 

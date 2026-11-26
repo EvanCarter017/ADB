@@ -18,8 +18,133 @@ SYRINGE_NEEDLE_RE = re.compile(
     r"\b(syringe|syringes|needle|needles|hypodermic|subcutaneous)\b|注射器|针头",
     re.IGNORECASE,
 )
+NEGATED_DISCLAIMER_RE = re.compile(
+    r"(?:\b(?:not\s+for|not\s+intended\s+for|non[\-\s]|no|zero|without|never|avoid|exclude|excluding)\s*$|非|无|不含|严禁|禁出现|去掉)\s*$",
+    re.IGNORECASE,
+)
 KNOWN_SKU_TYPOS = {"MOST10": "MOTS10", "TRZ30": "TR30", "RTA40": "RT40"}
 ZERO_PHASH = "0000000000000000"
+
+# ---- V4 Round-2 §2.7 Dual-Prohibition Iron Laws (Zero Site Domains / URLs + Zero Installment / BNPL Terms) ----
+URL_OR_DOMAIN_RE = re.compile(
+    r"(?:https?://[^\s,;)）\"'<>]+|\bwww\.[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z]{2,})+(?:/[^\s,;)）\"'<>]*)?|\b[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.(?:com|net|org|shop|store|io|co|biz|info|online|site|xyz)\b(?:/[^\s,;)）\"'<>]*)?)",
+    re.IGNORECASE,
+)
+
+INSTALLMENT_BNPL_RE = re.compile(
+    r"(?:\b(?:klarna|afterpay|affirm|clearpay|sezzle|zip\s*pay|paypal\s+pay\s+later|pay\s+in\s+4|4[\s\-]?pay|4\s*pagos(?:\s+sin\s+inter[eé]s)?|4\s+interest[\s\-]?free(?:\s+payments?)?|interest[\s\-]?free\s+payments?|installments?|instalments?|split\s+payments?|buy\s+now[\s,\-]*pay\s+later|bnpl)\b|分期付款|免息分期|先买后付|分期)",
+    re.IGNORECASE,
+)
+
+DUAL_COPY_PROHIBITION_PROMPT_CN = (
+    "【全站广告文案双禁令铁律（最高优先级，违者自动作废）】：\n"
+    "1. 严禁出现任何站点域名或网址：所有主文案、标题、副标题中绝对禁止出现任何站点域名（包括本站或兄弟站域名，以及任何 http://、https://、www. 或 .com/.net/.org/.shop/.store/.io 域名后缀）！行动号召一律改为引导点击广告下方按钮（如 Tap 'Shop Now' below / Toca 'Comprar ahora' abajo）。\n"
+    "2. 严禁出现任何分期付款 / 先买后付词汇：我方独立站无分期通道，绝对禁止出现 Klarna、Afterpay、Affirm、Clearpay、Sezzle、Zip Pay、PayPal Pay Later、Pay in 4、4-Pay、4 pagos、4 interest-free、installment(s)、instalment(s)、split payment、Buy Now Pay Later、BNPL、分期、分期付款、先买后付、免息分期 等词，仅可提信用卡/借记卡、Apple Pay 等真实直付方式。"
+)
+
+
+def collect_all_site_domains(reg_or_con: Any) -> list[str]:
+    """Collect all registered site domains from `sites.active_clean_domain` (dynamic, never hardcoded)."""
+    con = reg_or_con.con if hasattr(reg_or_con, "con") else reg_or_con
+    domains: list[str] = []
+    seen: set[str] = set()
+    try:
+        rows = con.execute("SELECT active_clean_domain, store_api_base_url FROM sites").fetchall()
+    except Exception:
+        return []
+    for r in rows:
+        for col in ("active_clean_domain", "store_api_base_url"):
+            raw = str(r[col] or "").strip().lower()
+            if not raw or "待填" in raw or raw.startswith("local://"):
+                continue
+            host = re.sub(r"^https?://", "", raw).split("/", 1)[0].split("?", 1)[0].strip()
+            bare = host[4:] if host.startswith("www.") else host
+            for cand in (host, bare):
+                if cand and "." in cand and cand not in seen and not cand.endswith(".local"):
+                    seen.add(cand)
+                    domains.append(cand)
+    return domains
+
+
+def sanitize_ad_copy_prohibitions(
+    text: str,
+    site_domains: list[str] | set[str] | tuple[str, ...] | None = None,
+    *,
+    is_spanish: bool = False,
+) -> str:
+    """Deterministic post-processor enforcing §2.7 Dual Prohibitions:
+    1) Strips all registered site domains and any generic URLs/domains (`.com/.net/.org/.shop/.store/.io`, `http://`, `www.`),
+       replacing dangling CTA tails cleanly with button-tap CTAs (`Tap 'Shop Now' below`).
+    2) Strips all installment / BNPL payment terms (`Klarna`, `Afterpay`, `Affirm`, `Pay in 4`, `installment`, `分期`, etc.)
+       and tidies dangling punctuation/connectors.
+    """
+    if not text:
+        return ""
+    s = str(text)
+    cta_en = "Tap 'Shop Now' below"
+    cta_es = "Toca 'Comprar ahora' abajo"
+    cta_repl = cta_es if is_spanish else cta_en
+
+    # 1. Strip explicit site domains (longest first so `www.foo.com` matches before `foo.com`)
+    dom_list = sorted({str(d or "").strip().lower() for d in (site_domains or []) if str(d or "").strip()}, key=len, reverse=True)
+    dom_patterns = [re.escape(d) for d in dom_list]
+    dom_patterns.append(URL_OR_DOMAIN_RE.pattern)
+    combined_dom_pat = "(?:" + "|".join(dom_patterns) + ")"
+
+    # Replace common CTA tails like `-> dalhoben.com`, `at dalhoben.com`, `en dalhoben.com`, `(dalhoben.com)`
+    s = re.sub(rf"\s*\(\s*{combined_dom_pat}\s*\)", "", s, flags=re.IGNORECASE)
+    s = re.sub(
+        rf"(?:\s*(?:->|→|=>)\s*|\s+\b(?:at|on|via|visit|en)\s+){combined_dom_pat}\.?",
+        f" — {cta_repl}.",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(combined_dom_pat, "", s, flags=re.IGNORECASE)
+
+    # 2. Strip installment / BNPL phrases along with any dangling conjunction/separator
+    s = re.sub(
+        rf"(?:\s*(?:&|\+|/|·|\||,|、|，|\band\b|\bor\b|\by\b|\bwith\b)\s*)*{INSTALLMENT_BNPL_RE.pattern}(?:\s*(?:supported|available|accepted|options?|plans?|financing|checkout|ready|支持|可选))?",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+
+    # 3. Clean up punctuation artifacts while preserving intentional line breaks
+    cleaned_lines: list[str] = []
+    for ln in s.splitlines():
+        ln = re.sub(r"[ \t]{2,}", " ", ln)
+        ln = re.sub(r"\s+([,.;:!?])", r"\1", ln)
+        ln = re.sub(r"(?:·|\||&|/)\s*(?:·|\||&|/)", "·", ln)
+        ln = re.sub(r"\s*(?:->|→|=>)\s*$", "", ln)
+        ln = re.sub(r"^\s*(?:·|\||&|/|,)\s*", "", ln)
+        ln = re.sub(r"\s*(?:·|\||&|/)\s*$", "", ln)
+        ln = re.sub(r"\.\.+", ".", ln)
+        cleaned_lines.append(ln.strip())
+    out = "\n".join(cleaned_lines)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    return out
+
+
+def sanitize_copy_dict_prohibitions(
+    copy_obj: dict[str, Any],
+    site_domains: list[str] | set[str] | tuple[str, ...] | None = None,
+    *,
+    is_spanish: bool = False,
+) -> dict[str, Any]:
+    """Sanitize all ad-copy text fields inside a copy prescription / suggestion dict."""
+    if not isinstance(copy_obj, dict):
+        return copy_obj
+    out = dict(copy_obj)
+    for k in ("primary_text", "headline_text", "headline", "description_text", "description", "ad_copy", "our_script_example"):
+        if k in out and isinstance(out[k], str) and out[k].strip():
+            out[k] = sanitize_ad_copy_prohibitions(out[k], site_domains, is_spanish=is_spanish)
+    return out
+
+
+def _is_negated_disclaimer(text: str, match_start: int) -> bool:
+    """Ignore harmless compliance disclaimers like 'Not for human consumption', 'Non-injectable', 'No needles'."""
+    prefix = text[max(0, match_start - 28):match_start]
+    return bool(NEGATED_DISCLAIMER_RE.search(prefix))
 
 
 def scan_deterministic_compliance_and_duplicates(
@@ -30,6 +155,7 @@ def scan_deterministic_compliance_and_duplicates(
     page_name_used: str = "",
     md5_hex: str | None = None,
     phash_hex: str | None = None,
+    is_competitor_teardown: bool = False,
 ) -> dict[str, Any]:
     """Run all deterministic image fingerprint, lexicon, brand-leak, promo, and SKU checks."""
     con = reg.con
@@ -44,8 +170,8 @@ def scan_deterministic_compliance_and_duplicates(
     soft_penalties: list[dict[str, str]] = []
     duplicates: list[dict[str, Any]] = []
 
-    # ---- 1. Vault Duplicate / Blacklist / Cross-Site pHash & Peer Anti-Theft Checks ----
-    if clean_md5 or clean_phash:
+    # ---- 1. Vault Duplicate / Blacklist / Cross-Site pHash & Peer Anti-Theft Checks (skip on competitor teardown) ----
+    if (not is_competitor_teardown) and (clean_md5 or clean_phash):
         max_cross_sim = reg.get_float("phash_cross_site_max_sim", 0.80)
         bl_min_sim = reg.get_float("phash_blacklist_min_sim", 0.85)
 
@@ -175,16 +301,20 @@ def scan_deterministic_compliance_and_duplicates(
                 )
                 break
 
-    # ---- 2. Bare Syringe / Needle Deterministic Block ----
-    m_needle = SYRINGE_NEEDLE_RE.search(text_blob)
-    if m_needle:
-        hard_violations.append(
-            {
-                "code": "BANNED_SYRINGE_VISUAL_OR_TEXT",
-                "match": m_needle.group(0),
-                "reason": "L2A 3秒安检硬拦截：检测到针头/注射器/皮下注射相关高危词或画面标签，请脱敏重传纯盲标西林瓶画面。",
-            }
-        )
+    # ---- 2. Bare Syringe / Needle Deterministic Block (skip harmless negations like 'no needles') ----
+    for m_needle in SYRINGE_NEEDLE_RE.finditer(text_blob):
+        if _is_negated_disclaimer(text_blob, m_needle.start()):
+            continue
+        item_n = {
+            "code": "BANNED_SYRINGE_VISUAL_OR_TEXT",
+            "match": m_needle.group(0),
+            "reason": "检测到针头/注射器/皮下注射相关高危词，二创或上新请去掉，改用纯西林瓶展示。",
+        }
+        if is_competitor_teardown:
+            soft_penalties.append(item_n)
+        else:
+            hard_violations.append(item_n)
+        break
 
     site = reg.get_site(site_id) if site_id else None
     cur_brand = str((site or {}).get("current_brand_name") or "").strip()
@@ -200,9 +330,10 @@ def scan_deterministic_compliance_and_duplicates(
         if not target_haystack:
             continue
         try:
-            m = re.search(pat, target_haystack, re.IGNORECASE)
+            matches = list(re.finditer(pat, target_haystack, re.IGNORECASE))
         except re.error:
-            m = re.search(re.escape(pat), target_haystack, re.IGNORECASE)
+            matches = list(re.finditer(re.escape(pat), target_haystack, re.IGNORECASE))
+        m = next((mx for mx in matches if not _is_negated_disclaimer(target_haystack, mx.start())), None)
         if m:
             matched_low = m.group(0).strip().lower()
             if etype == "DEPRECATED_BRAND_WORD":
@@ -214,7 +345,7 @@ def scan_deterministic_compliance_and_duplicates(
                 "match": m.group(0),
                 "reason": entry.get("reason_note") or f"命中合规词库规则 [{etype}]",
             }
-            if sev == "HARD_BLOCK":
+            if sev == "HARD_BLOCK" and not is_competitor_teardown:
                 hard_violations.append(item)
             else:
                 soft_penalties.append(item)
@@ -309,6 +440,50 @@ def scan_deterministic_compliance_and_duplicates(
                         "reason": f"规格毫克数不符：{sk} 标准规格为 {spec_lbl}，文案误写为 {wrong_mg.group(1)}mg。",
                     }
                 )
+
+    # ---- 6. V4 Round-2 §2.7 Dual-Prohibition Checks (Site Domains/URLs + Installment/BNPL Terms) ----
+    if text_blob:
+        all_site_domains = collect_all_site_domains(reg)
+        domain_match_val = ""
+        for dom in all_site_domains:
+            m_sd = re.search(re.escape(dom), text_blob, re.IGNORECASE)
+            if m_sd and not _is_negated_disclaimer(text_blob, m_sd.start()):
+                domain_match_val = m_sd.group(0)
+                break
+        if not domain_match_val:
+            for m_url in URL_OR_DOMAIN_RE.finditer(text_blob):
+                if not _is_negated_disclaimer(text_blob, m_url.start()):
+                    domain_match_val = m_url.group(0)
+                    break
+        if domain_match_val:
+            item_dom = {
+                "code": "BANNED_DOMAIN_OR_URL_IN_COPY",
+                "match": domain_match_val,
+                "reason": "【文案禁令】所有广告文案（主文案/标题/副标题）严禁出现任何站点域名或网址（请改用引导点击广告下方按钮，如 Tap 'Shop Now' below）。",
+            }
+            if is_competitor_teardown:
+                soft_penalties.append(item_dom)
+            else:
+                hard_violations.append(item_dom)
+
+        already_has_pay_block = any(
+            v.get("code") in ("BANNED_FAKE_PAYMENT_CLAIM", "BANNED_INSTALLMENT_PAYMENT_TERM")
+            for v in (hard_violations + soft_penalties)
+        )
+        if not already_has_pay_block:
+            for m_bnpl in INSTALLMENT_BNPL_RE.finditer(text_blob):
+                if _is_negated_disclaimer(text_blob, m_bnpl.start()):
+                    continue
+                item_bnpl = {
+                    "code": "BANNED_FAKE_PAYMENT_CLAIM",
+                    "match": m_bnpl.group(0),
+                    "reason": "【无分期付款铁律】我方独立站无分期/先买后付通道，所有文案严禁出现 Klarna / Afterpay / Affirm / Pay in 4 / installment / 分期付款 等词汇。",
+                }
+                if is_competitor_teardown:
+                    soft_penalties.append(item_bnpl)
+                else:
+                    hard_violations.append(item_bnpl)
+                break
 
     return {
         "hard_violations": hard_violations,

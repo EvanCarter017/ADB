@@ -7,11 +7,13 @@ Implements V3.1 Module 9 & Module 7 integration with:
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
 import sqlite3
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -48,7 +50,7 @@ BUYER_PRESET_CARDS: list[dict[str, str]] = [
     {"key": "full_funnel_9sec_diagnosis", "label": "📊 9段式全漏斗深度诊断", "prompt": "请按9段式专家框架对我当前挂载的账户与广告做一次完整穿透诊断：覆盖Campaign/AdSet/Ad五档表现分级、CBO疲劳虹吸、6步转化漏斗（含填卡→实付临门一脚卡点）、Top3核心问题根因、老赢家Post ID/受众安全迁移路线及每周省钱增单潜力测算。"},
     {"key": "no_order_bottleneck", "label": "查不出单卡点", "prompt": "请逐层排查我当前在跑计划的 CPM、点击率、点击进站率、加购、填卡、14维访客与发起结账，用底层竞价逻辑+实操排查指出到底卡在哪一步、哪条该砍哪条该保？"},
     {"key": "win_vs_lose_copy", "label": "胜败图文对比", "prompt": "拉出我近期表现最好和最差的素材，逐项对比画面结构、三槽位文案词元和14维进站人群差异，总结接下来拍图该锁死什么、砍掉什么？"},
-    {"key": "today_switch_budget", "label": "今日 00:15 PT 开关与加预算", "prompt": "对照目标国保本线、动态CPA比例止损线和站点日预算上限，逐条给出今天 00:15 PT 黄金窗哪些计划立即关停、哪些高加购/高填卡留观、哪些加预算 +20%？"},
+    {"key": "today_switch_budget", "label": "今日 00:15 PT 开关与加预算", "prompt": "对照目标国预警线、动态CPA比例止损线和站点日预算上限，逐条给出今天 00:15 PT 黄金窗哪些计划立即关停、哪些高加购/高填卡留观、哪些加预算 +20%？"},
     {"key": "refresh_fatigued", "label": "老图衰退异构翻新", "prompt": "检查我曾出单的主力素材是否存在频次过高（>=3.5）或 Hook Rate / CTR 衰退苗头，保留核心转化词元，给出 3 套异构重拍与四段式文案方案。"},
     {"key": "visitor_quality_check", "label": "14维进站客群纯度体检", "prompt": "按素材拆解我进站访客的旗舰 iPhone 占比、真实住宅宽带占比与深浏览比例，实锤当前素材唤醒的是直购买家池还是低质围观池？"},
     {"key": "growth_score_coach", "label": "个人短板诊断与明日抓手", "prompt": "结合我最近的实盘止损纪律、未绑链接记录与本地个人记忆，指出最影响我出单的 1 个核心短板和明天立刻执行的 2 个动作。"},
@@ -58,7 +60,7 @@ ADMIN_PRESET_CARDS: list[dict[str, str]] = [
     {"key": "full_funnel_9sec_diagnosis", "label": "📊 全盘9段式深度诊断", "prompt": "请按9段式专家框架对全盘在投账户与广告做完整穿透诊断：覆盖Campaign/AdSet/Ad五档表现分级、CBO疲劳虹吸、6步转化漏斗（含填卡→实付临门一脚流失）、Top3核心病灶根因、跨站已验证赢家Post ID/受众迁移路线及每周省钱增单潜力测算。"},
     {"key": "us_high_cpm_diagnosis", "label": "美区高 CPM 良恶性穿透拆解", "prompt": "为什么我美国站的 CPM 这么高？请结合各条美区广告的 CPM/CTR/CPC、频次、素材文案版式、对应 14 维旗舰 iPhone 客群占比与实付 CPA，用底层竞价逻辑明确区分哪条是进对高净值直购池的良性溢价（不能乱砍）、哪条是低效虚高（必须关停或改图）？"},
     {"key": "cross_site_roi_audit", "label": "全盘跨站漏斗与净 ROI 归因", "prompt": "横盘扫描全部活跃站点的花费、实付营收、真实净 ROI 与加购→结账→填卡→实付全漏斗流失率，直接点出今天最需要主管拍板干预的站点与病灶。"},
-    {"key": "team_winner_scale", "label": "全队爆款共性与跨站扩量单", "prompt": "提炼近期跑赢保本线的爆款素材多模态共性，结合三源选品高热高利 SKU 与 Post ID / 受众迁移策略，给出可直接执行的跨站扩量排布表。"},
+    {"key": "team_winner_scale", "label": "全队爆款共性与跨站扩量单", "prompt": "提炼近期跑赢预警线的爆款素材多模态共性，结合三源选品高热高利 SKU 与 Post ID / 受众迁移策略，给出可直接执行的跨站扩量排布表。"},
     {"key": "sku_demand_margin", "label": "热销商品买盘与毛利配品复盘", "prompt": "结合当前生效拿货成本档位与站内实销/结账加购数据，复盘哪些高利热销 SKU 该集中预算主推、哪些低毛利引流款必须捆绑阶梯装卖？"},
     {"key": "buyer_shortcoming_compare", "label": "各投手短板与待办兑现率对比", "prompt": "横向对比全队投手的实付单均成本、超标未止损计划、未绑定追踪码数量与日报待办兑现率，给出今日站会点名督办清单。"},
     {"key": "domain_rule_tuning", "label": "实盘规律提炼与底层阈值调优", "prompt": "交叉比对全盘归因稳定素材与外部长寿广告库，检查当前各国止损线与评分权重是否存在偏差，并给出可一键采纳的调优提案。"},
@@ -323,43 +325,41 @@ def build_standup_supervision_radar(reg: DynamicRegistry, site_ids: list[str] | 
                 }
             )
 
-    # 3. Link / Cloak Sentinel (`LINK_ANOMALY_HOLD` / `clean_visit_rate_pct < 75%` with `spend >= $15`)
-    for sid in eff_sids:
-        s_ads = by_site.get(sid, [])
-        leaky = [
-            (a, float(a["clean_visit_rate_pct"]))
-            for a in s_ads
-            if a.get("clean_visit_rate_pct") is not None
-            and (
-                a["verdict_code"] == "LINK_ANOMALY_HOLD"
-                or (float(a["spend_usd"] or 0) >= 15.0 and float(a["clean_visit_rate_pct"]) < 75.0)
-            )
-        ]
-        if leaky:
-            c_low_visit += len(leaky)
-            leaky.sort(key=lambda kv: kv[1])
-            worst_ad, worst_r = leaky[0]
-            sname = site_lookup[sid]
-            radar_items.append(
-                {
-                    "category": "LOW_VISIT_RATE",
-                    "severity": "warn",
-                    "badge_cn": "⚡ 链路排障挂起",
-                    "site_id": sid,
-                    "site_name": sname,
-                    "global_cr_id": worst_ad["global_cr_id"],
-                    "verdict_code": worst_ad["verdict_code"],
-                    "verdict_badge_cn": worst_ad["verdict_badge_cn"],
-                    "cpqi_usd": worst_ad["cpqi_usd"],
-                    "action_label_cn": worst_ad["action_label_cn"],
-                    "headline_cn": f"{sname} · 计划「{worst_ad['ad_name'][:26]}」洁净进站率跌至 {worst_r}%（低于 75% 哨兵线 · 严禁砍计划先查技术）",
-                    "detail_cn": f"共 {len(leaky)} 条计划触发链路哨兵 · 统一指令：{worst_ad['action_label_cn']}",
-                    "ask_prompt": (
-                        f"【{sname}】计划「{worst_ad['ad_name']}」花费 ${float(worst_ad['spend_usd']):.2f}，但洁净点击进站率跌至 {worst_r}%（低于 75% 安全线）。"
-                        f"请诊断是斗篷规则误伤真实买家、移动端落地页加载过慢，还是版位流量低质，并给出排查整改步骤。"
-                    ),
-                }
-            )
+    # 3. Link / Cloak Sentinel (strictly unified on `verdict_code == "LINK_ANOMALY_HOLD"` from calibrated 1.A rule)
+    if reg.get_bool("link_anomaly_sentinel_enabled", True):
+        sentinel_min_pct = reg.get_float("clean_visit_sentinel_min_pct", 50.0)
+        for sid in eff_sids:
+            s_ads = by_site.get(sid, [])
+            leaky = [
+                (a, float(a.get("effective_load_rate_pct") if a.get("effective_load_rate_pct") is not None else (a.get("clean_visit_rate_pct") or 0.0)))
+                for a in s_ads
+                if a.get("verdict_code") == "LINK_ANOMALY_HOLD"
+            ]
+            if leaky:
+                c_low_visit += len(leaky)
+                leaky.sort(key=lambda kv: kv[1])
+                worst_ad, worst_r = leaky[0]
+                sname = site_lookup[sid]
+                radar_items.append(
+                    {
+                        "category": "LOW_VISIT_RATE",
+                        "severity": "warn",
+                        "badge_cn": "⚡ 链路排障挂起",
+                        "site_id": sid,
+                        "site_name": sname,
+                        "global_cr_id": worst_ad["global_cr_id"],
+                        "verdict_code": worst_ad["verdict_code"],
+                        "verdict_badge_cn": worst_ad["verdict_badge_cn"],
+                        "cpqi_usd": worst_ad["cpqi_usd"],
+                        "action_label_cn": worst_ad["action_label_cn"],
+                        "headline_cn": f"{sname} · 计划「{worst_ad['ad_name'][:26]}」真实加载率跌至 {worst_r}%（低于 {sentinel_min_pct:g}% 哨兵线 · 严禁砍计划先查技术）",
+                        "detail_cn": f"共 {len(leaky)} 条计划触发链路哨兵 · 统一指令：{worst_ad['action_label_cn']}",
+                        "ask_prompt": (
+                            f"【{sname}】计划「{worst_ad['ad_name']}」花费 ${float(worst_ad['spend_usd']):.2f}，但真实页面加载率跌至 {worst_r}%（低于 {sentinel_min_pct:g}% 安全线）。"
+                            f"请诊断是斗篷规则误伤真实买家、移动端落地页加载过慢，还是版位流量低质，并给出排查整改步骤。"
+                        ),
+                    }
+                )
 
     # Unified Champion / Main Winners snapshot (100% identical verdict, CPQI & action!)
     champion_promotions = [
@@ -648,6 +648,7 @@ def _assemble_mounted_context(
             FROM creatives_vault c
             JOIN sites s ON s.site_id = c.site_id
             WHERE (c.lifecycle_state = 'TOP10_ACTIVE' OR c.cohort_mode = 'legacy_winner')
+              AND c.lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')
               {win_where}
             ORDER BY c.created_at DESC LIMIT 5
             """,
@@ -857,8 +858,18 @@ def _assemble_mounted_context(
         "cited_ads": enriched_ads,
         "cited_orders": cited_orders,
         "cited_visitors": cited_visitors,
+        "peer_8d_context": _load_peer_8d_for_review(con),
         **extra_admin,
     }
+
+
+def _load_peer_8d_for_review(con: sqlite3.Connection) -> dict[str, Any]:
+    try:
+        from ..engines.intel_cross_analyzer import get_peer_8d_context_for_internal_engines
+
+        return get_peer_8d_context_for_internal_engines(con, limit=3)
+    except Exception:
+        return {"deep_cache_entries_scanned": 0, "sku_matrix_hits": {}, "landing_price_samples": [], "site_maturity_samples": []}
 
 
 def _should_attach_rule_proposal(preset_key: str | None, question: str) -> bool:
@@ -937,7 +948,17 @@ def _render_clean_chinese_executive_brief(mounted_ctx: dict[str, Any], role: str
         f" → 最终购买 {fn.get('purchases_final', 0)} 单（填卡→购买率 {f'{p2p_r:.1f}%，正常基准 70%~80%' if p2p_r is not None else '暂无填卡列'}）"
     )
     if vis.get("note_cn"):
-        lines.append(f"- 进站人群探针画像：{vis['note_cn']}")
+        lines.append(f"- 进站人群探针画像（仅观测点击进站者 Click=1）：{vis['note_cn']}")
+    for tc in (vis.get("tier_c_tech_alerts") or [])[:2]:
+        lines.append(f"- {tc.get('message_cn', '')}")
+    p8d = mounted_ctx.get("peer_8d_context") or {}
+    lp_samples = p8d.get("landing_price_samples") or []
+    if lp_samples:
+        p_txt = "；".join(
+            f"{s.get('title', '')[:28]} (${s.get('min_price_usd')}~${s.get('max_price_usd')})"
+            for s in lp_samples[:3]
+        )
+        lines.append(f"- 外部 8 维穿透同行美区价盘参照（先验参考，非盈利证明）：{p_txt}")
 
     # Campaign & Ad 5-Grade Breakdown
     if ads:
@@ -1032,7 +1053,7 @@ def _build_strategist_prompts(
         else (
             "5. 【输出结构规范 —— 双层归因实战顾问（精炼深度 Markdown，拒绝空泛套话）】：\n"
             "   - **一、核心定性裁决**：2-3 句话直接点名结论与操作大方向；\n"
-            "   - **二、底层竞价与像素逻辑 + 病灶拆解**：对每个异常或现象，必须先讲透 **底层算法/像素逻辑**（如：高千展高转化是竞价精准锁定高净值人群的良性溢价，严禁乱改受众降千展；促销图高点击零单是吸引低净值围观党污染像素信号；CBO 内高频次老素材抢走新赢家预算），再对照保本线与 6 步漏斗基准给出 **分步排查思路**；\n"
+            "   - **二、底层竞价与像素逻辑 + 病灶拆解**：对每个异常或现象，必须先讲透 **底层算法/像素逻辑**（如：高千展高转化是竞价精准锁定高净值人群的良性溢价，严禁乱改受众降千展；促销图高点击零单是吸引低净值围观党污染像素信号；CBO 内高频次老素材抢走新赢家预算），再对照预警线与 6 步漏斗基准给出 **分步排查思路**；\n"
             "   - **三、重点计划/对象对照表**：用标准 Markdown 表格对比关键指标与分级结论；\n"
             "   - **四、今日立即执行清单（带动态 CPA 比例红线）**：给出明确到金额与时间窗的实操动作。"
         )
@@ -1048,7 +1069,7 @@ def _build_strategist_prompts(
         "   - `2.0x 目标 CPA` 节点：仍 `0` 成交且无大额私域跟进单则无条件硬止损。\n"
         "3. **一方真值校准与多肽行业特性**：\n"
         "   - 我方拥有独立站实付订单与私域台账真值：当像素回传少于站内实付时，以站内+私域真实成交为准，严禁误砍被像素漏记的赚钱主力！\n"
-        "   - 采用『>=99% 纯度 COA 检测报告 + 10支装整盒批发/直购』或『NAD+ / GHK-Cu / LIPO-C 合规门面引流』进入美区高净值人群时，千展成本 `$60+` 只要频次 `<2.8` 且单均成本跑赢保本线即属良性竞价溢价，靠横向裂变新视觉角度扩量，严禁单日暴涨预算 `>20%`。\n"
+        "   - 采用『>=99% 纯度 COA 检测报告 + 10支装整盒批发/直购』或『NAD+ / GHK-Cu / LIPO-C 合规门面引流』进入美区高净值人群时，千展成本 `$60+` 只要频次 `<2.8` 且单均成本跑赢预警线即属良性竞价溢价，靠横向裂变新视觉角度扩量，严禁单日暴涨预算 `>20%`。\n"
         "4. 数据中各投手的实付单均成本、未绑专属链接计划数、超标空烧数及**近期日报待办兑现率**均已完整提供，请直接引用，严禁推脱缺数据！\n"
         f"{structure_guide}\n\n"
         + LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN
@@ -1394,7 +1415,7 @@ def _build_9sec_deterministic_diagnosis(mounted_ctx: dict[str, Any], role: str) 
         else bottleneck_cn
     )
     finding_green = (
-        f"胜出素材模型清晰：{win_ads[0]['ad_name']} 单均成本 ${win_ads[0]['effective_cpa_usd']:.2f}（优于保本线 ${be_cpa:.2f}，ROAS {win_ads[0]['effective_roas']:.2f}），验证了高纯度 COA 质检与整盒直购打法。"
+        f"胜出素材模型清晰：{win_ads[0]['ad_name']} 单均成本 ${win_ads[0]['effective_cpa_usd']:.2f}（优于预警线 ${be_cpa:.2f}，ROAS {win_ads[0]['effective_roas']:.2f}），验证了高纯度 COA 质检与整盒直购打法。"
         if win_ads
         else f"已按目标 CPA ${ladder['target_cpa_usd']:.0f} 锁定科学测款标尺（单组 ABO 建议 ${ladder['abo_daily_test_rec_usd']:.0f}/天）。"
     )
@@ -1525,10 +1546,10 @@ def _deterministic_fallback_reply(
                     f"| {ua['site_name']} · `{ua.get('global_cr_id') or ua['ad_name']}` | `${ua['cpm_usd']}` | `{ua['ctr_pct']}%` | `${ua['cpc_usd']}` | `{fl_str}` | `{ua.get('attributed_paid_orders_7d',0)}` 单 | {verdict} |"
                 )
             answer_md = (
-                f"**一、核心定性裁决**：美国站当前平均 CPM `${m.get('us_market_cpm_usd', 0):.2f}` 属于**两极分化结构**——主力链接卡片因锁定『>=99% COA + 10支装官网直购』词元，"
-                f"被 Meta Andromeda 分发至美区高消费 iPhone 旗舰直购池，高 CPM 被 `{m.get('us_market_ctr_pct', 0):.2f}%` 的高点击率摊薄为合理 CPC（`${m.get('us_market_cpc_usd', 0):.2f}`）且持续出单，**绝不能因嫌 CPM 高而误砍主力**；真正亏钱的是低 CTR 单图贴。\n\n"
+                f"**一、核心定性裁决**：美国站当前平均 CPM `${m.get('us_market_cpm_usd', 0):.2f}` 属于**两极分化结构**——主力链接卡片锁定『>=99% COA + 10支装官网直购』卖点，"
+                f"【业务工作假设】端到端实盘呈现出切入高消费直购客群的特征，高 CPM 被 `{m.get('us_market_ctr_pct', 0):.2f}%` 的高点击率摊薄为合理 CPC（`${m.get('us_market_cpc_usd', 0):.2f}`）且持续出单，**绝不能因嫌 CPM 高而误砍主力**；真正亏钱的是低 CTR 单图贴。\n\n"
                 + "\n".join(tbl)
-                + f"\n\n**四、立即执行边界**：保本线 `${be_cpa:.0f}` 内且 CTR `>=2.8%` 的高 CPM 链接卡稳步加预算 `+20%`；CPM `>$50` 但 CTR `<1.5%` 且 `0` 结账的计划在美西 `00:15 PT` 立即关停。"
+                + f"\n\n**四、立即执行边界**：预警线 `${be_cpa:.0f}` 内且 CTR `>=2.8%` 的高 CPM 链接卡稳步加预算 `+20%`；CPM `>$50` 但 CTR `<1.5%` 且 `0` 结账的计划在美西 `00:15 PT` 立即关停。"
             )
         elif preset_key == "buyer_shortcoming_compare":
             exec_rows = mounted_ctx.get("team_buyer_execution") or _query_team_buyer_execution(reg, pt_date_range(7)[0])
@@ -1575,7 +1596,7 @@ def _deterministic_fallback_reply(
         if _is_full_9sec_diagnosis_intent(preset_key, question):
             answer_md = (f"{mem_hint}\n\n" if mem_hint else "") + _build_9sec_deterministic_diagnosis(mounted_ctx, role)
         elif preset_key == "today_switch_budget":
-            lines = [f"{mem_hint}对照目标国参考保本线 `${be_cpa:.0f}`，今天美西 `00:15–01:00 PT` 黄金窗建议动作如下："]
+            lines = [f"{mem_hint}对照目标国参考预警线 `${be_cpa:.0f}`，今天美西 `00:15–01:00 PT` 黄金窗建议动作如下："]
             if top_win:
                 lines.append(f"① **稳步加预算 +20%**：主力广告 `{top_win['ad_name']}`（花费 `${top_win['spend_usd']:.2f}`，点击进站率 `{top_win['click_to_visit_pct']}%`）已跑通出单，可稳步扩量（严守站点日预算上限）。")
             if top_burn:
@@ -1725,7 +1746,7 @@ def _synthesize_grounded_reply(
         cited_visitors=vis,
         cited_benchmarks=[
             {"label": "已注入个人习惯记录", "value": f"共 {len(injected_mem_ids)} 条" if injected_mem_ids else "无"},
-            {"label": "参考保本线", "value": f"${be_cpa:.2f} / 单"},
+            {"label": "参考预警线", "value": f"${be_cpa:.2f} / 单"},
         ],
         viewer_role=role,
     )
@@ -1960,6 +1981,468 @@ def append_review_message(
     return get_review_session(con, session_id, user_ctx)
 
 
+class ReviewRunState:
+    """Server-side detached state for an in-flight Review Hub AI turn (survives tab switches & Ctrl+F5!)."""
+
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        assistant_msg_id: int,
+        title_cn: str,
+        meta: dict[str, Any],
+    ) -> None:
+        self.session_id = session_id
+        self.user_id = user_id
+        self.assistant_msg_id = assistant_msg_id
+        self.title_cn = title_cn
+        self.meta = dict(meta)
+        self.status = "RUNNING"  # RUNNING | DONE | ERROR | CANCELLED
+        self.stage_cn = "正在挂载实盘数据与记忆库…"
+        self.started_at_ms = int(time.time() * 1000)
+        self.finished_at_ms: int | None = None
+        self.chunks: list[str] = []
+        self.done_session: dict[str, Any] | None = None
+        self.error_detail: str | None = None
+        self.cancelled = False
+        self.subscribers: set[asyncio.Queue] = set()
+        self.task: asyncio.Task | None = None
+
+
+class ReviewRunManager:
+    """Manages server-side detached async review streams so client disconnects never kill generation."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._runs: dict[str, ReviewRunState] = {}
+
+    def _prune_old_locked(self) -> None:
+        cutoff_ms = int(time.time() * 1000) - 180_000
+        stale = [
+            sid
+            for sid, r in self._runs.items()
+            if r.status != "RUNNING" and r.finished_at_ms is not None and r.finished_at_ms < cutoff_ms
+        ]
+        for sid in stale:
+            self._runs.pop(sid, None)
+
+    def get_live_run(self, session_id: str) -> ReviewRunState | None:
+        with self._lock:
+            self._prune_old_locked()
+            return self._runs.get(session_id)
+
+    def is_running(self, session_id: str) -> bool:
+        r = self.get_live_run(session_id)
+        return bool(r and r.status == "RUNNING" and not r.cancelled)
+
+    def cancel_run(self, session_id: str) -> None:
+        with self._lock:
+            run = self._runs.pop(session_id, None)
+        if not run:
+            return
+        run.cancelled = True
+        run.status = "CANCELLED"
+        run.finished_at_ms = int(time.time() * 1000)
+        if run.task and not run.task.done():
+            try:
+                run.task.cancel()
+            except Exception:
+                pass
+        self._broadcast(run, None)
+
+    def _broadcast(self, run: ReviewRunState, evt: dict[str, Any] | None) -> None:
+        for q in list(run.subscribers):
+            try:
+                q.put_nowait(evt)
+            except Exception:
+                pass
+
+    def start_background_run(
+        self,
+        settings: AppSettings,
+        *,
+        user_ctx: dict[str, Any],
+        session_id: str | None = None,
+        question: str = "",
+        preset_key: str | None = None,
+        site_ids: list[str] | None = None,
+        days: int = 7,
+        selected_ad_ids: list[str] | None = None,
+        selected_cr_ids: list[str] | None = None,
+        country_code: str | None = None,
+        mode: str = "deep",
+        initial_queue: asyncio.Queue | None = None,
+    ) -> tuple[ReviewRunState, dict[str, Any]]:
+        """Phase 1: Immediately commit session + USER msg + placeholder STREAMING ASSISTANT msg to SQLite (<10ms).
+        Phase 2: Launch a completely detached server-side `asyncio.Task` that keeps running even if client disconnects!
+        """
+        role = user_ctx["role"]
+        uid = user_ctx["user_id"]
+        allowed = user_ctx["allowed_site_ids"]
+
+        con = connect_db(settings.db_path)
+        try:
+            reg = DynamicRegistry(con)
+            if session_id:
+                existing_sess = get_review_session(con, session_id, user_ctx)
+                mounted = existing_sess["mounted_context"]
+                # Exclude any incomplete placeholder streaming message from prior prompt history
+                history_msgs = [
+                    m for m in existing_sess["messages"]
+                    if not (m.get("sender_role") == "ASSISTANT" and m.get("msg_status") == "STREAMING")
+                ]
+                eff_sites = existing_sess["scope"].get("site_ids") or allowed
+                q_text = (question or "").strip()
+                title_cn = existing_sess["title_cn"]
+                pregen_hit = None
+                is_new_session = False
+                eff_session_id = session_id
+            else:
+                if site_ids:
+                    if role != "ADMIN":
+                        for sid in site_ids:
+                            if sid not in allowed:
+                                raise PermissionError(f"403 越权拦截：无权挂载站点 {sid}")
+                    eff_sites = list(site_ids)
+                else:
+                    eff_sites = [s["site_id"] for s in reg.list_sites(active_only=True)] if role == "ADMIN" else list(allowed)
+                presets = {p["key"]: p for p in get_presets_for_role(role)}
+                preset_obj = presets.get(preset_key or "")
+                q_text = (question or "").strip() or (preset_obj["prompt"] if preset_obj else "请基于当前挂载的实盘数据，诊断核心问题并给出动作。")
+                title_cn = preset_obj["label"] if preset_obj else (q_text[:24] + ("…" if len(q_text) > 24 else ""))
+                history_msgs = []
+                is_new_session = True
+                eff_session_id = f"REV_{uuid.uuid4().hex[:10]}"
+
+                pregen_hit = None
+                if preset_key and not selected_ad_ids and not selected_cr_ids and not site_ids:
+                    fp = _compute_scope_fingerprint(con, role, uid, eff_sites)
+                    cached = _load_pregen_bucket(settings, f"{role}:{uid}:{days}", fp)
+                    if cached and isinstance(cached.get("answers"), dict):
+                        pregen_hit = cached["answers"].get(preset_key)
+
+                mounted = _assemble_mounted_context(
+                    reg,
+                    user_ctx=user_ctx,
+                    site_ids=eff_sites,
+                    days=days,
+                    selected_ad_ids=selected_ad_ids,
+                    selected_cr_ids=selected_cr_ids,
+                    country_code=country_code,
+                )
+
+            personal_mem_block, injected_mem_ids = build_personal_memory_prompt_block(con, uid, limit=6)
+            domain_rule_block = build_domain_rules_prompt_block(con, limit=8)
+            base_det = _deterministic_fallback_reply(reg, user_ctx=user_ctx, question=q_text, preset_key=preset_key, mounted_ctx=mounted)
+
+            router = LLMRouter(settings)
+            st = router.public_status()
+            model_lbl = (
+                "预生成秒开"
+                if pregen_hit
+                else ((st.get("fast_model") or "gpt-4.1") if mode == "fast" else (st.get("pro_model") or st.get("model")))
+            )
+            meta_payload = {
+                "capsule_label": mounted["capsule_label"],
+                "ads_count": len(mounted["cited_ads"]),
+                "orders_count": len(mounted["cited_orders"]),
+                "visitors_n": mounted["cited_visitors"].get("total_n", 0),
+                "model_label": model_lbl,
+                "instant_cache": bool(pregen_hit),
+            }
+            init_stage = (
+                f"⚡ 命中非思考预生成缓存 · 已穿透 {meta_payload['ads_count']} 条广告与 {meta_payload['orders_count']} 笔订单"
+                if pregen_hit
+                else f"已挂载 {meta_payload['ads_count']} 条广告 · {meta_payload['orders_count']} 笔订单 · {model_lbl} 后台推演中…"
+            )
+
+            now = utc_now_iso()
+            if is_new_session:
+                scope_obj = {
+                    "site_ids": eff_sites,
+                    "days": days,
+                    "selected_ad_ids": selected_ad_ids or [],
+                    "selected_cr_ids": selected_cr_ids or [],
+                    "country_code": country_code or "US",
+                }
+                con.execute(
+                    """
+                    INSERT INTO ai_review_sessions (
+                        session_id, user_id, role, title_cn, scope_json, mounted_context_json,
+                        injected_memory_ids_json, run_status, run_stage_cn, active_assistant_msg_id,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'RUNNING', ?, NULL, ?, ?)
+                    """,
+                    (
+                        eff_session_id,
+                        uid,
+                        role,
+                        title_cn,
+                        json.dumps(scope_obj, ensure_ascii=False),
+                        json.dumps(mounted, ensure_ascii=False),
+                        json.dumps(injected_mem_ids, ensure_ascii=False),
+                        init_stage,
+                        now,
+                        now,
+                    ),
+                )
+            con.execute(
+                "INSERT INTO ai_review_messages (session_id, sender_role, preset_key, content_md, evidence_trace_json, action_checklist_json, msg_status, created_at) VALUES (?, 'USER', ?, ?, '{}', '[]', 'DONE', ?)",
+                (eff_session_id, preset_key, q_text, now),
+            )
+            cur_a = con.execute(
+                "INSERT INTO ai_review_messages (session_id, sender_role, preset_key, content_md, evidence_trace_json, action_checklist_json, msg_status, created_at) VALUES (?, 'ASSISTANT', ?, '', '{}', '[]', 'STREAMING', ?)",
+                (eff_session_id, preset_key, now),
+            )
+            assistant_msg_id = int(cur_a.lastrowid)
+            con.execute(
+                "UPDATE ai_review_sessions SET run_status = 'RUNNING', run_stage_cn = ?, active_assistant_msg_id = ?, injected_memory_ids_json = ?, updated_at = ? WHERE session_id = ?",
+                (init_stage, assistant_msg_id, json.dumps(injected_mem_ids, ensure_ascii=False), now, eff_session_id),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        run = ReviewRunState(
+            session_id=eff_session_id,
+            user_id=uid,
+            assistant_msg_id=assistant_msg_id,
+            title_cn=title_cn,
+            meta=meta_payload,
+        )
+        run.stage_cn = init_stage
+        if initial_queue is not None:
+            run.subscribers.add(initial_queue)
+        with self._lock:
+            self._prune_old_locked()
+            self._runs[eff_session_id] = run
+
+        # Load initial session snapshot (already containing USER msg + STREAMING placeholder + is_running=True)
+        con_snap = connect_db(settings.db_path)
+        try:
+            initial_sess = get_review_session(con_snap, eff_session_id, user_ctx)
+        finally:
+            con_snap.close()
+
+        system_prompt, user_prompt_body = _build_strategist_prompts(
+            role=role,
+            personal_mem_block=personal_mem_block,
+            domain_rule_block=domain_rule_block,
+            mounted_ctx=mounted,
+            question=q_text,
+            preset_key=preset_key,
+        )
+        full_prompt_snapshot = f"{system_prompt}\n---\n{user_prompt_body}"
+
+        def _flush_partial_sql(partial_md: str, stage_cn: str | None = None) -> None:
+            if run.cancelled:
+                return
+            c_part = connect_db(settings.db_path)
+            try:
+                c_part.execute(
+                    "UPDATE ai_review_messages SET content_md = ? WHERE msg_id = ?",
+                    (partial_md, assistant_msg_id),
+                )
+                if stage_cn is not None:
+                    c_part.execute(
+                        "UPDATE ai_review_sessions SET run_stage_cn = ?, updated_at = ? WHERE session_id = ?",
+                        (stage_cn, utc_now_iso(), eff_session_id),
+                    )
+                c_part.commit()
+            except Exception:
+                pass
+            finally:
+                c_part.close()
+
+        async def _worker() -> None:
+            checklist = base_det["action_checklist"]
+            follow_ups = _default_follow_up_questions(role, preset_key, q_text, mounted)
+            last_flush_ts = time.monotonic()
+            last_flush_len = 0
+            try:
+                if pregen_hit and pregen_hit.get("answer_md"):
+                    txt = str(pregen_hit["answer_md"])
+                    run.chunks.append(txt)
+                    if pregen_hit.get("action_checklist"):
+                        checklist = pregen_hit["action_checklist"]
+                    if pregen_hit.get("follow_up_questions"):
+                        follow_ups = pregen_hit["follow_up_questions"]
+                    self._broadcast(run, {"type": "delta", "text": txt})
+                elif st["active"]:
+                    if str(mode).lower() != "fast":
+                        think_txt = "顾问大脑正在穿透 6 步转化漏斗、CBO/ABO 预算虹吸与一方实付归因进行深度推演（约需 15-45 秒）…"
+                        run.stage_cn = f"🧠 {think_txt}"
+                        _flush_partial_sql("", run.stage_cn)
+                        self._broadcast(run, {"type": "thinking", "text": think_txt})
+                    try:
+                        async for delta in router.astream_text(
+                            user_prompt_body,
+                            system_prompt=system_prompt,
+                            history=history_msgs,
+                            mode=mode,
+                        ):
+                            if run.cancelled:
+                                return
+                            if not delta:
+                                continue
+                            run.chunks.append(delta)
+                            run.stage_cn = "正在实时流式生成结构化结论"
+                            self._broadcast(run, {"type": "delta", "text": delta})
+                            cur_joined = "".join(run.chunks)
+                            now_m = time.monotonic()
+                            if (now_m - last_flush_ts >= 1.2) or (len(cur_joined) - last_flush_len >= 240):
+                                _flush_partial_sql(cur_joined, run.stage_cn)
+                                last_flush_ts = now_m
+                                last_flush_len = len(cur_joined)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        # Fall back cleanly to grounded deterministic reply if LLM stream drops
+                        pass
+
+                if run.cancelled:
+                    return
+
+                final_md = scrub_reply_jargon("".join(run.chunks).strip())
+                if len(final_md) < 15:
+                    final_md = scrub_reply_jargon(base_det["answer_md"])
+                    if not run.chunks:
+                        run.chunks.append(final_md)
+                        self._broadcast(run, {"type": "delta", "text": final_md})
+
+                m = mounted["summary_metrics"]
+                be_cpa = float(mounted["breakeven_cpa_usd"])
+                jb = mounted.get("judgment_baselines") or {}
+                us_b = (jb.get("market_cohort_tier_l2") or {}).get("US") or {}
+                pr_b = (jb.get("market_cohort_tier_l2") or {}).get("PR") or {}
+                deg_rules = (jb.get("signal_completeness_tier_l3") or {}).get("active_degradation_rules") or []
+
+                evidence = make_evidence_trace(
+                    summary_reason_cn=f"{mounted['capsule_label']} · 广告 {len(mounted['cited_ads'])} 条 · 订单 {len(mounted['cited_orders'])} 笔。",
+                    formula_breakdown=[
+                        {"label": "挂载花费", "raw_value": f"${m['total_spend_usd']:.2f}", "weight": 1.0, "contribution": m["total_spend_usd"]},
+                        {"label": "美区基准 CPM / CTR", "raw_value": f"${us_b.get('effective_baseline_cpm_usd', 85)} / {us_b.get('effective_baseline_ctr_pct', 2.6)}%", "weight": 1.0, "contribution": us_b.get("effective_baseline_cpm_usd", 85)},
+                        {"label": "波多黎各基准 CPM / CTR", "raw_value": f"${pr_b.get('effective_baseline_cpm_usd', 26)} / {pr_b.get('effective_baseline_ctr_pct', 2.4)}%", "weight": 1.0, "contribution": pr_b.get("effective_baseline_cpm_usd", 26)},
+                        {"label": "点击进站率", "raw_value": f"{m['click_to_visit_pct']}%", "weight": 1.0, "contribution": m["click_to_visit_pct"]},
+                    ],
+                    cited_ads=mounted["cited_ads"][:12],
+                    cited_orders=mounted["cited_orders"][:12],
+                    cited_visitors=mounted["cited_visitors"],
+                    cited_benchmarks=[
+                        {"label": "单均广告费预警线 / 站点混合单均成本", "value": f"预警线 ${be_cpa:.2f} | 混合单均 ${(jb.get('financial_tier_l1') or {}).get('blended_site_cpa_usd') or '-'}"},
+                        {"label": "追踪与信号完备度", "value": "；".join(deg_rules) if deg_rules else "全链路追踪完备"},
+                    ],
+                    viewer_role=role,
+                )
+                evidence["inline_citations"] = base_det["inline_cites"]
+                evidence["follow_up_questions"] = follow_ups
+                evidence["served_from_pregen_cache"] = bool(pregen_hit)
+
+                reply_obj = {
+                    "answer_md": final_md,
+                    "evidence_trace": evidence,
+                    "action_checklist": checklist,
+                    "memory_proposal": base_det["memory_proposal"],
+                    "rule_proposal": base_det["rule_proposal"],
+                    "injected_memory_ids": injected_mem_ids,
+                    "prompt_snapshot_text": full_prompt_snapshot,
+                }
+
+                # Phase 3: Atomic SQLite finalize (<5ms), even if browser disconnected long ago!
+                con2 = connect_db(settings.db_path)
+                saved_sess = None
+                try:
+                    still_exists = con2.execute(
+                        "SELECT session_id FROM ai_review_sessions WHERE session_id = ?",
+                        (eff_session_id,),
+                    ).fetchone()
+                    if still_exists and not run.cancelled:
+                        _auto_commit_review_memory(con2, user_ctx, reply_obj)
+                        fin_now = utc_now_iso()
+                        con2.execute(
+                            """
+                            UPDATE ai_review_messages
+                               SET content_md = ?,
+                                   evidence_trace_json = ?,
+                                   action_checklist_json = ?,
+                                   memory_proposal_json = ?,
+                                   rule_proposal_json = ?,
+                                   prompt_snapshot_text = ?,
+                                   msg_status = 'DONE',
+                                   created_at = ?
+                             WHERE msg_id = ?
+                            """,
+                            (
+                                reply_obj["answer_md"],
+                                json.dumps(reply_obj["evidence_trace"], ensure_ascii=False),
+                                json.dumps(reply_obj["action_checklist"], ensure_ascii=False),
+                                json.dumps(reply_obj["memory_proposal"], ensure_ascii=False) if reply_obj["memory_proposal"] else None,
+                                json.dumps(reply_obj["rule_proposal"], ensure_ascii=False) if reply_obj["rule_proposal"] else None,
+                                reply_obj["prompt_snapshot_text"],
+                                fin_now,
+                                assistant_msg_id,
+                            ),
+                        )
+                        con2.execute(
+                            """
+                            UPDATE ai_review_sessions
+                               SET run_status = 'IDLE',
+                                   run_stage_cn = NULL,
+                                   active_assistant_msg_id = NULL,
+                                   injected_memory_ids_json = ?,
+                                   updated_at = ?
+                             WHERE session_id = ?
+                            """,
+                            (json.dumps(injected_mem_ids, ensure_ascii=False), fin_now, eff_session_id),
+                        )
+                        con2.commit()
+                        run.status = "DONE"
+                        run.finished_at_ms = int(time.time() * 1000)
+                        saved_sess = get_review_session(con2, eff_session_id, user_ctx)
+                        run.done_session = saved_sess
+                finally:
+                    con2.close()
+
+                if saved_sess is not None:
+                    self._broadcast(run, {"type": "done", "session": saved_sess})
+            except asyncio.CancelledError:
+                run.status = "CANCELLED"
+                run.finished_at_ms = int(time.time() * 1000)
+            except Exception as exc:
+                err_txt = str(exc) or "后台复盘生成异常"
+                run.status = "ERROR"
+                run.error_detail = err_txt
+                run.finished_at_ms = int(time.time() * 1000)
+                con_err = connect_db(settings.db_path)
+                try:
+                    con_err.execute(
+                        "UPDATE ai_review_messages SET content_md = ?, msg_status = 'ERROR' WHERE msg_id = ? AND (content_md IS NULL OR TRIM(content_md) = '')",
+                        (f"⚠️ 本轮生成中断：{err_txt}", assistant_msg_id),
+                    )
+                    con_err.execute(
+                        "UPDATE ai_review_sessions SET run_status = 'ERROR', run_stage_cn = NULL, active_assistant_msg_id = NULL, updated_at = ? WHERE session_id = ?",
+                        (utc_now_iso(), eff_session_id),
+                    )
+                    con_err.commit()
+                except Exception:
+                    pass
+                finally:
+                    con_err.close()
+                self._broadcast(run, {"type": "error", "detail": err_txt})
+            finally:
+                if run.status == "RUNNING":
+                    run.status = "DONE"
+                    run.finished_at_ms = int(time.time() * 1000)
+                self._broadcast(run, None)
+
+        run.task = asyncio.create_task(_worker())
+        return run, initial_sess
+
+
+REVIEW_RUN_MANAGER = ReviewRunManager()
+
+
 async def stream_review_turn(
     settings: AppSettings,
     *,
@@ -1974,225 +2457,99 @@ async def stream_review_turn(
     country_code: str | None = None,
     mode: str = "deep",
 ) -> AsyncIterator[str]:
-    """True non-blocking async SSE generator (`httpx.AsyncClient` + lock-free SQLite reads/writes)."""
+    """Detached server-side background review stream:
+    1. Immediately persists session + USER message + STREAMING ASSISTANT placeholder to SQLite (<10ms).
+    2. Runs LLM generation in a detached background task that keeps running to completion even if the user
+       switches tabs or hits Ctrl+F5 mid-stream!
+    """
     def _sse(obj: dict[str, Any]) -> str:
         return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
 
-    role = user_ctx["role"]
-    uid = user_ctx["user_id"]
-    allowed = user_ctx["allowed_site_ids"]
+    q: asyncio.Queue = asyncio.Queue()
+    try:
+        run, initial_sess = REVIEW_RUN_MANAGER.start_background_run(
+            settings,
+            user_ctx=user_ctx,
+            session_id=session_id,
+            question=question,
+            preset_key=preset_key,
+            site_ids=site_ids,
+            days=days,
+            selected_ad_ids=selected_ad_ids,
+            selected_cr_ids=selected_cr_ids,
+            country_code=country_code,
+            mode=mode,
+            initial_queue=q,
+        )
+    except (PermissionError, ValueError) as exc:
+        yield _sse({"type": "error", "detail": str(exc)})
+        return
 
-    # Phase 1: Fast local SQLite context read (<5ms), then close connection immediately before network streaming!
+    try:
+        yield _sse({"type": "session_created", "session_id": run.session_id, "session": initial_sess})
+        yield _sse({"type": "meta", **run.meta})
+        while True:
+            evt = await q.get()
+            if evt is None:
+                break
+            yield _sse(evt)
+    finally:
+        # Client disconnected (tab switch / Ctrl+F5): ONLY detach this subscriber — NEVER cancel `run.task`!
+        run.subscribers.discard(q)
+
+
+async def attach_review_session_stream(
+    settings: AppSettings,
+    *,
+    session_id: str,
+    user_ctx: dict[str, Any],
+) -> AsyncIterator[str]:
+    """Re-attach a returning browser tab (after tab switch or Ctrl+F5) to a live background review run."""
+    def _sse(obj: dict[str, Any]) -> str:
+        return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+
     con = connect_db(settings.db_path)
     try:
-        reg = DynamicRegistry(con)
-        if session_id:
-            existing_sess = get_review_session(con, session_id, user_ctx)
-            mounted = existing_sess["mounted_context"]
-            history_msgs = existing_sess["messages"]
-            eff_sites = existing_sess["scope"].get("site_ids") or allowed
-            q_text = question.strip()
-            title_cn = existing_sess["title_cn"]
-            pregen_hit = None
-        else:
-            if site_ids:
-                if role != "ADMIN":
-                    for sid in site_ids:
-                        if sid not in allowed:
-                            yield _sse({"type": "error", "detail": f"403 越权拦截：无权挂载站点 {sid}"})
-                            return
-                eff_sites = list(site_ids)
-            else:
-                eff_sites = [s["site_id"] for s in reg.list_sites(active_only=True)] if role == "ADMIN" else list(allowed)
-            presets = {p["key"]: p for p in get_presets_for_role(role)}
-            preset_obj = presets.get(preset_key or "")
-            q_text = (question or "").strip() or (preset_obj["prompt"] if preset_obj else "请基于当前挂载的实盘数据，诊断核心问题并给出动作。")
-            title_cn = preset_obj["label"] if preset_obj else (q_text[:24] + ("…" if len(q_text) > 24 else ""))
-            history_msgs = []
-
-            pregen_hit = None
-            if preset_key and not selected_ad_ids and not selected_cr_ids and not site_ids:
-                fp = _compute_scope_fingerprint(con, role, uid, eff_sites)
-                cached = _load_pregen_bucket(settings, f"{role}:{uid}:{days}", fp)
-                if cached and isinstance(cached.get("answers"), dict):
-                    pregen_hit = cached["answers"].get(preset_key)
-
-            mounted = _assemble_mounted_context(
-                reg,
-                user_ctx=user_ctx,
-                site_ids=eff_sites,
-                days=days,
-                selected_ad_ids=selected_ad_ids,
-                selected_cr_ids=selected_cr_ids,
-                country_code=country_code,
-            )
-
-        personal_mem_block, injected_mem_ids = build_personal_memory_prompt_block(con, uid, limit=6)
-        domain_rule_block = build_domain_rules_prompt_block(con, limit=8)
-        base_det = _deterministic_fallback_reply(reg, user_ctx=user_ctx, question=q_text, preset_key=preset_key, mounted_ctx=mounted)
+        sess = get_review_session(con, session_id, user_ctx)
+    except (PermissionError, ValueError) as exc:
+        yield _sse({"type": "error", "detail": str(exc)})
+        return
     finally:
         con.close()
 
-    router = LLMRouter(settings)
-    st = router.public_status()
-    model_lbl = (
-        "预生成秒开"
-        if pregen_hit
-        else ((st.get("fast_model") or "gpt-4.1") if mode == "fast" else (st.get("pro_model") or st.get("model")))
-    )
-    yield _sse(
-        {
-            "type": "meta",
-            "capsule_label": mounted["capsule_label"],
-            "ads_count": len(mounted["cited_ads"]),
-            "orders_count": len(mounted["cited_orders"]),
-            "visitors_n": mounted["cited_visitors"].get("total_n", 0),
-            "model_label": model_lbl,
-            "instant_cache": bool(pregen_hit),
-        }
-    )
-
-    system_prompt, user_prompt_body = _build_strategist_prompts(
-        role=role,
-        personal_mem_block=personal_mem_block,
-        domain_rule_block=domain_rule_block,
-        mounted_ctx=mounted,
-        question=q_text,
-        preset_key=preset_key,
-    )
-    full_prompt_snapshot = f"{system_prompt}\n---\n{user_prompt_body}"
-
-    chunks: list[str] = []
-    checklist = base_det["action_checklist"]
-    follow_ups = _default_follow_up_questions(role, preset_key, q_text, mounted)
-
-    # Phase 2: True async streaming without holding any DB connection or blocking event loop!
-    if pregen_hit and pregen_hit.get("answer_md"):
-        txt = pregen_hit["answer_md"]
-        chunks.append(txt)
-        if pregen_hit.get("action_checklist"):
-            checklist = pregen_hit["action_checklist"]
-        if pregen_hit.get("follow_up_questions"):
-            follow_ups = pregen_hit["follow_up_questions"]
-        yield _sse({"type": "delta", "text": txt})
-    elif st["active"]:
-        if str(mode).lower() != "fast":
+    run = REVIEW_RUN_MANAGER.get_live_run(session_id)
+    if run and run.status == "RUNNING" and not run.cancelled:
+        q: asyncio.Queue = asyncio.Queue()
+        run.subscribers.add(q)
+        acc_md = "".join(run.chunks)
+        try:
             yield _sse(
                 {
-                    "type": "thinking",
-                    "text": "顾问大脑正在穿透 6 步转化漏斗、CBO/ABO 预算虹吸与一方实付归因进行深度推演（约需 15-45 秒）…",
+                    "type": "snapshot",
+                    "session_id": session_id,
+                    "session": sess,
+                    "stage_cn": run.stage_cn,
+                    "started_at_ms": run.started_at_ms,
+                    "accumulated_md": acc_md,
+                    "meta": run.meta,
                 }
             )
-        async for delta in router.astream_text(
-            user_prompt_body,
-            system_prompt=system_prompt,
-            history=history_msgs,
-            mode=mode,
-        ):
-            chunks.append(delta)
-            yield _sse({"type": "delta", "text": delta})
+            while True:
+                evt = await q.get()
+                if evt is None:
+                    break
+                yield _sse(evt)
+        finally:
+            run.subscribers.discard(q)
+        return
 
-    final_md = scrub_reply_jargon("".join(chunks).strip())
-    if len(final_md) < 15:
-        final_md = scrub_reply_jargon(base_det["answer_md"])
-        if not chunks:
-            yield _sse({"type": "delta", "text": final_md})
-
-    m = mounted["summary_metrics"]
-    be_cpa = float(mounted["breakeven_cpa_usd"])
-    jb = mounted.get("judgment_baselines") or {}
-    us_b = (jb.get("market_cohort_tier_l2") or {}).get("US") or {}
-    pr_b = (jb.get("market_cohort_tier_l2") or {}).get("PR") or {}
-    deg_rules = (jb.get("signal_completeness_tier_l3") or {}).get("active_degradation_rules") or []
-
-    evidence = make_evidence_trace(
-        summary_reason_cn=f"{mounted['capsule_label']} · 广告 {len(mounted['cited_ads'])} 条 · 订单 {len(mounted['cited_orders'])} 笔。",
-        formula_breakdown=[
-            {"label": "挂载花费", "raw_value": f"${m['total_spend_usd']:.2f}", "weight": 1.0, "contribution": m["total_spend_usd"]},
-            {"label": "美区基准 CPM / CTR", "raw_value": f"${us_b.get('effective_baseline_cpm_usd', 85)} / {us_b.get('effective_baseline_ctr_pct', 2.6)}%", "weight": 1.0, "contribution": us_b.get("effective_baseline_cpm_usd", 85)},
-            {"label": "波多黎各基准 CPM / CTR", "raw_value": f"${pr_b.get('effective_baseline_cpm_usd', 26)} / {pr_b.get('effective_baseline_ctr_pct', 2.4)}%", "weight": 1.0, "contribution": pr_b.get("effective_baseline_cpm_usd", 26)},
-            {"label": "点击进站率", "raw_value": f"{m['click_to_visit_pct']}%", "weight": 1.0, "contribution": m["click_to_visit_pct"]},
-        ],
-        cited_ads=mounted["cited_ads"][:12],
-        cited_orders=mounted["cited_orders"][:12],
-        cited_visitors=mounted["cited_visitors"],
-        cited_benchmarks=[
-            {"label": "保本红线 / 站点混合单均成本", "value": f"保本 ${be_cpa:.2f} | 混合单均 ${(jb.get('financial_tier_l1') or {}).get('blended_site_cpa_usd') or '-'}"},
-            {"label": "追踪与信号完备度", "value": "；".join(deg_rules) if deg_rules else "全链路追踪完备"},
-        ],
-        viewer_role=role,
-    )
-    evidence["inline_citations"] = base_det["inline_cites"]
-    evidence["follow_up_questions"] = follow_ups
-    evidence["served_from_pregen_cache"] = bool(pregen_hit)
-
-    reply_obj = {
-        "answer_md": final_md,
-        "evidence_trace": evidence,
-        "action_checklist": checklist,
-        "memory_proposal": base_det["memory_proposal"],
-        "rule_proposal": base_det["rule_proposal"],
-        "injected_memory_ids": injected_mem_ids,
-        "prompt_snapshot_text": full_prompt_snapshot,
-    }
-
-    # Phase 3: Quick atomic SQLite write (<3ms)
+    # Run already finished while the user was away — return latest persisted session immediately!
     con2 = connect_db(settings.db_path)
     try:
-        if session_id:
-            _auto_commit_review_memory(con2, user_ctx, reply_obj)
-            now = utc_now_iso()
-            con2.execute(
-                "INSERT INTO ai_review_messages (session_id, sender_role, preset_key, content_md, evidence_trace_json, action_checklist_json, created_at) VALUES (?, 'USER', ?, ?, '{}', '[]', ?)",
-                (session_id, preset_key, q_text, now),
-            )
-            con2.execute(
-                """
-                INSERT INTO ai_review_messages (
-                    session_id, sender_role, preset_key, content_md, evidence_trace_json, action_checklist_json,
-                    memory_proposal_json, rule_proposal_json, prompt_snapshot_text, created_at
-                ) VALUES (?, 'ASSISTANT', ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    preset_key,
-                    reply_obj["answer_md"],
-                    json.dumps(reply_obj["evidence_trace"], ensure_ascii=False),
-                    json.dumps(reply_obj["action_checklist"], ensure_ascii=False),
-                    json.dumps(reply_obj["memory_proposal"], ensure_ascii=False) if reply_obj["memory_proposal"] else None,
-                    json.dumps(reply_obj["rule_proposal"], ensure_ascii=False) if reply_obj["rule_proposal"] else None,
-                    reply_obj["prompt_snapshot_text"],
-                    now,
-                ),
-            )
-            con2.execute(
-                "UPDATE ai_review_sessions SET injected_memory_ids_json = ?, updated_at = ? WHERE session_id = ?",
-                (json.dumps(injected_mem_ids, ensure_ascii=False), now, session_id),
-            )
-            con2.commit()
-            saved_sess = get_review_session(con2, session_id, user_ctx)
-        else:
-            scope_obj = {
-                "site_ids": eff_sites,
-                "days": days,
-                "selected_ad_ids": selected_ad_ids or [],
-                "selected_cr_ids": selected_cr_ids or [],
-                "country_code": country_code or "US",
-            }
-            saved_sess = _persist_new_session(
-                con2,
-                user_ctx=user_ctx,
-                title_cn=title_cn,
-                scope_obj=scope_obj,
-                mounted=mounted,
-                preset_key=preset_key,
-                q_text=q_text,
-                reply=reply_obj,
-            )
+        fresh_sess = get_review_session(con2, session_id, user_ctx)
     finally:
         con2.close()
-
-    yield _sse({"type": "done", "session": saved_sess})
+    yield _sse({"type": "done", "session": fresh_sess})
 
 
 def get_review_session(con: sqlite3.Connection, session_id: str, user_ctx: dict[str, Any]) -> dict[str, Any]:
@@ -2201,21 +2558,40 @@ def get_review_session(con: sqlite3.Connection, session_id: str, user_ctx: dict[
         raise ValueError(f"未找到复盘会话: {session_id}")
     if user_ctx["role"] != "ADMIN" and row["user_id"] != user_ctx["user_id"]:
         raise PermissionError("403 越权拦截：不可查看其他投手的复盘会话")
-    msgs = [
-        {
-            "msg_id": m["msg_id"],
-            "sender_role": m["sender_role"],
-            "preset_key": m["preset_key"],
-            "content_md": scrub_reply_jargon(m["content_md"]) if m["sender_role"] == "ASSISTANT" else m["content_md"],
-            "evidence_trace": json.loads(m["evidence_trace_json"] or "{}"),
-            "action_checklist": json.loads(m["action_checklist_json"] or "[]"),
-            "memory_proposal": json.loads(m["memory_proposal_json"]) if m["memory_proposal_json"] else None,
-            "rule_proposal": json.loads(m["rule_proposal_json"]) if m["rule_proposal_json"] else None,
-            "prompt_snapshot_text": m["prompt_snapshot_text"],
-            "created_at": m["created_at"],
-        }
-        for m in con.execute("SELECT * FROM ai_review_messages WHERE session_id = ? ORDER BY msg_id ASC", (session_id,)).fetchall()
-    ]
+
+    live = REVIEW_RUN_MANAGER.get_live_run(session_id)
+    is_running = bool(live and live.status == "RUNNING" and not live.cancelled)
+    live_md = "".join(live.chunks) if is_running and live else None
+    live_msg_id = live.assistant_msg_id if is_running and live else None
+
+    msgs = []
+    for m in con.execute("SELECT * FROM ai_review_messages WHERE session_id = ? ORDER BY msg_id ASC", (session_id,)).fetchall():
+        m_keys = m.keys()
+        m_status = (m["msg_status"] if "msg_status" in m_keys else None) or "DONE"
+        raw_md = m["content_md"] or ""
+        if is_running and live_msg_id is not None and int(m["msg_id"]) == int(live_msg_id):
+            raw_md = live_md if live_md is not None else raw_md
+            m_status = "STREAMING"
+        elif m_status == "STREAMING" and not is_running:
+            # Server process restarted mid-stream: auto-heal cleanly so UI never spins forever
+            m_status = "ERROR"
+            if not raw_md.strip():
+                raw_md = "（上次生成因服务重启中断，可直接在下方继续追问或重试）"
+        msgs.append(
+            {
+                "msg_id": m["msg_id"],
+                "sender_role": m["sender_role"],
+                "preset_key": m["preset_key"],
+                "content_md": scrub_reply_jargon(raw_md) if (m["sender_role"] == "ASSISTANT" and m_status != "STREAMING") else raw_md,
+                "evidence_trace": json.loads(m["evidence_trace_json"] or "{}"),
+                "action_checklist": json.loads(m["action_checklist_json"] or "[]"),
+                "memory_proposal": json.loads(m["memory_proposal_json"]) if m["memory_proposal_json"] else None,
+                "rule_proposal": json.loads(m["rule_proposal_json"]) if m["rule_proposal_json"] else None,
+                "prompt_snapshot_text": m["prompt_snapshot_text"],
+                "msg_status": m_status,
+                "created_at": m["created_at"],
+            }
+        )
     return {
         "session_id": row["session_id"],
         "user_id": row["user_id"],
@@ -2224,17 +2600,24 @@ def get_review_session(con: sqlite3.Connection, session_id: str, user_ctx: dict[
         "scope": json.loads(row["scope_json"] or "{}"),
         "mounted_context": json.loads(row["mounted_context_json"] or "{}"),
         "injected_memory_ids": json.loads(row["injected_memory_ids_json"] or "[]"),
+        "is_running": is_running,
+        "run_status": "RUNNING" if is_running else "IDLE",
+        "run_stage_cn": (live.stage_cn if is_running and live else None),
+        "started_at_ms": (live.started_at_ms if is_running and live else None),
         "messages": msgs,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
 
 
-def list_review_sessions(con: sqlite3.Connection, user_ctx: dict[str, Any], limit: int = 20) -> list[dict[str, Any]]:
+def list_review_sessions(con: sqlite3.Connection, user_ctx: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
     if user_ctx["role"] == "ADMIN":
         rows = con.execute(
             """
-            SELECT s.session_id, s.user_id, u.display_name, s.role, s.title_cn, s.injected_memory_ids_json, s.created_at, s.updated_at
+            SELECT s.session_id, s.user_id, u.display_name, s.role, s.title_cn, s.injected_memory_ids_json,
+                   s.created_at, s.updated_at,
+                   (SELECT COUNT(*) FROM ai_review_messages m WHERE m.session_id = s.session_id) AS msg_count,
+                   (SELECT m2.content_md FROM ai_review_messages m2 WHERE m2.session_id = s.session_id AND TRIM(COALESCE(m2.content_md, '')) <> '' ORDER BY m2.msg_id DESC LIMIT 1) AS last_msg_md
             FROM ai_review_sessions s
             JOIN users_and_buyers u ON u.user_id = s.user_id
             ORDER BY s.updated_at DESC LIMIT ?
@@ -2244,7 +2627,10 @@ def list_review_sessions(con: sqlite3.Connection, user_ctx: dict[str, Any], limi
     else:
         rows = con.execute(
             """
-            SELECT s.session_id, s.user_id, u.display_name, s.role, s.title_cn, s.injected_memory_ids_json, s.created_at, s.updated_at
+            SELECT s.session_id, s.user_id, u.display_name, s.role, s.title_cn, s.injected_memory_ids_json,
+                   s.created_at, s.updated_at,
+                   (SELECT COUNT(*) FROM ai_review_messages m WHERE m.session_id = s.session_id) AS msg_count,
+                   (SELECT m2.content_md FROM ai_review_messages m2 WHERE m2.session_id = s.session_id AND TRIM(COALESCE(m2.content_md, '')) <> '' ORDER BY m2.msg_id DESC LIMIT 1) AS last_msg_md
             FROM ai_review_sessions s
             JOIN users_and_buyers u ON u.user_id = s.user_id
             WHERE s.user_id = ?
@@ -2255,6 +2641,62 @@ def list_review_sessions(con: sqlite3.Connection, user_ctx: dict[str, Any], limi
     out = []
     for r in rows:
         d = dict(r)
+        sid = d["session_id"]
+        live = REVIEW_RUN_MANAGER.get_live_run(sid)
+        is_running = bool(live and live.status == "RUNNING" and not live.cancelled)
         d["injected_memory_ids"] = json.loads(d.pop("injected_memory_ids_json") or "[]")
+        raw_last = str(d.pop("last_msg_md") or "").strip()
+        if is_running and live and live.chunks:
+            raw_last = "".join(live.chunks).strip() or raw_last
+        if raw_last:
+            clean_prev = re.sub(r"[#*`>|_\-\[\]()]+", " ", raw_last)
+            clean_prev = re.sub(r"\s+", " ", clean_prev).strip()
+            d["last_preview"] = (clean_prev[:52] + "…") if len(clean_prev) > 52 else clean_prev
+        else:
+            d["last_preview"] = (live.stage_cn if is_running and live else "") or ""
+        d["msg_count"] = int(d.get("msg_count") or 0)
+        d["is_running"] = is_running
+        d["run_status"] = "RUNNING" if is_running else "IDLE"
+        d["run_stage_cn"] = (live.stage_cn if is_running and live else None)
         out.append(d)
     return out
+
+
+def rename_review_session(
+    con: sqlite3.Connection,
+    session_id: str,
+    user_ctx: dict[str, Any],
+    title_cn: str,
+) -> dict[str, Any]:
+    row = con.execute("SELECT session_id, user_id FROM ai_review_sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if not row:
+        raise ValueError(f"未找到复盘会话: {session_id}")
+    if user_ctx["role"] != "ADMIN" and row["user_id"] != user_ctx["user_id"]:
+        raise PermissionError("403 越权拦截：不可修改其他投手的复盘会话")
+    clean_title = str(title_cn or "").strip()[:80]
+    if not clean_title:
+        raise ValueError("会话标题不能为空")
+    now = utc_now_iso()
+    con.execute(
+        "UPDATE ai_review_sessions SET title_cn = ?, updated_at = ? WHERE session_id = ?",
+        (clean_title, now, session_id),
+    )
+    con.commit()
+    return {"ok": True, "session_id": session_id, "title_cn": clean_title, "updated_at": now}
+
+
+def delete_review_session(
+    con: sqlite3.Connection,
+    session_id: str,
+    user_ctx: dict[str, Any],
+) -> dict[str, Any]:
+    row = con.execute("SELECT session_id, user_id FROM ai_review_sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if not row:
+        raise ValueError(f"未找到复盘会话: {session_id}")
+    if user_ctx["role"] != "ADMIN" and row["user_id"] != user_ctx["user_id"]:
+        raise PermissionError("403 越权拦截：不可删除其他投手的复盘会话")
+    REVIEW_RUN_MANAGER.cancel_run(session_id)
+    con.execute("DELETE FROM ai_review_messages WHERE session_id = ?", (session_id,))
+    con.execute("DELETE FROM ai_review_sessions WHERE session_id = ?", (session_id,))
+    con.commit()
+    return {"ok": True, "deleted_session_id": session_id}

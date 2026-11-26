@@ -125,11 +125,16 @@ def is_internal_test_order(
 
 def rescrub_historical_orders(reg: DynamicRegistry) -> int:
     rows = reg.con.execute(
-        "SELECT order_id, customer_email, customer_phone, customer_name, is_internal_test FROM unified_orders"
+        "SELECT order_id, customer_email, customer_phone, customer_name, payment_status, gross_paid_usd, is_internal_test FROM unified_orders"
     ).fetchall()
     changed = 0
     for r in rows:
-        flag = 1 if is_internal_test_order(reg, r["customer_email"], r["customer_phone"], r["customer_name"]) else 0
+        is_zero_paid = str(r["payment_status"] or "").upper() != "REFUNDED" and float(r["gross_paid_usd"] or 0.0) <= 0.0
+        flag = 1 if (
+            int(r["is_internal_test"] or 0) == 1
+            or is_zero_paid
+            or is_internal_test_order(reg, r["customer_email"], r["customer_phone"], r["customer_name"])
+        ) else 0
         if flag != int(r["is_internal_test"] or 0):
             reg.con.execute("UPDATE unified_orders SET is_internal_test = ? WHERE order_id = ?", (flag, r["order_id"]))
             changed += 1
@@ -548,9 +553,9 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
         payment_status = "REFUNDED"
     gross_paid = round(max(0.0, gross_before_refund - refund_usd), 2) if (refund_usd > 0 and payment_status != "REFUNDED") else gross_before_refund
 
-    # Iron Law #4: Preserve frozen FX, COGS basis key, COGS USD, shipping cost & LEGACY_UNBOUND baseline flag for existing historical orders!
+    # Iron Law #4: Preserve frozen FX, COGS basis key, COGS USD, shipping cost, LEGACY_UNBOUND baseline & manual test flag for existing historical orders!
     existing = reg.con.execute(
-        "SELECT snapshot_fx_rate, cogs_basis_key_used, COALESCE(snapshot_cogs_usd, cogs_100box_usd) AS snap_cogs, shipping_cost_usd, attribution_mode FROM unified_orders WHERE order_id = ?",
+        "SELECT snapshot_fx_rate, cogs_basis_key_used, COALESCE(snapshot_cogs_usd, cogs_100box_usd) AS snap_cogs, shipping_cost_usd, attribution_mode, is_internal_test FROM unified_orders WHERE order_id = ?",
         (order_id,),
     ).fetchone()
     frozen_fx = float(existing["snapshot_fx_rate"]) if existing else payload.get("snapshot_fx_rate")
@@ -558,6 +563,8 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
     frozen_basis = existing["cogs_basis_key_used"] if existing else payload.get("cogs_basis_key_used")
     frozen_cogs = float(existing["snap_cogs"]) if existing and existing["snap_cogs"] is not None else None
     existing_attr = str(existing["attribution_mode"] or "").strip().upper() if existing else ""
+    if (existing and int(existing["is_internal_test"] or 0) == 1) or (payment_status != "REFUNDED" and gross_before_refund <= 0.0):
+        is_test = 1
 
     fin = compute_order_profits(
         reg,
@@ -739,12 +746,13 @@ def summarize_visitor_14d_intelligence(reg: DynamicRegistry, site_ids: list[str]
             else:
                 verdict = "NORMAL_AUDIENCE"
 
-        if off_geo:
+        clean_off_geo = sorted({str(x) for x in off_geo if x})
+        if clean_off_geo:
             alerts.append(
                 {
                     "level": "WARN",
                     "global_cr_id": cr_id,
-                    "title": f"误跑非目标地区流量 ({', '.join(sorted(set(off_geo)))})",
+                    "title": f"误跑非目标地区流量 ({', '.join(clean_off_geo)})",
                     "detail": f"{cr_id} 捕获到 {len(off_geo)} 次非目标市场访客，请立即核查广告组国家定向。",
                 }
             )
@@ -949,7 +957,13 @@ def reconcile_all_attributions(con: sqlite3.Connection, *, site_id: str | None =
 
     vault_by_site_code: dict[tuple[str, str], str] = {}
     known_global_ids: set[str] = set()
-    for r in con.execute("SELECT global_cr_id, site_id, store_cr_code FROM creatives_vault").fetchall():
+    for r in con.execute(
+        """
+        SELECT global_cr_id, site_id, store_cr_code
+        FROM creatives_vault
+        WHERE NOT (lifecycle_state = 'LEGACY_ARCHIVED' AND COALESCE(file_path, '') = 'deleted_by_user')
+        """
+    ).fetchall():
         gid = str(r["global_cr_id"])
         known_global_ids.add(gid)
         if r["store_cr_code"]:
@@ -1310,6 +1324,9 @@ def _ensure_catalog_creative_row(
         bool(cutover["cutover_at_gmt"]) and raw_created is not None and created_iso < cutover["cutover_at_gmt"]
     )
 
+    cat_status = str(m.get("status") or "").strip().lower()
+    is_remote_archived = cat_status == "archived"
+
     existing = con.execute("SELECT global_cr_id, file_md5, lifecycle_state FROM creatives_vault WHERE global_cr_id = ?", (gid,)).fetchone()
     if existing:
         if str(existing["lifecycle_state"] or "").upper() == "LEGACY_ARCHIVED" or gid in cutover["archived_cr_ids"]:
@@ -1328,7 +1345,8 @@ def _ensure_catalog_creative_row(
                 thumb_url = COALESCE(NULLIF(?, ''), thumb_url),
                 tracking_url = COALESCE(NULLIF(tracking_url, ''), NULLIF(?, '')),
                 suggested_ad_name = COALESCE(NULLIF(suggested_ad_name, ''), NULLIF(?, '')),
-                store_remark = COALESCE(NULLIF(?, ''), store_remark)
+                store_remark = COALESCE(NULLIF(?, ''), store_remark),
+                links_vault_archived = CASE WHEN ? = 1 THEN 1 ELSE COALESCE(links_vault_archived, 0) END
             WHERE global_cr_id = ?
             """,
             (
@@ -1343,6 +1361,7 @@ def _ensure_catalog_creative_row(
                 track_url,
                 sug_name,
                 note_txt,
+                1 if is_remote_archived else 0,
                 gid,
             ),
         )
@@ -1359,13 +1378,13 @@ def _ensure_catalog_creative_row(
             file_path, file_md5, primary_text, headline_text,
             hook_tag, format_tag, selling_point_tag, lang_tag, landing_type, landing_value,
             store_remark, suggested_ad_name, tracking_url, lp_ver, thumb_url,
-            lifecycle_state, cohort_mode, attribution_mode, alpha_score, created_at
+            lifecycle_state, cohort_mode, attribution_mode, alpha_score, links_vault_archived, created_at
         ) VALUES (
             ?, ?, ?, 'US', ?, 'SINGLE_IMAGE_VIDEO',
             ?, ?, ?, '',
             ?, ?, ?, ?, ?, ?,
             ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''),
-            ?, ?, ?, 50.0, ?
+            ?, ?, ?, 50.0, ?, ?
         )
         """,
         (
@@ -1390,6 +1409,7 @@ def _ensure_catalog_creative_row(
             init_lc,
             init_cohort,
             init_attr,
+            1 if is_remote_archived else 0,
             created_iso,
         ),
     )
@@ -1714,6 +1734,296 @@ def _normalize_profile_15d(raw_prof: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+IGNORED_UNREG_ADS_PARAM_KEY = "ignored_unreg_ads_by_site"
+
+_CAMPAIGN_KNOWN_TOKENS = (
+    "abo", "cbo", "single", "video", "carousel", "sales", "catalog",
+    "test", "scale", "winner", "copy", "retarget", "broad", "us_", "pr_",
+    "_us", "_pr", "c00", "c01", "c02", "c03", "c04", "c05",
+)
+
+
+def load_ignored_unreg_ads_map(con: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    raw = DynamicRegistry(con).get_hyperparam(IGNORED_UNREG_ADS_PARAM_KEY, {})
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for sid, items in raw.items():
+        if not isinstance(items, list):
+            continue
+        clean_list: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            aid = str(it.get("ad_id") or "").strip()
+            if not aid or aid in seen:
+                continue
+            seen.add(aid)
+            clean_list.append(
+                {
+                    "ad_id": aid,
+                    "ad_name": str(it.get("ad_name") or "").strip()[:160],
+                    "reason_cn": str(it.get("reason_cn") or "用户标记为爬虫/噪音忽略").strip()[:160],
+                    "ignored_by": str(it.get("ignored_by") or "").strip(),
+                    "ignored_at": str(it.get("ignored_at") or "").strip(),
+                }
+            )
+        if clean_list:
+            out[str(sid)] = clean_list
+    return out
+
+
+def classify_unreg_ad_signal(
+    item: dict[str, Any],
+    *,
+    csv_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Classify an unregistered/missing-param ad into `ACTION_REQUIRED` vs `SUSPECTED_NOISE`
+    using objective traffic/spend/CSV/ID signals so buyers immediately know what to do.
+    """
+    ad_id = str(item.get("ad_id") or "").strip()
+    ad_name = str(item.get("ad_name") or "").strip()
+    in_meta_csv = bool(csv_meta)
+    csv_spend = round(float(csv_meta.get("spend_usd") or 0.0), 2) if csv_meta else 0.0
+    csv_clicks = int(csv_meta.get("clicks") or 0) if csv_meta else 0
+    item_spend = round(float(item.get("spend_usd") or 0.0), 2)
+    eff_spend = max(item_spend, csv_spend)
+    eff_clicks = max(int(item.get("clicks") or 0), csv_clicks)
+    eff_visitors = int(item.get("visitors") or 0)
+
+    fs_ms = int(item.get("first_seen_ms") or 0)
+    ls_ms = int(item.get("last_seen_ms") or 0)
+    seen_span_sec = max(0, (ls_ms - fs_ms) // 1000) if (fs_ms > 0 and ls_ms >= fs_ms) else 0
+    is_meta_prefix = bool(re.match(r"^(1202|238|6\d{2})\d{10,18}$", ad_id))
+
+    # Detect random high-entropy bot/crawler probe strings like `dHG_YD_LKJ_W4152_rAInAtZrmNH_2550`
+    name_low = ad_name.lower()
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", ad_name))
+    has_known_tok = any(tok in name_low for tok in _CAMPAIGN_KNOWN_TOKENS)
+    parts = [p for p in ad_name.split("_") if p]
+    mixed_case_parts = sum(1 for p in parts if any(c.islower() for c in p) and any(c.isupper() for c in p))
+    looks_gibberish = bool(
+        ad_name
+        and not has_cjk
+        and not has_known_tok
+        and len(parts) >= 4
+        and mixed_case_parts >= 2
+    )
+
+    if in_meta_csv or eff_spend > 0 or eff_visitors >= 1 or eff_clicks >= 1 or seen_span_sec >= 60:
+        triage_level = "ACTION_REQUIRED"
+        triage_badge = "⚠️ 真实漏参·待归位"
+        if eff_spend > 0:
+            triage_reason = f"已在 Meta 产生花费 ${eff_spend:.2f}（点击 {eff_clicks}），但落地页缺少 ?cr=Cxxxx 编号；请立即点「归到这个素材」或「补传素材」找回归因"
+        elif eff_visitors >= 1:
+            triage_reason = f"已带来 {eff_visitors} 位真实进站访客，但链接缺少 ?cr=Cxxxx 编号；请立即归位以免后续订单无法归因到素材"
+        elif eff_clicks >= 1:
+            triage_reason = f"已产生 {eff_clicks} 次点击但未识别素材编号；请核对落地页链接并归位到对应素材"
+        else:
+            triage_reason = "多次持续捕获到该广告访问且缺少 ?cr= 编号，请核对是否为在投广告后归位"
+    else:
+        triage_level = "SUSPECTED_NOISE"
+        if (ad_id.isdigit() and len(ad_id) >= 12 and not is_meta_prefix) or looks_gibberish:
+            triage_badge = "🤖 疑似审核爬虫/探测噪音"
+            triage_reason = "0 花费、0 有效访客、未出现在 Meta 报表，且仅单次触发非 Meta 常规 ID/乱码广告名（常见于审核爬虫或反斗篷探测）；切勿误绑到真素材，建议直接点「忽略噪音」"
+        else:
+            triage_badge = "⚪ 0 流量一次性记录"
+            triage_reason = "0 花费、0 有效访客、未在 Meta 报表出现，仅单次捕获到该 ID；暂无需归位，可直接忽略"
+
+    enriched = dict(item)
+    enriched["clicks"] = eff_clicks
+    enriched["visitors"] = eff_visitors
+    enriched["spend_usd"] = eff_spend if eff_spend > 0 else item.get("spend_usd")
+    enriched["in_meta_csv"] = in_meta_csv
+    enriched["csv_spend_usd"] = csv_spend
+    enriched["csv_clicks"] = csv_clicks
+    enriched["seen_span_sec"] = seen_span_sec
+    enriched["triage_level"] = triage_level
+    enriched["triage_badge_cn"] = triage_badge
+    enriched["triage_reason_cn"] = triage_reason
+    return enriched
+
+
+def enrich_site_bridge_alerts(con: sqlite3.Connection, site_id: str, alerts_obj: dict[str, Any] | None) -> dict[str, Any]:
+    """Enrich a site's `bridge_alerts` object with CSV cross-checks, noise triage labels, and persistent user-ignored filtering."""
+    out = dict(alerts_obj) if isinstance(alerts_obj, dict) else {}
+    ignored_map = load_ignored_unreg_ads_map(con)
+    site_ignored = ignored_map.get(site_id, [])
+    ignored_id_set = {x["ad_id"] for x in site_ignored if x.get("ad_id")}
+
+    # Collect candidate ad_ids to cross-check against local canonical Meta CSV snapshots
+    raw_unreg = [dict(x) for x in (out.get("unregistered_ads") or []) if isinstance(x, dict)]
+    raw_missing = [dict(x) for x in (out.get("missing_param_ads") or []) if isinstance(x, dict)]
+    cand_ids = sorted(
+        {
+            str(x.get("ad_id") or "").strip()
+            for x in (raw_unreg + raw_missing)
+            if str(x.get("ad_id") or "").strip()
+        }
+    )
+    csv_lookup: dict[str, dict[str, Any]] = {}
+    if cand_ids:
+        ph = ",".join("?" * len(cand_ids))
+        for r in con.execute(
+            f"""
+            SELECT ad_id,
+                   COALESCE(SUM(spend_usd), 0) AS sp,
+                   COALESCE(SUM(COALESCE(outbound_clicks, link_clicks, 0)), 0) AS clk
+            FROM v_ad_canonical_latest
+            WHERE site_id = ? AND ad_id IN ({ph})
+            GROUP BY ad_id
+            """,
+            [site_id, *cand_ids],
+        ).fetchall():
+            csv_lookup[str(r["ad_id"])] = {
+                "spend_usd": float(r["sp"] or 0.0),
+                "clicks": int(r["clk"] or 0),
+            }
+
+    clean_unreg: list[dict[str, Any]] = []
+    for it in raw_unreg:
+        aid = str(it.get("ad_id") or "").strip()
+        if aid and aid in ignored_id_set:
+            continue
+        clean_unreg.append(classify_unreg_ad_signal(it, csv_meta=csv_lookup.get(aid)))
+
+    clean_missing: list[dict[str, Any]] = []
+    for it in raw_missing:
+        aid = str(it.get("ad_id") or "").strip()
+        if aid and aid in ignored_id_set:
+            continue
+        clean_missing.append(classify_unreg_ad_signal(it, csv_meta=csv_lookup.get(aid)))
+
+    actionable_unreg_only = sum(1 for x in clean_unreg if x.get("triage_level") == "ACTION_REQUIRED") + (
+        1 if (int(out.get("unreg_visitors") or 0) > 0 and not clean_unreg) else 0
+    )
+    actionable_missing_only = sum(1 for x in clean_missing if x.get("triage_level") == "ACTION_REQUIRED")
+    noise_unreg_only = sum(1 for x in clean_unreg if x.get("triage_level") != "ACTION_REQUIRED")
+    noise_missing_only = sum(1 for x in clean_missing if x.get("triage_level") != "ACTION_REQUIRED")
+    actionable_cnt = actionable_unreg_only + actionable_missing_only
+    noise_cnt = noise_unreg_only + noise_missing_only
+
+    out["unregistered_ads"] = clean_unreg
+    out["missing_param_ads"] = clean_missing
+    out["raw_unreg_ads_count"] = len(clean_unreg) + (1 if (int(out.get("unreg_visitors") or 0) > 0 and not clean_unreg) else 0)
+    out["unreg_ads_count"] = actionable_unreg_only
+    out["missing_param_ads_count"] = actionable_missing_only
+    out["actionable_unreg_ads_count"] = actionable_unreg_only
+    out["actionable_missing_param_ads_count"] = actionable_missing_only
+    out["actionable_unreg_count"] = actionable_cnt
+    out["noise_unreg_count"] = noise_cnt
+    out["has_actionable_alert"] = bool(
+        actionable_unreg_only > 0 or actionable_missing_only > 0 or bool(out.get("untagged_alert"))
+    )
+    out["ignored_unreg_ads"] = site_ignored
+    return out
+
+
+def ignore_unreg_ad(
+    con: sqlite3.Connection,
+    *,
+    site_id: str,
+    ad_id: str,
+    ad_name: str = "",
+    reason_cn: str = "用户标记为爬虫/探测噪音忽略",
+    user_id: str | None = None,
+) -> dict[str, Any]:
+    clean_aid = str(ad_id or "").strip()
+    if not clean_aid:
+        raise ValueError("缺少要忽略的广告编号 ad_id")
+    reg = DynamicRegistry(con)
+    ignored_map = load_ignored_unreg_ads_map(con)
+    cur_list = [x for x in ignored_map.get(site_id, []) if x.get("ad_id") != clean_aid]
+    cur_list.insert(
+        0,
+        {
+            "ad_id": clean_aid,
+            "ad_name": str(ad_name or "").strip()[:160],
+            "reason_cn": str(reason_cn or "用户标记为爬虫/探测噪音忽略").strip()[:160],
+            "ignored_by": str(user_id or "").strip(),
+            "ignored_at": utc_now_iso(),
+        },
+    )
+    ignored_map[site_id] = cur_list[:200]
+    reg.set_hyperparam(
+        IGNORED_UNREG_ADS_PARAM_KEY,
+        ignored_map,
+        "各站点用户主动忽略的爬虫/噪音未登记广告名单",
+    )
+    # Immediately prune from cached `sites.bridge_alerts_json` so UI reflects instantly
+    row = con.execute("SELECT bridge_alerts_json FROM sites WHERE site_id = ?", (site_id,)).fetchone()
+    if row and row["bridge_alerts_json"]:
+        try:
+            alerts = json.loads(row["bridge_alerts_json"])
+            if isinstance(alerts, dict):
+                enriched = enrich_site_bridge_alerts(con, site_id, alerts)
+                con.execute(
+                    "UPDATE sites SET bridge_alerts_json = ? WHERE site_id = ?",
+                    (json.dumps(enriched, ensure_ascii=False), site_id),
+                )
+        except ValueError:
+            pass
+    con.commit()
+    return {"ok": True, "site_id": site_id, "ignored_ad_id": clean_aid, "ignored_unreg_ads": ignored_map[site_id]}
+
+
+def restore_ignored_unreg_ad(
+    con: sqlite3.Connection,
+    *,
+    site_id: str,
+    ad_id: str,
+) -> dict[str, Any]:
+    clean_aid = str(ad_id or "").strip()
+    if not clean_aid:
+        raise ValueError("缺少要恢复的广告编号 ad_id")
+    reg = DynamicRegistry(con)
+    ignored_map = load_ignored_unreg_ads_map(con)
+    cur_list = ignored_map.get(site_id, [])
+    restored_entry = next((x for x in cur_list if x.get("ad_id") == clean_aid), None)
+    next_list = [x for x in cur_list if x.get("ad_id") != clean_aid]
+    if next_list:
+        ignored_map[site_id] = next_list
+    else:
+        ignored_map.pop(site_id, None)
+    reg.set_hyperparam(
+        IGNORED_UNREG_ADS_PARAM_KEY,
+        ignored_map,
+        "各站点用户主动忽略的爬虫/噪音未登记广告名单",
+    )
+    # Also re-insert into cached `sites.bridge_alerts_json` if restored so it reappears immediately before next pull
+    if restored_entry:
+        row = con.execute("SELECT bridge_alerts_json FROM sites WHERE site_id = ?", (site_id,)).fetchone()
+        if row and row["bridge_alerts_json"]:
+            try:
+                alerts = json.loads(row["bridge_alerts_json"])
+                if isinstance(alerts, dict):
+                    u_list = [x for x in (alerts.get("unregistered_ads") or []) if isinstance(x, dict)]
+                    if not any(str(x.get("ad_id") or "") == clean_aid for x in u_list):
+                        u_list.insert(
+                            0,
+                            {
+                                "ad_id": clean_aid,
+                                "ad_name": restored_entry.get("ad_name") or clean_aid,
+                                "clicks": 0,
+                                "visitors": 0,
+                                "first_seen_ms": None,
+                                "last_seen_ms": None,
+                                "reason_cn": "已从忽略列表恢复",
+                            },
+                        )
+                    alerts["unregistered_ads"] = u_list
+                    enriched = enrich_site_bridge_alerts(con, site_id, alerts)
+                    con.execute(
+                        "UPDATE sites SET bridge_alerts_json = ? WHERE site_id = ?",
+                        (json.dumps(enriched, ensure_ascii=False), site_id),
+                    )
+            except ValueError:
+                pass
+    con.commit()
+    return {"ok": True, "site_id": site_id, "restored_ad_id": clean_aid, "ignored_unreg_ads": next_list}
+
+
 def _sanitize_alert_ad_item(it: Any) -> dict[str, Any] | None:
     """Keep strictly technical/non-financial fields on missing-param/UNREG alerts (safe for TECH RBAC)."""
     if isinstance(it, str):
@@ -1726,12 +2036,17 @@ def _sanitize_alert_ad_item(it: Any) -> dict[str, Any] | None:
     if not ad_id and not ad_name:
         return None
     first_ms = int(parse_float(it.get("first_seen_ms") or 0, default=0.0))
+    last_ms = int(parse_float(it.get("last_seen_ms") or 0, default=0.0))
+    spend_cents = parse_float(it.get("spend_cents"), default=0.0)
+    spend_usd = round(spend_cents / 100.0, 2) if spend_cents > 0 else round(parse_float(it.get("spend_usd"), default=0.0), 2)
     return {
         "ad_id": ad_id,
         "ad_name": ad_name,
         "clicks": max(0, int(parse_float(it.get("clicks") or it.get("link_clicks"), default=0.0))),
         "visitors": max(0, int(parse_float(it.get("visitors") or it.get("tagged_visitors"), default=0.0))),
+        "spend_usd": spend_usd if spend_usd > 0 else None,
         "first_seen_ms": first_ms if first_ms > 0 else None,
+        "last_seen_ms": last_ms if last_ms > 0 else (first_ms if first_ms > 0 else None),
         "reason_cn": str(it.get("reason") or it.get("reason_cn") or "未带参或未登记素材").strip()[:120],
     }
 
@@ -1829,6 +2144,12 @@ def ingest_store_bridge_payload(
         if ad_id in ignored_ads or f"{sid}_{cr_code}" in archived_crs:
             continue
         gid = _ensure_catalog_creative_row(reg.con, sid, cr_code, attribution_mode=eff_bridge_attr)
+        tomb_chk = reg.con.execute(
+            "SELECT 1 FROM creatives_vault WHERE global_cr_id = ? AND lifecycle_state = 'LEGACY_ARCHIVED' AND COALESCE(file_path, '') = 'deleted_by_user'",
+            (gid,),
+        ).fetchone()
+        if tomb_chk:
+            continue
         reg.con.execute(
             """
             INSERT INTO store_reclaimed_ads_map (site_id, meta_ad_id, meta_ad_name, reclaimed_cr_code, global_cr_id, synced_at_gmt)
@@ -2057,9 +2378,26 @@ def ingest_store_bridge_payload(
         truth_creatives_synced += 1
 
     # 4) Sanitized Missing-Param / UNREG / Untagged Visitors Alerts (stored onto `sites.bridge_alerts_json`, zero financial tokens!)
+    site_user_ignored_ids = {
+        str(x.get("ad_id") or "").strip()
+        for x in load_ignored_unreg_ads_map(reg.con).get(sid, [])
+        if str(x.get("ad_id") or "").strip()
+    }
+    ads_map_times: dict[str, tuple[int, int]] = {}
+    for am in (ads_map if isinstance(ads_map, list) else []):
+        if not isinstance(am, dict):
+            continue
+        aid_t = str(am.get("ad_id") or am.get("meta_ad_id") or "").strip()
+        if not aid_t:
+            continue
+        f_t = int(parse_float(am.get("first_seen_ms") or 0, default=0.0))
+        l_t = int(parse_float(am.get("last_seen_ms") or f_t, default=0.0))
+        if f_t > 0 or l_t > 0:
+            ads_map_times[aid_t] = (f_t, max(f_t, l_t))
+
     def _is_pre_cutover_alert_ad(san_item: dict[str, Any]) -> bool:
         aid = str(san_item.get("ad_id") or "").strip()
-        if aid and aid in ignored_ads:
+        if aid and (aid in ignored_ads or aid in site_user_ignored_ids):
             return True
         fs_ms = int(san_item.get("first_seen_ms") or 0)
         if cutover_ms > 0 and fs_ms > 0 and fs_ms <= cutover_ms:
@@ -2069,8 +2407,16 @@ def ingest_store_bridge_payload(
     unreg_ads_clean: list[dict[str, Any]] = []
     for item in (norm_payload.get("unregistered_ads") or []):
         san = _sanitize_alert_ad_item(item)
-        if san and not _is_pre_cutover_alert_ad(san):
-            unreg_ads_clean.append(san)
+        if san:
+            aid_k = str(san.get("ad_id") or "").strip()
+            if aid_k in ads_map_times:
+                f_t, l_t = ads_map_times[aid_k]
+                if f_t > 0 and not san.get("first_seen_ms"):
+                    san["first_seen_ms"] = f_t
+                if l_t > 0:
+                    san["last_seen_ms"] = l_t
+            if not _is_pre_cutover_alert_ad(san):
+                unreg_ads_clean.append(san)
     raw_missing_ads = (
         norm_payload.get("missing_param_ads")
         if norm_payload.get("missing_param_ads") is not None
@@ -2131,24 +2477,28 @@ def ingest_store_bridge_payload(
     has_bridge_alert_payload = any(
         k in norm_payload for k in ("unregistered_ads", "missing_param_ads", "untagged_visitors", "range_board", "rows", "creatives_catalog")
     ) or bool(unreg_board_summary)
-    bridge_alerts_obj: dict[str, Any] = {
-        "synced_at": now,
-        "store_timezone": store_tz or None,
-        "range_from": range_from,
-        "range_to": range_to,
-        "mode": str(norm_payload.get("mode") or "last"),
-        "partial": is_partial,
-        "orders_truncated": is_orders_truncated,
-        "unregistered_ads": unreg_ads_clean[:50],
-        "missing_param_ads": missing_ads_clean[:50],
-        "unreg_ads_count": len(unreg_ads_clean) + (1 if (unreg_board_summary.get("visitors", 0) > 0 and not unreg_ads_clean) else 0),
-        "unreg_visitors": int(unreg_board_summary.get("visitors") or 0),
-        "missing_param_ads_count": len(missing_ads_clean),
-        "untagged_visitors": untagged_cnt,
-        "total_fb_visitors": total_fb_vis,
-        "untagged_share_pct": untagged_share_pct,
-        "untagged_alert": bool(untagged_share_pct > 10.0),
-    }
+    bridge_alerts_obj: dict[str, Any] = enrich_site_bridge_alerts(
+        reg.con,
+        sid,
+        {
+            "synced_at": now,
+            "store_timezone": store_tz or None,
+            "range_from": range_from,
+            "range_to": range_to,
+            "mode": str(norm_payload.get("mode") or "last"),
+            "partial": is_partial,
+            "orders_truncated": is_orders_truncated,
+            "unregistered_ads": unreg_ads_clean[:50],
+            "missing_param_ads": missing_ads_clean[:50],
+            "unreg_ads_count": len(unreg_ads_clean) + (1 if (unreg_board_summary.get("visitors", 0) > 0 and not unreg_ads_clean) else 0),
+            "unreg_visitors": int(unreg_board_summary.get("visitors") or 0),
+            "missing_param_ads_count": len(missing_ads_clean),
+            "untagged_visitors": untagged_cnt,
+            "total_fb_visitors": total_fb_vis,
+            "untagged_share_pct": untagged_share_pct,
+            "untagged_alert": bool(untagged_share_pct > 10.0),
+        },
+    )
     if has_bridge_alert_payload:
         reg.con.execute(
             "UPDATE sites SET bridge_alerts_json = ? WHERE site_id = ?",
@@ -2217,6 +2567,7 @@ def ingest_store_bridge_payload(
         ord_list.extend(norm_payload["orders_ledger"])
     if isinstance(norm_payload.get("orders"), list):
         ord_list.extend(norm_payload["orders"])
+    cutover_iso_pull = cutover["cutover_at_gmt"]
     seen_order_ids: set[str] = set()
     for od in ord_list:
         if not isinstance(od, dict):
@@ -2224,6 +2575,16 @@ def ingest_store_bridge_payload(
         oid_raw = str(od.get("order_id") or od.get("order_number") or od.get("id") or "").strip()
         if not oid_raw:
             continue
+        # Respect methodology cutover shield: skip pre-cutover historical orders during regular WP bridge syncs
+        if cutover_iso_pull and str(attribution_mode or "").strip().upper() != "LEGACY_UNBOUND":
+            raw_od_ts = od.get("created_at_gmt") or od.get("created_at")
+            if raw_od_ts:
+                try:
+                    od_iso = parse_iso_to_utc(raw_od_ts).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if od_iso < cutover_iso_pull:
+                        continue
+                except (ValueError, TypeError):
+                    pass
         # Guard against multi-store numeric WooCommerce order_id collision across different `site_id`s
         owner_row = reg.con.execute("SELECT site_id FROM unified_orders WHERE order_id = ?", (oid_raw,)).fetchone()
         oid_val = f"{sid}_{oid_raw}" if (owner_row and str(owner_row["site_id"]) != sid) else oid_raw

@@ -41,10 +41,11 @@ CHIEF_STRATEGIST_SYSTEM_PROMPT = """你是跨境科研多肽（Research Peptides
    - 三段式止损与留观：花费达 0.5x 目标成本排查首屏点击率与进站率；达 1.0x–1.5x 目标成本若零加购/零结账/零私域询盘果断关停，若有明确结账提交或高净值终端深浏览则给予归因缓冲；达 2.0x 目标成本仍零实付且现金毛利回报比 (POAS) < 1.0 无条件止损。
 2. 仓位结构与跨市场分仓原则：
    - 若本站【尚无已验证达标网站赢家】：主力赢家 CBO 必须锁死为 $0（严禁无赢家空开 CBO）！预算集中配置给独立 ABO 测试系列（严格 1 个广告组 = 1 条广告，防止同组多图被多臂老虎机提前饿死高客单慢热素材）；当站点上限充足且副仓配额允许时，将低竞价单价市场（如波多黎各 PR）物理拆分为独立 ABO 系列，防止低价流量吸干主力市场预算。
-   - 若本站【已有跑赢保本线或现金毛利回报比 POAS >= 1.0 的验证赢家】：主力仓承接 60%–70% 预算（锁原帖 Post ID，单次扩量不超过 20%），剩余配额用于独立 ABO 80/20 测新。
+   - 若本站【已有跑赢预警线或现金毛利回报比 POAS >= 1.0 的验证赢家】：主力仓承接 60%–70% 预算（锁原帖 Post ID，单次扩量不超过 20%），剩余配额用于独立 ABO 80/20 测新。
 3. 跨站视觉排他与合规铁律：
    - 每一组新建测试计划必须严格绑定输入中已分配好的【80/20 跨站防撞处方单】（保留其锁定的「机位透视 + 前景载体 + 瓶数排布 + 瓶盖色系」与推荐高毛利 SKU 代号，绝不擅自改成与友站撞车的构图）。
-   - 广告创意必须筛除看热闹低质散客，依据四层知识库围绕高客单复购人群动态突出源头冻干实力、>=99% HPLC COA、美仓冷链时效与本站真实生效阶梯立减；严禁出现受控处方药全称、减肥增肌医疗词、针头注射器及后台未配置的百分比假折扣。
+   - 市场侧重点分工：美国本土 (US) 主打【质量 / 批次级第三方 COA / 检验报告与纯度背书】；波多黎各 (PR) 主打【价格优势 / 低价入门门槛 / 物流时效】；【发货速度 / 现货库存 / 源头厂家】作为两地通用辅词按市场搭配使用。
+   - 广告创意必须筛除看热闹低质散客，依据四层知识库围绕高客单复购人群动态突出源头冻干实力、>=99% HPLC COA、美仓冷链时效与本站真实生效阶梯立减；严禁出现受控处方药全称、减肥增肌医疗词、针头注射器及后台未配置的百分比假折扣；【全站文案双禁令】：所有广告文案/标题/副标题严禁出现任何站点域名或网址（.com/.net/.org/.shop/.store/.io 或 http/www），且严禁出现任何分期付款/先买后付词汇（Klarna/Afterpay/Affirm/Pay in 4/4-Pay/installment/BNPL/分期等）。
    - Meta 后台字段说明必须严格使用官方简体中文界面词：『销量 (Sales)』、『赋能型广告系列预算』、『转化发生的位置』、『成效目标』、『切换到原始受众选项』、『手动版位』、『单图片或视频』、『多广告主广告』、『进阶赋能型创意』、『去逛逛』、『网站网址 (Website URL)』、『网址参数 (URL parameters)』。
 
 【表达规范】：
@@ -68,9 +69,11 @@ def compute_battle_plan_signature(
         "SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS ts FROM domain_rule_memory WHERE status = 'ACTIVE'"
     ).fetchone()
     sig_payload = {
-        "v": "v40_hybrid_kb_bayes",
+        "v": "v42_dual_cap_ondemand_rx",
         "site_id": site_id,
-        "cap": det_bp.get("daily_budget_cap_usd"),
+        "cap": det_bp.get("effective_budget_cap_usd") or det_bp.get("daily_budget_cap_usd"),
+        "default_cap": det_bp.get("default_daily_budget_cap_usd"),
+        "override_cap": det_bp.get("admin_override_budget_cap_usd"),
         "sec_cap": det_bp.get("secondary_geo_cap_usd"),
         "be_cpa": det_bp.get("breakeven_cpa_usd"),
         "has_win": det_bp.get("has_proven_winner"),
@@ -122,7 +125,9 @@ def _assemble_kb_and_board_brief(
     site_name = str(site_obj.get("site_display_name") or sid)
     brand = str(site_obj.get("current_brand_name") or "VialCove")
     domain = str(site_obj.get("active_clean_domain") or "")
-    site_cap = float(site_obj.get("daily_budget_cap_usd") or det_bp.get("daily_budget_cap_usd") or 180.0)
+    default_cap = float(site_obj.get("default_daily_budget_cap_usd") or site_obj.get("daily_budget_cap_usd") or det_bp.get("daily_budget_cap_usd") or 180.0)
+    override_cap = site_obj.get("admin_override_budget_cap_usd")
+    site_cap = float(override_cap) if (override_cap is not None and str(override_cap).strip() != "") else default_cap
     sec_cap = float(site_obj.get("secondary_geo_cap_usd") or det_bp.get("secondary_geo_cap_usd") or 35.0)
     age_range = str(site_obj.get("default_age_range") or "30-65+")
     has_cloak = bool(site_obj.get("has_cloak_enabled", 1))
@@ -138,29 +143,18 @@ def _assemble_kb_and_board_brief(
     us_rx_count = max(1, min(4, freed_slots if freed_slots > 0 else 3))
     want_pr = (not bool(det_bp.get("has_proven_winner"))) and site_cap >= 110.0 and sec_cap >= 15.0
 
-    # Pull or generate 80/20 Empirical-Bayes Anti-Collision Prescriptions for US & PR
-    if refresh_prescriptions:
-        us_rx_bundle = generate_creative_prescriptions(
-            settings, con, site_id=sid, user_id=buyer_uid, country_code="US", batch_size=us_rx_count, viewer_role="ADMIN", allow_llm=allow_rx_llm
+    # V4 On-Demand AI Paradigm: NEVER auto-generate creative prescriptions on page load, daily cutoff, or plan recalculation!
+    # Read ONLY already-issued prescriptions if present; manual click on [手动生成素材灵感] generates new ones.
+    us_rx_bundle = list_site_prescriptions(
+        settings, con, site_id=sid, user_id=buyer_uid, country_code="US", viewer_role="ADMIN", auto_generate_if_empty=False, allow_llm_on_empty=False
+    )
+    pr_rx_bundle = (
+        list_site_prescriptions(
+            settings, con, site_id=sid, user_id=buyer_uid, country_code="PR", viewer_role="ADMIN", auto_generate_if_empty=False, allow_llm_on_empty=False
         )
-        pr_rx_bundle = (
-            generate_creative_prescriptions(
-                settings, con, site_id=sid, user_id=buyer_uid, country_code="PR", batch_size=1, viewer_role="ADMIN", allow_llm=allow_rx_llm
-            )
-            if want_pr
-            else {"prescriptions": []}
-        )
-    else:
-        us_rx_bundle = list_site_prescriptions(
-            settings, con, site_id=sid, user_id=buyer_uid, country_code="US", viewer_role="ADMIN", auto_generate_if_empty=True, allow_llm_on_empty=bool(allow_rx_llm)
-        )
-        pr_rx_bundle = (
-            list_site_prescriptions(
-                settings, con, site_id=sid, user_id=buyer_uid, country_code="PR", viewer_role="ADMIN", auto_generate_if_empty=True, allow_llm_on_empty=bool(allow_rx_llm)
-            )
-            if want_pr
-            else {"prescriptions": []}
-        )
+        if want_pr
+        else {"prescriptions": []}
+    )
 
     us_rxs = (us_rx_bundle.get("prescriptions") or [])[:us_rx_count]
     pr_rxs = (pr_rx_bundle.get("prescriptions") or [])[:1]
@@ -296,6 +290,8 @@ def _assemble_kb_and_board_brief(
         "domain": domain,
         "mmdd": mmdd,
         "site_cap": site_cap,
+        "default_cap": default_cap,
+        "override_cap": float(override_cap) if (override_cap is not None and str(override_cap).strip() != "") else None,
         "sec_cap": sec_cap,
         "age_range": age_range,
         "has_cloak": has_cloak,
@@ -329,13 +325,13 @@ def _build_kb_deterministic_plan(ctx: dict[str, Any], det_bp: dict[str, Any]) ->
     rem = max(0.0, site_cap - main_cbo_usd - prot_usd)
 
     pr_usd = 0.0
-    if (not has_win) and pr_rxs and site_cap >= 110.0 and sec_cap >= 15.0 and rem >= 85.0:
+    if (not has_win) and site_cap >= 110.0 and sec_cap >= 15.0 and rem >= 85.0:
         pr_usd = float(min(sec_cap, max(20.0, math.floor(min(rem * 0.20, 35.0) / 5.0) * 5.0)))
         if pr_usd > sec_cap:
             pr_usd = sec_cap
 
     avail_us = max(0.0, rem - pr_usd)
-    us_sets_cnt = min(freed_slots, len(us_rxs)) if freed_slots > 0 else 0
+    us_sets_cnt = min(freed_slots, max(len(us_rxs), min(3, freed_slots))) if freed_slots > 0 else 0
     us_per_set = 0.0
     if us_sets_cnt > 0 and avail_us >= 10.0:
         # Derive per-set budget mathematically from target_us * 0.42 clamped to site_cap utilization (~82%)
@@ -354,74 +350,118 @@ def _build_kb_deterministic_plan(ctx: dict[str, Any], det_bp: dict[str, Any]) ->
     rows: list[dict[str, Any]] = []
 
     for i in range(us_sets_cnt):
-        rx = us_rxs[i]
-        c_tok = codes[i]
-        sk_list = [s["sku_code"] for s in (rx.get("recommended_skus") or []) if isinstance(s, dict) and s.get("sku_code")]
-        sk_str = " / ".join(sk_list[:3])
-        sl = rx["locked_skin_labels_cn"]
-        skin_chips = [
-            sl["camera_angle_cn"].split(" (")[0].strip(),
-            sl["scene_carrier_cn"].split(" (")[0].strip(),
-            sl["vial_arrangement_cn"].split(" (")[0].strip(),
-            sl["cap_palette_cn"].split(" (")[0].strip(),
-        ]
-        rows.append(
-            {
-                "prescription_id": rx["prescription_id"],
-                "allocation_bucket": rx["allocation_bucket"],
-                "series_and_budget_type": "新建广告组 · 按组设日预算",
-                "adset_standard_name": f"{bcode}_US_ABO_{c_tok}_SingleMedia_{mmdd}",
-                "daily_budget_usd": us_per_set,
-                "country_code": "US",
-                "target_geo_cn": f"美国 · 仅手机端 · {ctx['age_range']}",
-                "creative_and_probe_cn": f"{rx['recommended_hook_tag']} × {rx['recommended_selling_tag']}",
-                "hook_selling_label_cn": f"{rx['recommended_hook_tag']} × {rx['recommended_selling_tag']}",
-                "locked_skin_chips": [c for c in skin_chips if c],
-                "sku_codes_label": sk_str,
-                "visual_and_copy_mandate_cn": f"{' · '.join(skin_chips[:3])} · {sk_str}" if sk_str else " · ".join(skin_chips[:3]),
-            }
-        )
+        c_tok = codes[min(i, len(codes) - 1)]
+        if i < len(us_rxs):
+            rx = us_rxs[i]
+            sk_list = [s["sku_code"] for s in (rx.get("recommended_skus") or []) if isinstance(s, dict) and s.get("sku_code")]
+            sk_str = " / ".join(sk_list[:3])
+            sl = rx["locked_skin_labels_cn"]
+            skin_chips = [
+                sl["camera_angle_cn"].split(" (")[0].strip(),
+                sl["scene_carrier_cn"].split(" (")[0].strip(),
+                sl["vial_arrangement_cn"].split(" (")[0].strip(),
+                sl["cap_palette_cn"].split(" (")[0].strip(),
+            ]
+            rows.append(
+                {
+                    "prescription_id": rx["prescription_id"],
+                    "allocation_bucket": rx["allocation_bucket"],
+                    "series_and_budget_type": "新建广告组 · 按组设日预算",
+                    "adset_standard_name": f"{bcode}_US_ABO_{c_tok}_SingleMedia_{mmdd}",
+                    "daily_budget_usd": us_per_set,
+                    "country_code": "US",
+                    "target_geo_cn": f"美国 · 仅手机端 · {ctx['age_range']}",
+                    "creative_and_probe_cn": f"{rx['recommended_hook_tag']} × {rx['recommended_selling_tag']}",
+                    "hook_selling_label_cn": f"{rx['recommended_hook_tag']} × {rx['recommended_selling_tag']}",
+                    "locked_skin_chips": [c for c in skin_chips if c],
+                    "sku_codes_label": sk_str,
+                    "visual_and_copy_mandate_cn": f"{' · '.join(skin_chips[:3])} · {sk_str}" if sk_str else " · ".join(skin_chips[:3]),
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "prescription_id": "",
+                    "allocation_bucket": "EXPLOIT_80" if i < max(1, us_sets_cnt - 1) else "EXPLORE_20",
+                    "series_and_budget_type": "新建广告组 · 按组设日预算",
+                    "adset_standard_name": f"{bcode}_US_ABO_{c_tok}_SingleMedia_{mmdd}",
+                    "daily_budget_usd": us_per_set,
+                    "country_code": "US",
+                    "target_geo_cn": f"美国 · 仅手机端 · {ctx['age_range']}",
+                    "creative_and_probe_cn": f"美区新图测试 #{i+1}（自选图或手动生成灵感）",
+                    "hook_selling_label_cn": f"美区测图位 #{i+1}",
+                    "locked_skin_chips": [],
+                    "sku_codes_label": "",
+                    "visual_and_copy_mandate_cn": "1 组 1 图，如需 AI 推荐构图请点击下方【手动生成素材灵感】",
+                }
+            )
 
-    if pr_usd > 0 and pr_rxs:
-        prx = pr_rxs[0]
-        sl_p = prx["locked_skin_labels_cn"]
-        pr_code = codes[us_sets_cnt] if us_sets_cnt < len(codes) else "C0004"
-        sk_p_list = [s["sku_code"] for s in (prx.get("recommended_skus") or []) if isinstance(s, dict) and s.get("sku_code")]
-        sk_p_str = " / ".join(sk_p_list[:3])
-        skin_p_chips = [
-            sl_p["camera_angle_cn"].split(" (")[0].strip(),
-            sl_p["scene_carrier_cn"].split(" (")[0].strip(),
-            sl_p["vial_arrangement_cn"].split(" (")[0].strip(),
-            sl_p["cap_palette_cn"].split(" (")[0].strip(),
-        ]
-        rows.append(
-            {
-                "prescription_id": prx["prescription_id"],
-                "allocation_bucket": prx["allocation_bucket"],
-                "series_and_budget_type": "波多黎各单独建系列 · 按组设日预算",
-                "adset_standard_name": f"{bcode}_PR_ABO_{pr_code}_SingleMedia_{mmdd}",
-                "daily_budget_usd": pr_usd,
-                "country_code": "PR",
-                "target_geo_cn": f"波多黎各 · 仅手机端 · {ctx['age_range']}",
-                "creative_and_probe_cn": f"{prx['recommended_hook_tag']} × {prx['recommended_selling_tag']}",
-                "hook_selling_label_cn": f"{prx['recommended_hook_tag']} × {prx['recommended_selling_tag']}",
-                "locked_skin_chips": [c for c in skin_p_chips if c],
-                "sku_codes_label": sk_p_str,
-                "visual_and_copy_mandate_cn": f"主打平价直邮不加运费 · {sk_p_str}" if sk_p_str else "主打平价直邮不加运费",
-            }
-        )
+    if pr_usd > 0:
+        pr_code = codes[min(us_sets_cnt, len(codes) - 1)] if codes else "C0004"
+        if pr_rxs:
+            prx = pr_rxs[0]
+            sl_p = prx["locked_skin_labels_cn"]
+            sk_p_list = [s["sku_code"] for s in (prx.get("recommended_skus") or []) if isinstance(s, dict) and s.get("sku_code")]
+            sk_p_str = " / ".join(sk_p_list[:3])
+            skin_p_chips = [
+                sl_p["camera_angle_cn"].split(" (")[0].strip(),
+                sl_p["scene_carrier_cn"].split(" (")[0].strip(),
+                sl_p["vial_arrangement_cn"].split(" (")[0].strip(),
+                sl_p["cap_palette_cn"].split(" (")[0].strip(),
+            ]
+            rows.append(
+                {
+                    "prescription_id": prx["prescription_id"],
+                    "allocation_bucket": prx["allocation_bucket"],
+                    "series_and_budget_type": "波多黎各单独建系列 · 按组设日预算",
+                    "adset_standard_name": f"{bcode}_PR_ABO_{pr_code}_SingleMedia_{mmdd}",
+                    "daily_budget_usd": pr_usd,
+                    "country_code": "PR",
+                    "target_geo_cn": f"波多黎各 · 仅手机端 · {ctx['age_range']}",
+                    "creative_and_probe_cn": f"{prx['recommended_hook_tag']} × {prx['recommended_selling_tag']}",
+                    "hook_selling_label_cn": f"{prx['recommended_hook_tag']} × {prx['recommended_selling_tag']}",
+                    "locked_skin_chips": [c for c in skin_p_chips if c],
+                    "sku_codes_label": sk_p_str,
+                    "visual_and_copy_mandate_cn": f"主打平价直邮不加运费 · {sk_p_str}" if sk_p_str else "主打平价直邮不加运费",
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "prescription_id": "",
+                    "allocation_bucket": "EXPLOIT_80",
+                    "series_and_budget_type": "波多黎各单独建系列 · 按组设日预算",
+                    "adset_standard_name": f"{bcode}_PR_ABO_{pr_code}_SingleMedia_{mmdd}",
+                    "daily_budget_usd": pr_usd,
+                    "country_code": "PR",
+                    "target_geo_cn": f"波多黎各 · 仅手机端 · {ctx['age_range']}",
+                    "creative_and_probe_cn": "波多黎各测图位（价格优势 × 物流时效）",
+                    "hook_selling_label_cn": "波多黎各独立系列",
+                    "locked_skin_chips": [],
+                    "sku_codes_label": "",
+                    "visual_and_copy_mandate_cn": "单独建系列主打平价直邮不加运费",
+                }
+            )
 
     tot = round(main_cbo_usd + prot_usd + us_sets_cnt * us_per_set + pr_usd, 2)
-    return {
-        "headline_summary_cn": (
-            f"今日新建 {us_sets_cnt + (1 if pr_usd > 0 else 0)} 组新图测试（共 ${tot:g}），排期 04:00 起跑"
-        ),
-        "dual_layer_rationale_cn": (
-            f"1. 预算分配：目前没有在跑的老主力，今天把预算留给新图测款（美区 {us_sets_cnt} 组"
+    new_cnt_tot = us_sets_cnt + (1 if pr_usd > 0 else 0)
+    if new_cnt_tot == 0:
+        headline_cn = f"在跑保护期已占满今日预算（共 ${tot:g} / 上限 ${site_cap:g}），今日无需新建组"
+        rationale_cn = (
+            f"1. 预算分配：当前已有 ${prot_usd:g} 保护期/刚开启广告组在跑，已用满或接近今日上限 ${site_cap:g}，无需重复新建组。\n"
+            f"2. 操作纪律：新广告组跑满 2 天前先别改预算，专注盯紧下方在跑组的点击与站内转化即可。"
+        )
+    else:
+        headline_cn = f"今日新建 {new_cnt_tot} 组新图测试（含在跑共 ${tot:g}），排期 04:00 起跑"
+        rationale_cn = (
+            f"1. 预算分配：目前在跑保护期 ${prot_usd:g}，剩余预算分给新图测款（美区 {us_sets_cnt} 组"
             + (f" + 波多黎各 1 组" if pr_usd > 0 else "")
             + f"），总花费控制在上限 ${site_cap:g} 以内。\n"
             f"2. 操作纪律：新广告组跑满 2 天前先别改预算；每组只放 1 张图，画面风格系统已自动错开不撞图。"
-        ),
+        )
+    return {
+        "headline_summary_cn": headline_cn,
+        "dual_layer_rationale_cn": rationale_cn,
         "main_cbo_usd": main_cbo_usd,
         "adset_rows": rows,
         "meta_setup_steps": _build_default_meta_setup_steps(ctx, us_per_set=us_per_set, pr_usd=pr_usd),
@@ -591,6 +631,9 @@ def _enforce_hard_budget_cage(
         "engine_mode": engine_mode,
         "model_used": model_used,
         "daily_budget_cap_usd": site_cap,
+        "default_daily_budget_cap_usd": float(ctx.get("default_cap") or site_cap),
+        "admin_override_budget_cap_usd": ctx.get("override_cap"),
+        "effective_budget_cap_usd": site_cap,
         "recommended_total_usd": rec_total,
         "unallocated_buffer_usd": round(max(0.0, site_cap - rec_total), 2),
         "main_cbo_usd": main_cbo,
@@ -794,29 +837,43 @@ def overlay_cached_ai_plan_onto_blueprint(
     except (sqlite3.Error, ValueError):
         plan_obj = None
 
-    if plan_obj and plan_obj.get("engine_mode") == "GEMINI_PRO_CHIEF_STRATEGIST":
-        site_cap = float(bp["daily_budget_cap_usd"])
-        main_cbo = round(float(plan_obj.get("main_cbo_usd") or 0.0), 2) if bp.get("has_proven_winner") else 0.0
-        prot_abo = round(float(bp.get("protected_abo_running_usd") or 0.0), 2)
-        new_us = round(float(plan_obj.get("new_us_abo_total_usd") or 0.0), 2)
-        pr_bgt = round(float(plan_obj.get("feeder_pr_abo_usd") or 0.0), 2)
+    if not (plan_obj and plan_obj.get("engine_mode") == "GEMINI_PRO_CHIEF_STRATEGIST"):
+        site_obj = reg.get_site(sid) or bp
+        _, ctx = _assemble_kb_and_board_brief(None, reg, site_obj, bp, refresh_prescriptions=False, allow_rx_llm=False)
+        plan_obj = _enforce_hard_budget_cage(
+            _build_kb_deterministic_plan(ctx, bp),
+            ctx=ctx,
+            det_bp=bp,
+            engine_mode="KB_BAYES_DETERMINISTIC_PREVIEW",
+            model_used="local-4layer-kb",
+        )
 
-        if round(main_cbo + prot_abo + new_us + pr_bgt, 2) <= site_cap + 1e-6:
-            tot = round(main_cbo + prot_abo + new_us + pr_bgt, 2)
-            bp["main_cbo_70pct_usd"] = main_cbo
-            bp["new_abo_total_usd"] = new_us
-            bp["feeder_pr_abo_usd"] = pr_bgt
-            bp["test_abo_30pct_usd"] = round(prot_abo + new_us, 2)
-            bp["recommended_total_usd"] = tot
-            bp["unallocated_buffer_usd"] = round(max(0.0, site_cap - tot), 2)
-            if plan_obj.get("per_us_adset_budget_usd"):
-                bp["per_abo_adset_budget_usd"] = float(plan_obj["per_us_adset_budget_usd"])
-            if plan_obj.get("us_new_adsets_cnt") is not None:
-                bp["new_abo_adsets_to_create"] = int(plan_obj["us_new_adsets_cnt"])
-                bp["new_test_campaigns_to_create"] = int(plan_obj["us_new_adsets_cnt"])
-                bp["new_ads_to_create"] = int(plan_obj["us_new_adsets_cnt"]) + int(plan_obj.get("pr_adsets_cnt") or 0)
-            bp["pr_campaigns_cnt"] = 1 if pr_bgt > 0 else 0
-            bp["campaigns_total_cnt"] = int(plan_obj.get("campaigns_total_cnt") or bp.get("campaigns_total_cnt") or 2)
+    # Single Source of Truth: ALWAYS synchronize top-level `bp` budget totals & counts with the attached `plan_obj`
+    # so topbar telemetry, card summary pills, and adset table rows NEVER show conflicting budgets (e.g. $54 vs $100)!
+    is_live_ai = plan_obj.get("engine_mode") == "GEMINI_PRO_CHIEF_STRATEGIST"
+    site_cap = float(bp["daily_budget_cap_usd"])
+    main_cbo = round(float(plan_obj.get("main_cbo_usd") or 0.0), 2) if bp.get("has_proven_winner") else 0.0
+    prot_abo = round(float(bp.get("protected_abo_running_usd") or 0.0), 2)
+    new_us = round(float(plan_obj.get("new_us_abo_total_usd") or 0.0), 2)
+    pr_bgt = round(float(plan_obj.get("feeder_pr_abo_usd") or 0.0), 2)
+
+    if round(main_cbo + prot_abo + new_us + pr_bgt, 2) <= site_cap + 1e-6:
+        tot = round(main_cbo + prot_abo + new_us + pr_bgt, 2)
+        bp["main_cbo_70pct_usd"] = main_cbo
+        bp["new_abo_total_usd"] = new_us
+        bp["feeder_pr_abo_usd"] = pr_bgt
+        bp["test_abo_30pct_usd"] = round(prot_abo + new_us, 2)
+        bp["recommended_total_usd"] = tot
+        bp["unallocated_buffer_usd"] = round(max(0.0, site_cap - tot), 2)
+        if plan_obj.get("per_us_adset_budget_usd"):
+            bp["per_abo_adset_budget_usd"] = float(plan_obj["per_us_adset_budget_usd"])
+        if plan_obj.get("us_new_adsets_cnt") is not None:
+            bp["new_abo_adsets_to_create"] = int(plan_obj["us_new_adsets_cnt"])
+            bp["new_test_campaigns_to_create"] = int(plan_obj["us_new_adsets_cnt"])
+            bp["new_ads_to_create"] = int(plan_obj["us_new_adsets_cnt"]) + int(plan_obj.get("pr_adsets_cnt") or 0)
+        bp["pr_campaigns_cnt"] = 1 if pr_bgt > 0 else 0
+        bp["campaigns_total_cnt"] = int(plan_obj.get("campaigns_total_cnt") or bp.get("campaigns_total_cnt") or 0)
+        if is_live_ai:
             if plan_obj.get("headline_summary_cn"):
                 bp["structure_mode_cn"] = plan_obj["headline_summary_cn"]
                 bp["cbo_vs_abo_answer_cn"] = plan_obj["headline_summary_cn"]
@@ -824,82 +881,70 @@ def overlay_cached_ai_plan_onto_blueprint(
                 bp["structure_decision_reason_cn"] = plan_obj["dual_layer_rationale_cn"]
                 bp["abo_budget_basis_cn"] = f"四层混合知识库 × {plan_obj.get('model_used')} 推演（已过跨站防撞与上限校验）"
 
-            # Synchronize `abo_distribution_rule_cn`, `step_by_step_orders_cn`, and `one_line_battle_order_cn` with exact AI-solved budgets!
-            ai_adsets = [r for r in (plan_obj.get("adset_rows") or []) if isinstance(r, dict)]
-            us_bgts = [round(float(r.get("daily_budget_usd") or 0.0), 2) for r in ai_adsets if str(r.get("country_code") or "US").upper() != "PR"]
-            pr_bgts = [round(float(r.get("daily_budget_usd") or 0.0), 2) for r in ai_adsets if str(r.get("country_code") or "US").upper() == "PR"]
-            occ_n = int(bp.get("occupied_abo_slots") or 0)
-            sched_lbl = str(bp.get("scheduled_start_time_pt") or "04:00 PT")
-            if us_bgts:
-                if len(set(us_bgts)) == 1:
-                    us_bgt_phrase = f"美区 {len(us_bgts)} 组每组填 ${us_bgts[0]:g}/天（合计 ${new_us:g}/天）"
-                    bucket_per_lbl = f"${us_bgts[0]:g}/组"
-                else:
-                    bgt_join = " + ".join(f"${b:g}" for b in us_bgts)
-                    us_bgt_phrase = f"美区 {len(us_bgts)} 组按处方后验权重填 {bgt_join}（合计 ${new_us:g}/天）"
-                    bucket_per_lbl = "/".join(f"${b:g}" for b in us_bgts)
-                pr_phrase = f"，另单独建波多黎各（PR）副仓 1 组填 ${sum(pr_bgts):g}/天" if pr_bgts else ""
-                bp["abo_distribution_rule_cn"] = (
-                    f"今日新建测试组（关闭系列预算，1组=1图）：{us_bgt_phrase}{pr_phrase}；"
-                    + (
-                        f"已在跑保护期的 {occ_n} 组维持原预算（合计 ${prot_abo:g}/天）不动。"
-                        if occ_n > 0
-                        else "跑满 48 小时保护期再看去留。"
-                    )
-                )
-                synced_steps = [
-                    st_line for st_line in (bp.get("step_by_step_orders_cn") or [])
-                    if not str(st_line).startswith("③ 今日上新：")
-                ]
-                synced_steps.append(
-                    f"③ 今日上新：按 AI 处方表创建 {us_bgt_phrase}{pr_phrase}（关闭赋能型广告系列预算，排期美西 {sched_lbl} 启动）"
-                )
-                bp["step_by_step_orders_cn"] = synced_steps
-                bp["one_line_battle_order_cn"] = " ； ".join(synced_steps)
+        # Synchronize `abo_distribution_rule_cn`, `step_by_step_orders_cn`, and `one_line_battle_order_cn` with exact budgets!
+        ai_adsets = [r for r in (plan_obj.get("adset_rows") or []) if isinstance(r, dict)]
+        us_bgts = [round(float(r.get("daily_budget_usd") or 0.0), 2) for r in ai_adsets if str(r.get("country_code") or "US").upper() != "PR"]
+        pr_bgts = [round(float(r.get("daily_budget_usd") or 0.0), 2) for r in ai_adsets if str(r.get("country_code") or "US").upper() == "PR"]
+        occ_n = int(bp.get("occupied_abo_slots") or 0)
+        sched_lbl = str(bp.get("scheduled_start_time_pt") or "04:00 PT")
+        if us_bgts:
+            if len(set(us_bgts)) == 1:
+                us_bgt_phrase = f"美区 {len(us_bgts)} 组每组填 ${us_bgts[0]:g}/天（合计 ${new_us:g}/天）"
+                bucket_per_lbl = f"${us_bgts[0]:g}/组"
             else:
-                bucket_per_lbl = f"${bp['per_abo_adset_budget_usd']:g}/组"
+                bgt_join = " + ".join(f"${b:g}" for b in us_bgts)
+                us_bgt_phrase = f"美区 {len(us_bgts)} 组按处方后验权重填 {bgt_join}（合计 ${new_us:g}/天）"
+                bucket_per_lbl = "/".join(f"${b:g}" for b in us_bgts)
+            pr_phrase = f"，另单独建波多黎各（PR）副仓 1 组填 ${sum(pr_bgts):g}/天" if pr_bgts else ""
+            bp["abo_distribution_rule_cn"] = (
+                f"今日新建测试组（关闭系列预算，1组=1图）：{us_bgt_phrase}{pr_phrase}；"
+                + (
+                    f"已在跑保护期的 {occ_n} 组维持原预算（合计 ${prot_abo:g}/天）不动。"
+                    if occ_n > 0
+                    else "跑满 48 小时保护期再看去留。"
+                )
+            )
+            synced_steps = [
+                st_line for st_line in (bp.get("step_by_step_orders_cn") or [])
+                if not str(st_line).startswith("③ 今日上新：")
+            ]
+            synced_steps.append(
+                f"③ 今日上新：按处方表创建 {us_bgt_phrase}{pr_phrase}（关闭赋能型广告系列预算，排期美西 {sched_lbl} 启动）"
+            )
+            bp["step_by_step_orders_cn"] = synced_steps
+            bp["one_line_battle_order_cn"] = " ； ".join(synced_steps)
         else:
             bucket_per_lbl = f"${bp['per_abo_adset_budget_usd']:g}/组"
-
-        bp["buckets"] = [
-            {
-                "bucket": "PRIMARY_US_CBO",
-                "label": "1. 主力赢家池系列（仅放 POAS >= 1.0x 或跑赢保本线的验证赢家）",
-                "current_usd": 0,
-                "recommended_usd": bp["main_cbo_70pct_usd"],
-                "rule_note": "有达标网站赢家时稳产扩量（单次<=20%）；无赢家时严格锁 $0 不空开 CBO",
-            },
-            {
-                "bucket": "TEST_US_ABO",
-                "label": f"2. 美区 80/20 防撞赛马 ABO 系列（1组=1图 · {bucket_per_lbl}）",
-                "current_usd": bp["protected_abo_running_usd"],
-                "recommended_usd": round(float(bp["protected_abo_running_usd"]) + float(bp["new_abo_total_usd"]), 2),
-                "rule_note": f"在跑保护期 ${bp['protected_abo_running_usd']:g} + 今日新建 {bp['new_abo_adsets_to_create']} 组跨站排他处方（合计 ${bp['new_abo_total_usd']:g}）",
-            },
-        ] + (
-            [
-                {
-                    "bucket": "FEEDER_PR_ABO",
-                    "label": "3. 波多黎各（PR）独立 ABO 海岛引流副仓",
-                    "current_usd": 0,
-                    "recommended_usd": bp["feeder_pr_abo_usd"],
-                    "rule_note": f"单独建系列仅投波多黎各（${bp['feeder_pr_abo_usd']:g}/天），突出海岛平价直邮无附加费",
-                }
-            ]
-            if float(bp["feeder_pr_abo_usd"] or 0) > 0
-            else []
-        )
-        bp["ai_battle_plan"] = plan_obj
     else:
-        site_obj = reg.get_site(sid) or bp
-        _, ctx = _assemble_kb_and_board_brief(None, reg, site_obj, bp, refresh_prescriptions=False, allow_rx_llm=False)
-        tpl = _enforce_hard_budget_cage(
-            _build_kb_deterministic_plan(ctx, bp),
-            ctx=ctx,
-            det_bp=bp,
-            engine_mode="KB_BAYES_DETERMINISTIC_PREVIEW",
-            model_used="local-4layer-kb",
-        )
-        bp["ai_battle_plan"] = tpl
+        bucket_per_lbl = f"${bp['per_abo_adset_budget_usd']:g}/组"
 
+    bp["buckets"] = [
+        {
+            "bucket": "PRIMARY_US_CBO",
+            "label": "1. 主力赢家池系列（仅放 POAS >= 1.0x 或跑赢预警线的验证赢家）",
+            "current_usd": 0,
+            "recommended_usd": bp["main_cbo_70pct_usd"],
+            "rule_note": "有达标网站赢家时稳产扩量（单次<=20%）；无赢家时严格锁 $0 不空开 CBO",
+        },
+        {
+            "bucket": "TEST_US_ABO",
+            "label": f"2. 美区 80/20 防撞赛马 ABO 系列（1组=1图 · {bucket_per_lbl}）",
+            "current_usd": bp["protected_abo_running_usd"],
+            "recommended_usd": round(float(bp["protected_abo_running_usd"]) + float(bp["new_abo_total_usd"]), 2),
+            "rule_note": f"在跑保护期 ${bp['protected_abo_running_usd']:g} + 今日新建 {bp['new_abo_adsets_to_create']} 组跨站排他处方（合计 ${bp['new_abo_total_usd']:g}）",
+        },
+    ] + (
+        [
+            {
+                "bucket": "FEEDER_PR_ABO",
+                "label": "3. 波多黎各独立测试系列",
+                "current_usd": 0,
+                "recommended_usd": bp["feeder_pr_abo_usd"],
+                "rule_note": f"单独建系列仅投波多黎各（${bp['feeder_pr_abo_usd']:g}/天），主打价格优势与物流时效，不与美国主系列混投",
+            }
+        ]
+        if float(bp["feeder_pr_abo_usd"] or 0) > 0
+        else []
+    )
+    bp["ai_battle_plan"] = plan_obj
     return bp

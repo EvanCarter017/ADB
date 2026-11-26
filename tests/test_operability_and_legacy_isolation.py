@@ -224,6 +224,7 @@ def test_3_legacy_unbound_80_20_isolation_three_uses_three_blocks(iso_env):
         "2026-11-05,2026-11-10,OLD_STORE_WEAK_HOOK,ad_leg_low,Legacy_06CTR_WeakHook,INACTIVE,US,30.00,1000,6,0,0\n"
     ).encode("utf-8")
 
+    assert gh.post("/api/ad-accounts/FS_OLD_01/status", json={"site_id": "s0008", "account_status": "LEGACY_READONLY"}).status_code == 200
     up_leg = gh.post(
         "/api/csv/upload",
         data={
@@ -301,6 +302,7 @@ def test_3_legacy_unbound_80_20_isolation_three_uses_three_blocks(iso_env):
         "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Delivery status,Country,Amount spent (USD),Impressions,Link clicks,Landing page views,Purchases\n"
         "2026-11-21,2026-11-21,NEW_BOUND_ABO_C7701,ad_bnd_7701,ABO_US_C7701,ACTIVE,US,50.00,1400,100,85,1\n"
     ).encode("utf-8")
+    assert gh.post("/api/ad-accounts/ACT_NEW_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     assert gh.post(
         "/api/csv/upload",
         data={"site_id": "s0008", "ad_account_id": "ACT_NEW_01", "attribution_mode": "BOUND_VERIFIED", "account_status": "ACTIVE"},
@@ -378,6 +380,7 @@ def test_4_stale_stopped_campaign_archiving_reconcile_helper_and_llm_guardrails(
     gh = _login(app, "GH", "buyer123")
 
     # 1. Day 1 CSV on operable account `ACT_OPER_01` has an unpaused bleeder `Old_Stopped_Ad`
+    assert gh.post("/api/ad-accounts/ACT_OPER_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     d1_csv = (
         "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Delivery status,Country,Amount spent (USD),Impressions,Link clicks,Landing page views,Purchases\n"
         "2026-11-18,2026-11-18,CAMP_OLD_BLEED,ad_old_1,Old_Stopped_Bleeder,ACTIVE,US,65.00,1300,32,28,0\n"

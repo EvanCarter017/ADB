@@ -10,22 +10,41 @@
     activeTab: null,
     previewUserId: "",
     cockpitRange: "7d_pt",
+    cockpitStartDate: "",
+    cockpitEndDate: "",
+    cockpitPeriodBoard: null,
+    cockpitBottomTab: "actions",
+    cockpitReportType: "daily",
     cockpitSubtab: "actions",
     cockpitReportIdx: 0,
+    cockpitChatSession: null,
+    cockpitFeedbackMap: {},
     adminChartDays: 14,
     // Creative Lab & Link Gen prefill bridge
     labMode: "PRE_LAUNCH_DRAFT",
     labLastResult: null,
     labHistory: [],
+    labSelectedFolder: "",
+    labSelectedIntelIds: new Set(),
+    labCopyIntensity: "AGGRESSIVE",
+    selectedCsvAdAccountId: "",
     linkPrefill: null,
     linkDraftAudit: null,
     linkIssuedResult: null,
+    issuePrecheckResult: null,
     // Review Hub state
     reviewSessions: [],
+    reviewSessionSearch: "",
+    reviewSidebarCollapsed: false,
+    reviewPresetsExpanded: false,
     reviewRecommendations: null,
     reviewAskMode: "deep",
     reviewWarmTimer: null,
     activeSession: null,
+    reviewExplicitNew: false,
+    reviewStreamAbort: null,
+    activeReviewStreamSid: null,
+    cockpitStreamAbort: null,
     reviewMountedSelection: null,
     playbookDraft: null,
     // Unified Horse-Race Creative Table state (single 5-column table + status pills)
@@ -35,13 +54,46 @@
     hrSearch: "",
     hrOnlyPromote: false,
     hrShowUnverified: false,
+    hrStartDate: "",
+    hrEndDate: "",
+    hrBoardData: null,
+    hrWindowAiResult: null,
+    hrWindowAiLoading: false,
+    // External bridges state
+    availableAdAccounts: [],
+    availableAdAccountsLoaded: false,
+    scrmStatus: null,
+    // Issue-link vault filter & sort state + pending file cache (survives precheck re-renders!)
+    issueLinksCountry: "",
+    issueLinksTimePreset: "ALL",
+    issueLinksDateFrom: "",
+    issueLinksDateTo: "",
+    issueLinksQuery: "",
+    issueLinksSort: "created_desc",
+    issueLinksShowArchived: false,
+    issuePendingFile: null,
+    issuePendingFileUrl: "",
+    issuePrecheckFileKey: "",
     lbSortKey: "score_personal",
     lbSortAsc: false,
     lbSearch: "",
     lbCountry: "",
     lbState: "",
-    // Upload receipt
+    // Upload receipt & post-upload joint Meta x Store AI diagnosis (persisted per site in SQLite)
+    csvUploadSiteId: "",
     csvReceipt: null,
+    csvAiVerdict: null,
+    csvAiLoading: false,
+    persistedUploadDiagnoses: {},
+    // 30-second live Store Bridge pull telemetry for topbar AB logo ring
+    storeSyncStatus: null,
+    storeSyncTimer: null,
+    storeSyncPollTimer: null,
+    storeSyncManualBusy: false,
+    lastStoreSyncSeq: 0,
+    lastStoreSyncCalibMs: 0,
+    geneFlywheel: null,
+    adlibCrossSiteId: "",
     // SKU sheet preview cache & currency/filter state
     skuPreviewData: null,
     skuCurrencyView: "USD",
@@ -65,6 +117,7 @@
     // 4-Layer Knowledge Vault, 80/20 Prescriptions & VoC state
     rxCountry: "US",
     rxBundle: null,
+    rxPanelExpanded: false,
     vocTab: "quick",
     vocCountry: "US",
     vocData: null,
@@ -75,6 +128,12 @@
     adlibSubview: "search",
     adlibMode: "keyword",
     adlibQuery: "Peptides",
+    adlibHotKeywords: [
+      { term: "Peptides", count: 0, is_default: true },
+      { term: "Peptide Vials", count: 0, is_default: true },
+      { term: "Peptide distributor", count: 0, is_default: true },
+      { term: "Peptide Factory", count: 0, is_default: true },
+    ],
     adlibCompanyId: "",
     adlibCompanyName: "",
     adlibCompaniesSuggest: [],
@@ -93,7 +152,6 @@
     adlibFilterDest: "",
     adlibFilterText: "",
     adlibMergeVariants: true,
-    adlibRelevantOnly: false,
     adlibActiveAdId: "",
     adlibActiveAdSeed: null,
     adlibAdvDir: {},
@@ -103,18 +161,36 @@
     adlibVaultFunnel: "",
     adlibVaultQ: "",
     adlibVaultStarred: false,
+    adlibFavorites: null,
+    adlibFavFolder: "",
+    adlibFavQ: "",
+    adlibFavMineOnly: false,
+    adlibFavShowAllVault: false,
+    adlibLastFavFolder: "默认收藏",
+    adlibSiteScope: "",
+    adlibReturnSubview: "search",
+    adlibScrollBySubview: { search: 0, vault: 0, advertisers: 0 },
+    adlibLastClickedAdId: "",
+    adlibPendingScrollRestore: null,
+    labFavFolder: "",
     labStagedExternal: null,
+    csvGuideLang: "zh",
     clockTimer: null,
+    _tabReqSeq: 0,
+    _overviewReqSeq: 0,
+    _cockpitReqSeq: 0,
+    _periodBoardReqSeq: 0,
   };
 
   const ADMIN_TABS = [
-    { key: "overview", icon: "📊", label: "全盘数据总览" },
-    { key: "creatives_sku", icon: "🏆", label: "全队素材与选品" },
-    { key: "adlib", icon: "📚", label: "外部素材库" },
-    { key: "creative_lab", icon: "🔍", label: "素材解析与改优" },
-    { key: "knowledge_vault", icon: "🧠", label: "知识库进化中心" },
-    { key: "review_rules", icon: "📝", label: "全盘复盘与规则" },
-    { key: "config", icon: "⚙️", label: "系统与货盘配置" },
+    { key: "overview", icon: "📊", label: "全盘数据总览", group: "盯盘与赛马" },
+    { key: "creatives_sku", icon: "🏆", label: "全队素材与选品", group: "盯盘与赛马" },
+    { key: "adlib", icon: "📚", label: "外部素材库", group: "找图与审改" },
+    { key: "creative_lab", icon: "🔍", label: "素材解析与改优", group: "找图与审改" },
+    { key: "knowledge_vault", icon: "🧠", label: "知识库进化中心", group: "进化与配置" },
+    { key: "review_rules", icon: "📝", label: "全盘复盘与规则", group: "进化与配置" },
+    { key: "config", icon: "⚙️", label: "系统与货盘配置", group: "进化与配置" },
+    { key: "task_queue", icon: "📋", label: "任务队列", group: "后台任务" },
   ];
 
   const TECH_TABS = [
@@ -124,13 +200,14 @@
   ];
 
   const BUYER_TABS = [
-    { key: "my_cockpit", icon: "📊", label: "个人数据看板" },
-    { key: "today_tasks", icon: "🎯", label: "今日任务指引" },
-    { key: "adlib", icon: "📚", label: "外部素材库" },
-    { key: "creative_lab", icon: "🔍", label: "素材解析改优" },
-    { key: "issue_link", icon: "🔗", label: "生成投放链接" },
-    { key: "campaigns_creatives", icon: "🏁", label: "计划与赛马表现" },
-    { key: "my_review_growth", icon: "📝", label: "复盘与成长诊断" },
+    { key: "my_cockpit", icon: "📊", label: "个人数据看板", group: "每日开局与盯盘" },
+    { key: "campaigns_creatives", icon: "🏁", label: "计划与赛马表现", group: "每日开局与盯盘" },
+    { key: "today_tasks", icon: "🎯", label: "今日任务指引", group: "每日开局与盯盘" },
+    { key: "creative_lab", icon: "🔍", label: "素材解析改优", group: "找图 · 改图 · 上新" },
+    { key: "adlib", icon: "📚", label: "外部素材库", group: "找图 · 改图 · 上新" },
+    { key: "issue_link", icon: "🔗", label: "生成投放链接", group: "找图 · 改图 · 上新" },
+    { key: "my_review_growth", icon: "📝", label: "复盘与成长诊断", group: "复盘与进化" },
+    { key: "task_queue", icon: "📋", label: "任务队列", group: "后台任务" },
   ];
 
   // ---- Utilities ----
@@ -146,7 +223,18 @@
   function formatInlineMd(rawLine) {
     return esc(rawLine || "")
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-      .replace(/`([^`]+)`/g, '<code class="mono" style="background:rgba(37,99,235,0.08);padding:1px 5px;border-radius:4px;">$1</code>');
+      .replace(/`([^`]+)`/g, '<code class="mono" style="background:var(--tint-brand);color:var(--signal-brand);padding:1px 5px;border-radius:4px;">$1</code>');
+  }
+
+  function safeExternalUrl(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!s) return "";
+    try {
+      const u = new URL(s, window.location.origin);
+      return (u.protocol === "http:" || u.protocol === "https:") ? u.href : "";
+    } catch (_) {
+      return "";
+    }
   }
 
   function renderSimpleMd(text) {
@@ -240,11 +328,44 @@
   }
 
   const ACTIVE_BG_AI_JOBS = new Map();
+  const TASK_QUEUE_JOBS = new Map(); // job_id -> full or summary job record
+  const TASK_QUEUE_UNREAD = new Set(); // completed job_ids not yet viewed
+  const TASK_QUEUE_CALLBACKS = new Map(); // job_id -> { onDone, onFail }
   let _bgPillTimer = null;
+  let _tqPollTimer = null;
+  let _floatingNoticeJobId = null; // finished/failed job pinned on bottom floating pill until dismissed/opened
+
+  function _updateTaskQueueNavBadge() {
+    const btn = document.querySelector('#nav-tabs [data-tab="task_queue"]');
+    if (!btn) return;
+    let badge = btn.querySelector(".nav-tab-badge");
+    const runningCnt = Array.from(TASK_QUEUE_JOBS.values()).filter(j => j.status === "RUNNING" || j.status === "QUEUED").length;
+    const unreadCnt = TASK_QUEUE_UNREAD.size;
+    if (runningCnt === 0 && unreadCnt === 0) {
+      if (badge) badge.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "nav-tab-badge";
+      btn.appendChild(badge);
+    }
+    if (runningCnt > 0) {
+      badge.className = "nav-tab-badge is-running";
+      badge.textContent = `${runningCnt} 跑中`;
+    } else {
+      badge.className = "nav-tab-badge is-unread";
+      badge.textContent = `${unreadCnt} 完成`;
+    }
+  }
 
   function _syncFloatingAiPill() {
+    _updateTaskQueueNavBadge();
     let pill = document.getElementById("ai-bg-floating-pill");
-    if (ACTIVE_BG_AI_JOBS.size === 0) {
+    const runningList = Array.from(TASK_QUEUE_JOBS.values()).filter(j => j.status === "RUNNING" || j.status === "QUEUED");
+    const noticeJob = _floatingNoticeJobId ? TASK_QUEUE_JOBS.get(_floatingNoticeJobId) : null;
+
+    if (runningList.length === 0 && !noticeJob) {
       if (pill) pill.remove();
       if (_bgPillTimer) {
         clearInterval(_bgPillTimer);
@@ -258,17 +379,163 @@
       pill.className = "ai-bg-floating-pill";
       document.body.appendChild(pill);
     }
-    const jobs = Array.from(ACTIVE_BG_AI_JOBS.values());
-    const topJob = jobs[jobs.length - 1];
-    const sec = ((performance.now() - topJob.startedAt) / 1000).toFixed(1);
-    const cntBadge = jobs.length > 1 ? ` (${jobs.length}项并行)` : "";
-    pill.innerHTML = `
-      <span class="ai-orbit-spinner"></span>
-      <span>后台 AI 异步运行中${cntBadge}：<strong>${esc(topJob.titleCn)}</strong> · ${sec}s（切页操作零阻塞）</span>
-    `;
-    if (!_bgPillTimer) {
-      _bgPillTimer = setInterval(_syncFloatingAiPill, 200);
+
+    if (runningList.length > 0) {
+      const topJob = runningList[0];
+      const started = topJob._localStartedAt || performance.now();
+      const baseSec = topJob._baseElapsedSec || 0;
+      const sec = (baseSec + (performance.now() - started) / 1000).toFixed(1);
+      const cntBadge = runningList.length > 1 ? ` (${runningList.length} 项并行)` : "";
+      pill.className = "ai-bg-floating-pill";
+      pill.innerHTML = `
+        <span class="ai-orbit-spinner"></span>
+        <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">AI 后台执行中${cntBadge}：<strong>${esc(topJob.title_cn || "后台任务")}</strong> · ${sec}s</span>
+        <button type="button" class="pill-mini-btn is-primary" data-pill-open-queue>📋 任务队列</button>
+      `;
+      pill.querySelector("[data-pill-open-queue]")?.addEventListener("click", () => switchTab("task_queue"));
+      if (!_bgPillTimer) {
+        _bgPillTimer = setInterval(_syncFloatingAiPill, 250);
+      }
+      return;
     }
+
+    // No running jobs, show completed/failed interactive notice until user opens or dismisses!
+    if (_bgPillTimer) {
+      clearInterval(_bgPillTimer);
+      _bgPillTimer = null;
+    }
+    const isOk = noticeJob.status === "SUCCEEDED";
+    pill.className = `ai-bg-floating-pill ${isOk ? "is-done" : "is-err"}`;
+    pill.innerHTML = `
+      <span>${isOk ? "✅" : "⚠️"}</span>
+      <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${isOk ? "已完成" : "失败"}：<strong>${esc(noticeJob.title_cn || "后台任务")}</strong></span>
+      ${isOk ? `<button type="button" class="pill-mini-btn is-emerald" data-pill-preview>🪟 悬浮窗看结果</button>` : ""}
+      ${isOk ? `<button type="button" class="pill-mini-btn" data-pill-jump>↪ 跳回原页</button>` : `<button type="button" class="pill-mini-btn" data-pill-open-queue>📋 看队列</button>`}
+      <button type="button" class="pill-mini-btn" data-pill-close title="收起">×</button>
+    `;
+    pill.querySelector("[data-pill-preview]")?.addEventListener("click", () => {
+      _floatingNoticeJobId = null;
+      _syncFloatingAiPill();
+      openTaskResultModal(noticeJob.job_id);
+    });
+    pill.querySelector("[data-pill-jump]")?.addEventListener("click", () => {
+      _floatingNoticeJobId = null;
+      _syncFloatingAiPill();
+      jumpToTaskResult(noticeJob.job_id);
+    });
+    pill.querySelector("[data-pill-open-queue]")?.addEventListener("click", () => {
+      _floatingNoticeJobId = null;
+      _syncFloatingAiPill();
+      switchTab("task_queue");
+    });
+    pill.querySelector("[data-pill-close]")?.addEventListener("click", () => {
+      _floatingNoticeJobId = null;
+      _syncFloatingAiPill();
+    });
+  }
+
+  function _upsertTaskQueueJob(rec) {
+    if (!rec || !rec.job_id) return null;
+    const prev = TASK_QUEUE_JOBS.get(rec.job_id) || {};
+    const merged = {
+      ...prev,
+      ...rec,
+      meta: { ...(prev.meta || {}), ...(rec.meta || {}) },
+    };
+    if ((merged.status === "RUNNING" || merged.status === "QUEUED") && !merged._localStartedAt) {
+      merged._localStartedAt = performance.now();
+      merged._baseElapsedSec = Number(merged.elapsed_sec || 0);
+    }
+    TASK_QUEUE_JOBS.set(merged.job_id, merged);
+    return merged;
+  }
+
+  function _ensureTaskQueuePoller() {
+    if (_tqPollTimer) return;
+    _tqPollTimer = setInterval(async () => {
+      const running = Array.from(TASK_QUEUE_JOBS.values()).filter(j => j.status === "RUNNING" || j.status === "QUEUED");
+      if (running.length === 0) {
+        clearInterval(_tqPollTimer);
+        _tqPollTimer = null;
+        return;
+      }
+      for (const job of running) {
+        try {
+          const st = await api(`/api/ai-jobs/${encodeURIComponent(job.job_id)}`);
+          const updated = _upsertTaskQueueJob(st);
+          if (st.status === "SUCCEEDED") {
+            ACTIVE_BG_AI_JOBS.delete(job.job_id);
+            const cb = TASK_QUEUE_CALLBACKS.get(job.job_id);
+            TASK_QUEUE_CALLBACKS.delete(job.job_id);
+            let handledInline = false;
+            if (cb?.onDone) {
+              try { handledInline = Boolean(await cb.onDone(st.result, updated)); } catch (_) {}
+            }
+            if (!handledInline) {
+              TASK_QUEUE_UNREAD.add(job.job_id);
+              _floatingNoticeJobId = job.job_id;
+            }
+            if (STATE.activeTab === "task_queue") renderTaskQueuePage();
+          } else if (st.status === "FAILED") {
+            ACTIVE_BG_AI_JOBS.delete(job.job_id);
+            const cb = TASK_QUEUE_CALLBACKS.get(job.job_id);
+            TASK_QUEUE_CALLBACKS.delete(job.job_id);
+            if (cb?.onFail) {
+              try { cb.onFail(new Error(st.error || "后台 AI 任务执行失败"), updated); } catch (_) {}
+            }
+            _floatingNoticeJobId = job.job_id;
+            if (STATE.activeTab === "task_queue") renderTaskQueuePage();
+          }
+        } catch (_) {}
+      }
+      _syncFloatingAiPill();
+    }, 1100);
+  }
+
+  async function syncTaskQueueFromServer() {
+    if (!STATE.user || STATE.user.role === "TECH") return;
+    try {
+      const res = await api("/api/ai-jobs");
+      for (const j of (res.jobs || [])) {
+        _upsertTaskQueueJob(j);
+      }
+      const hasRunning = Array.from(TASK_QUEUE_JOBS.values()).some(j => j.status === "RUNNING" || j.status === "QUEUED");
+      if (hasRunning) _ensureTaskQueuePoller();
+      _syncFloatingAiPill();
+    } catch (_) {}
+  }
+
+  async function dispatchAiTaskToQueue(url, opts = {}, fallbackTitle = "AI 后台任务", callbacks = {}) {
+    const reqOpts = { ...opts };
+    if (reqOpts.body instanceof FormData) {
+      reqOpts.body.set("async_job", "1");
+    } else if (typeof reqOpts.body === "string") {
+      try {
+        const parsed = JSON.parse(reqOpts.body || "{}");
+        reqOpts.body = JSON.stringify({ ...parsed, async_job: true });
+      } catch (_) {}
+    } else if (!reqOpts.body && (reqOpts.method || "POST").toUpperCase() === "POST") {
+      reqOpts.headers = { ...(reqOpts.headers || {}), "Content-Type": "application/json" };
+      reqOpts.body = JSON.stringify({ async_job: true });
+    }
+    const init = await api(url, reqOpts);
+    if (!init || !init.async_job || !init.job_id) {
+      if (callbacks?.onDone) await callbacks.onDone(init, null);
+      return { immediate: true, result: init };
+    }
+    const job = _upsertTaskQueueJob({
+      ...init,
+      title_cn: init.title_cn || fallbackTitle,
+      _localStartedAt: performance.now(),
+      _baseElapsedSec: 0,
+    });
+    ACTIVE_BG_AI_JOBS.set(job.job_id, { jobId: job.job_id, titleCn: job.title_cn, startedAt: performance.now() });
+    if (callbacks && (callbacks.onDone || callbacks.onFail)) {
+      TASK_QUEUE_CALLBACKS.set(job.job_id, callbacks);
+    }
+    _syncFloatingAiPill();
+    _ensureTaskQueuePoller();
+    return { immediate: false, job };
   }
 
   async function callAiAsync(url, opts = {}, fallbackTitle = "AI 后台推理") {
@@ -291,6 +558,13 @@
     }
 
     const jobId = init.job_id;
+    const tabAtStart = STATE.activeTab;
+    _upsertTaskQueueJob({
+      ...init,
+      title_cn: init.title_cn || fallbackTitle,
+      _localStartedAt: performance.now(),
+      _baseElapsedSec: 0,
+    });
     ACTIVE_BG_AI_JOBS.set(jobId, {
       jobId,
       titleCn: init.title_cn || fallbackTitle,
@@ -300,12 +574,20 @@
 
     try {
       while (true) {
-        await new Promise(r => setTimeout(r, 750));
+        await new Promise(r => setTimeout(r, 850));
         const st = await api(`/api/ai-jobs/${encodeURIComponent(jobId)}`);
+        _upsertTaskQueueJob(st);
         if (st.status === "SUCCEEDED") {
+          if (STATE.activeTab !== tabAtStart) {
+            TASK_QUEUE_UNREAD.add(jobId);
+            _floatingNoticeJobId = jobId;
+          }
+          if (STATE.activeTab === "task_queue") renderTaskQueuePage();
           return st.result;
         }
         if (st.status === "FAILED") {
+          _floatingNoticeJobId = jobId;
+          if (STATE.activeTab === "task_queue") renderTaskQueuePage();
           throw new Error(st.error || "后台 AI 任务执行失败");
         }
       }
@@ -313,6 +595,407 @@
       ACTIVE_BG_AI_JOBS.delete(jobId);
       _syncFloatingAiPill();
     }
+  }
+
+  function buildCrossAnalysisBoardHtml(res, { inModal = false } = {}) {
+    const db = res?.decision_brief || {};
+    const lvl = String(db.verdict_level || "PARTIAL_BORROW").toUpperCase();
+    const isSkip = lvl === "SKIP";
+    const isRec = lvl === "RECOMMEND";
+    const accentColor = isRec ? "var(--signal-ok)" : (isSkip ? "var(--signal-err)" : "var(--signal-warn)");
+    const bgTint = isRec ? "var(--tint-ok)" : (isSkip ? "var(--tint-err)" : "var(--tint-warn)");
+    const borderTint = isRec ? "var(--tint-ok-border)" : (isSkip ? "var(--tint-err-border)" : "var(--tint-warn-border)");
+    const badgeCls = isRec ? "pill-ok" : (isSkip ? "pill-err" : "pill-warn");
+    const csum = db.creative_summary || {
+      visual_brief_cn: db.visual_teardown?.structure_cn || db.visual_note_cn || "",
+      copy_brief_cn: db.copy_teardown?.structure_cn || "",
+    };
+    const sections = Array.isArray(db.board_sections) ? db.board_sections : [];
+    const pillCls = tone => (tone === "ok" ? "pill-ok" : (tone === "err" ? "pill-err" : (tone === "warn" ? "pill-warn" : "pill-tag")));
+
+    return `
+      <div class="cross-fade-in" style="display:flex; flex-direction:column; gap:10px;">
+        <!-- 总 · 顶栏：拍板 + 素材速写 -->
+        <div style="padding:12px 14px; border-radius:10px; border:1px solid ${borderTint}; background:${bgTint};">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <div class="chip-row" style="gap:6px;">
+              <span class="${badgeCls}" style="font-size:12.5px; font-weight:700;">${esc(db.verdict_badge_cn || "评估中")}</span>
+              ${db.track_tag_cn ? `<span class="pill-tag">${esc(db.track_tag_cn)}</span>` : ""}
+              ${db.ai_powered ? `<span class="small muted">${db.vision_used ? "👁️ AI 已看图+读文" : "🤖 AI 已读文"}</span>` : ""}
+            </div>
+            ${!inModal ? (isSkip
+              ? `<button type="button" id="btn-cross-skip-back" class="lumi-btn lumi-btn--small">← 跳过，回列表看下一条</button>`
+              : `<button type="button" id="btn-cross-go-lab" class="lumi-btn lumi-btn--accent lumi-btn--small">🔬 按这条去审图室改图 →</button>`) : ""}
+          </div>
+          <div style="font-size:15px; font-weight:600; margin-top:6px; color:var(--text-primary);">${esc(db.verdict_title_cn || "")}</div>
+          <div class="small" style="margin-top:3px; color:var(--text-secondary); line-height:1.5;">${esc(db.why_verdict_cn || "")}</div>
+          ${(!isSkip && (csum.visual_brief_cn || csum.copy_brief_cn)) ? `
+            <div class="cross-sum-grid">
+              ${csum.visual_brief_cn ? `<div class="cross-sum-item"><span class="cross-sum-k">🖼️ 画面</span><span>${esc(csum.visual_brief_cn)}</span></div>` : ""}
+              ${csum.copy_brief_cn ? `<div class="cross-sum-item"><span class="cross-sum-k">✍️ 文案</span><span>${esc(csum.copy_brief_cn)}</span></div>` : ""}
+            </div>
+          ` : ""}
+        </div>
+
+        <!-- 分 · 中栏：基于站内真实数据的精炼卡片（宁缺毋滥，无数据不凑格） -->
+        ${sections.length ? `
+          <div class="cross-board-grid" style="${sections.length === 1 ? "grid-template-columns:1fr;" : ""}">
+            ${sections.map(sec => {
+              const pts = Array.isArray(sec.points) ? sec.points.filter(Boolean) : [];
+              const isPlain = sec.key === "mechanism";
+              return `
+                <div class="cross-sec-card">
+                  <div class="cross-sec-head">
+                    <span class="cross-sec-title">${esc(sec.icon || "•")} ${esc(sec.title_cn || "")}</span>
+                    ${sec.badge_cn ? `<span class="${pillCls(sec.badge_tone)}" style="font-size:11px;">${esc(sec.badge_cn)}</span>` : ""}
+                  </div>
+                  <ul class="cross-sec-list ${isPlain ? "is-plain" : ""}">
+                    ${pts.map(pt => `<li>${esc(pt)}</li>`).join("")}
+                  </ul>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : ""}
+
+        <!-- 总 · 底栏：落地建议 + 核对数据源 -->
+        <div class="row-between small" style="flex-wrap:wrap; gap:8px; padding:9px 12px; border-radius:8px; background:var(--surface-dim);">
+          <div><strong>👉 建议动作：</strong>${esc(db.site_action_cn || "")}</div>
+          ${db.evidence_footer_cn ? `<span class="small muted">${esc(db.evidence_footer_cn)}</span>` : ""}
+        </div>
+      </div>
+    `;
+  }
+
+  function _bindLabPanelInteractions(rootEl, data) {
+    if (!rootEl || !data) return;
+    const res = data;
+    rootEl.querySelector("#btn-lab-to-link")?.addEventListener("click", () => {
+      const basePre = res?.result?.prefill_for_link_page;
+      if (!basePre) return;
+      STATE.linkPrefill = {
+        ...basePre,
+        lab_analysis_id: basePre.lab_analysis_id || res.analysis_id,
+        uploaded_thumbnail_url: res.uploaded_thumbnail_url || "",
+        l1_product_line: res.result?.inferred_l1?.l1_product_line || basePre.l1_product_line || "",
+        l1_offer_structure: res.result?.inferred_l1?.l1_offer_structure || basePre.l1_offer_structure || "",
+        l1_target_tier: res.result?.inferred_l1?.l1_target_tier || basePre.l1_target_tier || "",
+      };
+      closeModal();
+      toast("已挂载图片与第 1 套推荐文案 → 进入生成投放链接页");
+      switchTab("issue_link");
+    });
+    rootEl.querySelectorAll("[data-pick-copy-idx]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.pickCopyIdx || 0);
+        const picked = (res?.result?.copy_prescriptions || [])[idx];
+        const basePre = res?.result?.prefill_for_link_page || {};
+        if (!picked) return;
+        STATE.linkPrefill = {
+          ...basePre,
+          lab_analysis_id: basePre.lab_analysis_id || res?.analysis_id,
+          uploaded_thumbnail_url: res?.uploaded_thumbnail_url || "",
+          l1_product_line: res?.result?.inferred_l1?.l1_product_line || basePre.l1_product_line || "",
+          l1_offer_structure: res?.result?.inferred_l1?.l1_offer_structure || basePre.l1_offer_structure || "",
+          l1_target_tier: res?.result?.inferred_l1?.l1_target_tier || basePre.l1_target_tier || "",
+          primary_text: picked.primary_text,
+          headline_text: picked.headline_text,
+          description_text: picked.description_text,
+        };
+        closeModal();
+        toast(`已选用第 ${idx + 1} 套文案 → 进入生成投放链接页`);
+        switchTab("issue_link");
+      });
+    });
+    rootEl.querySelectorAll("[data-copy-txt]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyTxt, btn));
+    });
+    bindEvidenceClicks(rootEl);
+  }
+
+  async function _loadFullJob(jobId) {
+    let job = TASK_QUEUE_JOBS.get(jobId);
+    if (!job || (job.status === "SUCCEEDED" && !job.result)) {
+      const full = await api(`/api/ai-jobs/${encodeURIComponent(jobId)}`);
+      job = _upsertTaskQueueJob(full);
+    }
+    return job;
+  }
+
+  async function openTaskResultModal(jobId, directLabRecord = null) {
+    try {
+      if (directLabRecord) {
+        const fakeData = {
+          analysis_id: directLabRecord.analysis_id,
+          uploaded_thumbnail_url: directLabRecord.uploaded_thumbnail_url,
+          result: directLabRecord.result,
+          evidence_trace: directLabRecord.evidence_trace,
+        };
+        openModal(`🪟 审图结果悬浮窗 · ${directLabRecord.site_id || ""} (${(directLabRecord.created_at || "").slice(5, 16).replace("T", " ")})`, `
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div class="row-between">
+              <span class="small muted">历史存档结果（可一键跳回审图室完整页继续操作）</span>
+              <button type="button" id="btn-modal-jump-lab-hist" class="lumi-btn lumi-btn--accent lumi-btn--small">↪ 跳回审图室完整页</button>
+            </div>
+            ${renderLabResultPanel(fakeData)}
+          </div>
+        `);
+        const mb = document.getElementById("modal-body");
+        _bindLabPanelInteractions(mb, fakeData);
+        mb?.querySelector("#btn-modal-jump-lab-hist")?.addEventListener("click", () => {
+          STATE.labLastResult = fakeData;
+          closeModal();
+          switchTab("creative_lab");
+        });
+        return;
+      }
+
+      const job = await _loadFullJob(jobId);
+      if (!job) return toast("任务记录已过期");
+      TASK_QUEUE_UNREAD.delete(jobId);
+      _updateTaskQueueNavBadge();
+      if (STATE.activeTab === "task_queue") renderTaskQueuePage();
+
+      if (job.status === "RUNNING" || job.status === "QUEUED") {
+        return toast("该任务仍在后台运行中，完成后会自动提醒");
+      }
+      if (job.status === "FAILED") {
+        openModal(`⚠️ 任务执行失败 · ${job.title_cn || job.job_id}`, `<div class="banner-err">${esc(job.error || "未知错误")}</div>`);
+        return;
+      }
+
+      const res = job.result;
+      let innerHtml = "";
+      if (job.job_type === "CREATIVE_LAB_ANALYZE" && res?.result) {
+        innerHtml = renderLabResultPanel(res);
+      } else if (job.job_type === "ADLIB_CROSS_ANALYSIS" && res?.decision_brief) {
+        innerHtml = buildCrossAnalysisBoardHtml(res, { inModal: true });
+      } else if (job.job_type === "GENERATE_REPORT" && res?.report) {
+        const rp = res.report;
+        innerHtml = `
+          <div class="stage-box">
+            <div class="sub-title" style="margin-top:0;">${esc(rp.title_cn || "周期诊断报告")}</div>
+            <div class="small" style="white-space:pre-wrap; line-height:1.65;">${esc(rp.markdown_body || rp.executive_summary_cn || JSON.stringify(rp, null, 2))}</div>
+          </div>
+        `;
+      } else if (job.job_type === "BATTLE_PLAN_GENERATE" && res?.plan) {
+        const pl = res.plan;
+        innerHtml = `
+          <div class="stage-box">
+            <div class="sub-title" style="margin-top:0;">${esc(pl.headline_cn || pl.executive_verdict_cn || "作战方案")}</div>
+            <div class="small" style="white-space:pre-wrap; line-height:1.65;">${esc(pl.strategy_md || pl.executive_verdict_cn || JSON.stringify(pl, null, 2))}</div>
+          </div>
+        `;
+      } else {
+        innerHtml = `
+          <div class="recessed-box small" style="white-space:pre-wrap; line-height:1.6;">${esc(job.result_summary_cn || "任务已完成，请点击右上角跳回原页面查看完整交互面板。")}</div>
+        `;
+      }
+
+      openModal(`🪟 后台任务结果 · ${job.title_cn || job.job_type}`, `
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <span class="small muted">耗时 ${Number(job.elapsed_sec || 0).toFixed(1)}s · 完成于 ${esc((job.finished_at || "").slice(11, 19))}</span>
+            <button type="button" id="btn-modal-jump-back" class="lumi-btn lumi-btn--accent lumi-btn--small">↪ 跳回原页面继续操作</button>
+          </div>
+          ${innerHtml}
+        </div>
+      `);
+      const mb = document.getElementById("modal-body");
+      if (job.job_type === "CREATIVE_LAB_ANALYZE" && res?.result) {
+        _bindLabPanelInteractions(mb, res);
+      }
+      mb?.querySelector("#btn-modal-jump-back")?.addEventListener("click", () => jumpToTaskResult(jobId));
+    } catch (err) {
+      toast("打开结果失败：" + err.message);
+    }
+  }
+
+  async function jumpToTaskResult(jobId) {
+    try {
+      const job = await _loadFullJob(jobId);
+      if (!job) return toast("任务记录已过期");
+      TASK_QUEUE_UNREAD.delete(jobId);
+      _updateTaskQueueNavBadge();
+      closeModal();
+
+      const meta = job.meta || {};
+      const jt = job.job_type || "";
+      if (jt === "CREATIVE_LAB_ANALYZE" && job.result) {
+        STATE.labLastResult = job.result;
+        if (meta.scene_mode) STATE.labMode = meta.scene_mode;
+        await switchTab("creative_lab");
+        return;
+      }
+      if (jt === "ADLIB_CROSS_ANALYSIS" && meta.ad_id) {
+        if (meta.site_id) STATE.adlibCrossSiteId = meta.site_id;
+        await switchTab("adlib");
+        openAdlib8DPenetration(meta.ad_id);
+        return;
+      }
+      if (jt === "GENERATE_RX_BATCH" && job.result) {
+        STATE.rxBundle = job.result;
+        STATE.rxPanelExpanded = true;
+        await switchTab("today_tasks");
+        return;
+      }
+      const targetTab = meta.source_tab || (STATE.user?.role === "ADMIN" ? "overview" : "my_cockpit");
+      await switchTab(targetTab);
+    } catch (err) {
+      toast("跳转失败：" + err.message);
+    }
+  }
+
+  function renderTaskQueuePage() {
+    const main = document.getElementById("app-main");
+    if (!main) return;
+    const allJobs = Array.from(TASK_QUEUE_JOBS.values()).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    const running = allJobs.filter(j => j.status === "RUNNING" || j.status === "QUEUED");
+    const finished = allJobs.filter(j => j.status === "SUCCEEDED" || j.status === "FAILED");
+    const labHist = STATE.labHistory || [];
+
+    const fmtT = iso => (iso ? String(iso).slice(5, 19).replace("T", " ") : "-");
+    const typeLabel = jt => ({
+      CREATIVE_LAB_ANALYZE: "🔍 素材解析改优",
+      ADLIB_CROSS_ANALYSIS: "📚 外图研判分析",
+      GENERATE_REPORT: "📊 周期诊断报告",
+      BATTLE_PLAN_GENERATE: "🧭 作战方案推演",
+      GENERATE_RX_BATCH: "🎯 80/20 处方单",
+      PRE_AUDIT_LINK: "🔗 上线预审领链",
+      COACHING_EVAL: "📝 能力成长诊断",
+      VOC_BATCH_EXTRACT: "💬 客户原声提炼",
+      ADLIB_LIVE_SEARCH: "📚 外部素材检索",
+    }[jt] || jt || "AI 后台任务");
+
+    main.innerHTML = `
+      <div class="stage-box" style="margin-bottom:14px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+          <div>
+            <h2 class="section-title" style="margin:0;">📋 后台 AI 任务队列</h2>
+            <div class="small muted" style="margin-top:3px;">审图、二创、生成报告等重任务提交后自动在后台并行执行，可随时切页干活，跑完后点悬浮窗查看或一键跳回原页。</div>
+          </div>
+          <div class="chip-row">
+            <span class="pill-tag">运行中 ${running.length}</span>
+            <span class="pill-ok">已完成 ${finished.filter(j => j.status === "SUCCEEDED").length}</span>
+            ${TASK_QUEUE_UNREAD.size ? `<button type="button" id="btn-tq-read-all" class="lumi-btn lumi-btn--small">✓ 全部标为已读</button>` : ""}
+            <button type="button" id="btn-tq-refresh" class="lumi-btn lumi-btn--small">🔄 刷新队列</button>
+          </div>
+        </div>
+      </div>
+
+      ${running.length ? `
+        <div class="stage-box" style="margin-bottom:14px;">
+          <div class="sub-title" style="margin-top:0;">⏳ 正在后台执行（${running.length}）</div>
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            ${running.map(j => `
+              <div class="tq-card is-running">
+                <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                  <div class="chip-row" style="gap:8px;">
+                    <span class="cross-skel-dot"></span>
+                    <strong>${esc(j.title_cn || typeLabel(j.job_type))}</strong>
+                    <span class="pill-tag">${esc(typeLabel(j.job_type))}</span>
+                  </div>
+                  <span class="small muted mono">已运行 ${Number(j.elapsed_sec || 0).toFixed(1)}s · 发起 ${esc(fmtT(j.created_at))}</span>
+                </div>
+                <div class="tq-progress-track"><div class="tq-progress-indet"></div></div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+
+      <div class="stage-box" style="margin-bottom:14px;">
+        <div class="sub-title" style="margin-top:0;">✅ 本次会话已完成 / 失败任务（${finished.length}）</div>
+        ${finished.length ? `
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            ${finished.map(j => {
+              const isOk = j.status === "SUCCEEDED";
+              const isUnread = TASK_QUEUE_UNREAD.has(j.job_id);
+              return `
+                <div class="tq-card ${isUnread ? "is-unread" : ""}">
+                  <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                    <div class="chip-row" style="gap:7px;">
+                      <span class="${isOk ? "pill-ok" : "pill-err"}">${isOk ? "✅ 完成" : "⚠️ 失败"}</span>
+                      ${isUnread ? `<span class="pill-ok" style="font-size:11px;">未读</span>` : ""}
+                      <strong>${esc(j.title_cn || typeLabel(j.job_type))}</strong>
+                      <span class="pill-tag">${esc(typeLabel(j.job_type))}</span>
+                    </div>
+                    <div class="chip-row" style="gap:6px;">
+                      <span class="small muted mono">${Number(j.elapsed_sec || 0).toFixed(1)}s · ${esc(fmtT(j.finished_at || j.created_at))}</span>
+                      ${isOk ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-tq-preview="${esc(j.job_id)}">🪟 悬浮窗看结果</button>` : ""}
+                      ${isOk ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-tq-jump="${esc(j.job_id)}">↪ 跳回原页</button>` : ""}
+                    </div>
+                  </div>
+                  ${(j.result_summary_cn || j.error) ? `<div class="small ${isOk ? "muted" : ""}" style="${isOk ? "" : "color:var(--error);"}">${esc(isOk ? j.result_summary_cn : j.error)}</div>` : ""}
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : `<div class="small muted">暂无后台任务记录。去「🔍 素材解析改优」上传图片提交，或生成周报/作战方案时会自动出现在这里。</div>`}
+      </div>
+
+      ${labHist.length ? `
+        <div class="stage-box">
+          <div class="sub-title" style="margin-top:0;">🗂️ 历史审图存档（持久化保存，重启不丢）</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>时间</th><th>站点 / 模式</th><th>一句话结论</th><th>操作</th></tr></thead>
+              <tbody>
+                ${labHist.slice(0, 12).map((h, idx) => `
+                  <tr>
+                    <td class="mono small">${esc(fmtT(h.created_at))}</td>
+                    <td class="small">${esc(h.site_id || "-")} · ${esc(h.scene_mode === "COMPETITOR_TEARDOWN" ? "拆解同行" : (h.scene_mode === "LIVE_CREATIVE_DIAGNOSIS" ? "老图诊病" : "审新图"))}</td>
+                    <td class="small">${esc((h.result?.headline_verdict_cn || "-").slice(0, 64))}</td>
+                    <td>
+                      <div class="chip-row" style="gap:6px;">
+                        <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-tq-lab-hist-view="${idx}">🪟 悬浮窗看</button>
+                        <button type="button" class="lumi-btn lumi-btn--small" data-tq-lab-hist-jump="${idx}">↪ 载入审图室</button>
+                      </div>
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+    `;
+
+    main.querySelector("#btn-tq-refresh")?.addEventListener("click", async () => {
+      await syncTaskQueueFromServer();
+      try {
+        const h = await api("/api/creative-lab/history");
+        STATE.labHistory = h.history || [];
+      } catch (_) {}
+      renderTaskQueuePage();
+    });
+    main.querySelector("#btn-tq-read-all")?.addEventListener("click", () => {
+      TASK_QUEUE_UNREAD.clear();
+      _floatingNoticeJobId = null;
+      _syncFloatingAiPill();
+      renderTaskQueuePage();
+    });
+    main.querySelectorAll("[data-tq-preview]").forEach(b => {
+      b.addEventListener("click", () => openTaskResultModal(b.dataset.tqPreview));
+    });
+    main.querySelectorAll("[data-tq-jump]").forEach(b => {
+      b.addEventListener("click", () => jumpToTaskResult(b.dataset.tqJump));
+    });
+    main.querySelectorAll("[data-tq-lab-hist-view]").forEach(b => {
+      b.addEventListener("click", () => {
+        const h = labHist[Number(b.dataset.tqLabHistView)];
+        if (h) openTaskResultModal(null, h);
+      });
+    });
+    main.querySelectorAll("[data-tq-lab-hist-jump]").forEach(b => {
+      b.addEventListener("click", () => {
+        const h = labHist[Number(b.dataset.tqLabHistJump)];
+        if (!h) return;
+        STATE.labLastResult = { analysis_id: h.analysis_id, uploaded_thumbnail_url: h.uploaded_thumbnail_url, result: h.result, evidence_trace: h.evidence_trace };
+        if (h.scene_mode) STATE.labMode = h.scene_mode;
+        switchTab("creative_lab");
+      });
+    });
   }
 
   async function withAiLoading(triggerEl, opts, asyncFn) {
@@ -328,25 +1011,38 @@
     const origHtml = btn ? btn.innerHTML : "";
     const origDisabled = btn ? btn.disabled : false;
     let bannerEl = null;
-
-    if (btn) {
-      btn.dataset.aiBusy = "1";
-      btn.disabled = true;
-      btn.classList.add("is-ai-loading");
-      btn.innerHTML = `<span class="ai-spin-ring"></span><span data-ai-btn-txt>${esc(btnLabel)}</span><span class="ai-elapsed-chip" data-ai-btn-sec>0.0s</span>`;
-    }
+    let addedOverlayHostCls = false;
 
     const hostCard = cfg.bannerHost !== false
-      ? (cfg.bannerHost || (btn ? btn.closest(".stage-box, .recessed-box, form") : null))
+      ? (cfg.bannerHost || (btn ? (btn.closest(".stage-box, .recessed-box") || btn.closest("form")) : null))
       : null;
     if (hostCard && !hostCard.querySelector(":scope > .ai-work-banner")) {
+      const hostRect = hostCard.getBoundingClientRect();
+      const hostH = hostRect.height || hostCard.offsetHeight || 0;
+      let overlayCls = "";
+      if (cfg.overlayMode === "inline") {
+        overlayCls = "";
+      } else if (hostH > 0 && hostH <= 104) {
+        overlayCls = hostH < 56 ? " is-overlay-fill is-compact" : " is-overlay-fill";
+      } else if (hostH > 104) {
+        let dockBottom = false;
+        if (btn && hostCard.contains(btn)) {
+          const btnRect = btn.getBoundingClientRect();
+          dockBottom = (btnRect.top - hostRect.top) > (hostH * 0.55);
+        }
+        overlayCls = dockBottom ? " is-overlay-bottom" : " is-overlay-top";
+      }
+      if (overlayCls && window.getComputedStyle(hostCard).position === "static") {
+        hostCard.classList.add("has-ai-work-overlay");
+        addedOverlayHostCls = true;
+      }
       bannerEl = document.createElement("div");
-      bannerEl.className = "ai-work-banner";
+      bannerEl.className = `ai-work-banner${overlayCls}`;
       bannerEl.innerHTML = `
         <div class="ai-work-bar"></div>
         <div class="ai-work-main">
           <div class="ai-orbit-spinner"></div>
-          <div>
+          <div class="ai-work-text">
             <div class="ai-work-stage" data-ai-stage-txt>${esc(stages[0])}</div>
             <div class="ai-work-sub">${esc(subHint)}</div>
           </div>
@@ -354,6 +1050,17 @@
         <span class="ai-work-timer" data-ai-banner-sec>0.0s</span>
       `;
       hostCard.insertBefore(bannerEl, hostCard.firstChild);
+    }
+
+    if (btn) {
+      btn.dataset.aiBusy = "1";
+      btn.disabled = true;
+      if (bannerEl) {
+        btn.classList.add("is-ai-hidden-by-banner");
+      } else {
+        btn.classList.add("is-ai-loading");
+        btn.innerHTML = `<span class="ai-spin-ring"></span><span data-ai-btn-txt>${esc(btnLabel)}</span><span class="ai-elapsed-chip" data-ai-btn-sec>0.0s</span>`;
+      }
     }
 
     const t0 = performance.now();
@@ -382,10 +1089,13 @@
       if (bannerEl && bannerEl.parentNode) {
         bannerEl.remove();
       }
+      if (addedOverlayHostCls && hostCard && document.body.contains(hostCard)) {
+        hostCard.classList.remove("has-ai-work-overlay");
+      }
       if (btn) {
         delete btn.dataset.aiBusy;
         if (document.body.contains(btn)) {
-          btn.classList.remove("is-ai-loading");
+          btn.classList.remove("is-ai-loading", "is-ai-hidden-by-banner");
           btn.disabled = origDisabled;
           btn.innerHTML = origHtml;
         }
@@ -460,15 +1170,215 @@
     }
   }
 
-  // ---- Global Drawers & Modal ----
+  // ---- Theme Controller (Default Obsidian Dark + Persisted Daylight Toggle) ----
+  function applyTheme(theme) {
+    const next = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    const meta = document.getElementById("meta-theme-color");
+    if (meta) meta.setAttribute("content", next === "light" ? "#F2F5FA" : "#080C14");
+    try { localStorage.setItem("adbrain_theme", next); } catch (_) {}
+    const btn = document.getElementById("btn-toggle-theme");
+    if (btn) {
+      btn.textContent = next === "dark" ? "☀️ 日间" : "🌙 暗曜石";
+      btn.setAttribute("aria-label", next === "dark" ? "切换到日间高对比模式" : "切换到暗曜石模式");
+    }
+  }
+
+  // ---- Unified Floating Glassmorphic Chart Tooltip & Interactive SVG Helpers ----
+  function hideChartTooltip() {
+    const tip = document.getElementById("chart-tooltip");
+    if (!tip) return;
+    tip.classList.remove("is-visible");
+    tip.classList.add("is-hidden");
+    tip.setAttribute("aria-hidden", "true");
+  }
+
+  function showChartTooltip(html, clientX, clientY) {
+    const tip = document.getElementById("chart-tooltip");
+    if (!tip || !html) return;
+    tip.innerHTML = html;
+    tip.classList.remove("is-hidden");
+    tip.setAttribute("aria-hidden", "false");
+    const pad = 14;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const rect = tip.getBoundingClientRect();
+    let x = clientX + 14;
+    let y = clientY - rect.height - 12;
+    if (x + rect.width + pad > vw) x = Math.max(pad, clientX - rect.width - 14);
+    if (y < pad) y = Math.min(vh - rect.height - pad, clientY + 16);
+    tip.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    tip.classList.add("is-visible");
+  }
+
+  function niceTicks(maxVal, targetCount = 4) {
+    const safeMax = Math.max(1, Number(maxVal) || 1);
+    const rough = safeMax / Math.max(1, targetCount);
+    const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+    const norm = rough / mag;
+    let step = mag;
+    if (norm > 5) step = 10 * mag;
+    else if (norm > 2.5) step = 5 * mag;
+    else if (norm > 2) step = 2.5 * mag;
+    else if (norm > 1) step = 2 * mag;
+    const niceMax = Math.ceil(safeMax / step) * step;
+    const ticks = [];
+    for (let v = 0; v <= niceMax + step * 0.001; v += step) {
+      ticks.push(Number(v.toFixed(4)));
+    }
+    return { max: niceMax, ticks };
+  }
+
+  function fmtCompactUsd(v) {
+    const n = Number(v || 0);
+    if (Math.abs(n) >= 1000000) return `$${(n / 1000000).toFixed(1)}M`;
+    if (Math.abs(n) >= 1000) {
+      const k = n / 1000;
+      return `$${k >= 10 ? Math.round(k) : Number(k.toFixed(1))}k`;
+    }
+    return `$${Math.round(n)}`;
+  }
+
+  function buildSparklineSvg(values, colorCss, gradId) {
+    const arr = (values || []).map(v => Number(v || 0));
+    if (arr.length < 2) return "";
+    const w = 82, h = 28, pad = 3;
+    const minV = Math.min(...arr);
+    const maxV = Math.max(...arr);
+    const span = maxV - minV;
+    const step = (w - pad * 2) / Math.max(1, arr.length - 1);
+    const pts = arr.map((v, i) => {
+      const x = pad + i * step;
+      const y = span > 0 ? (h - pad) - ((v - minV) / span) * (h - pad * 2) : h * 0.55;
+      return [x, y];
+    });
+    const linePts = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const areaPts = `${pad},${h - 1} ${linePts} ${(w - pad).toFixed(1)},${h - 1}`;
+    const last = pts[pts.length - 1];
+    return `
+      <svg class="kpi-tile-spark" viewBox="0 0 ${w} ${h}" aria-hidden="true">
+        <defs>
+          <linearGradient id="${esc(gradId)}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${colorCss}" stop-opacity="0.24"/>
+            <stop offset="100%" stop-color="${colorCss}" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <polygon points="${areaPts}" fill="url(#${esc(gradId)})"/>
+        <polyline points="${linePts}" fill="none" stroke="${colorCss}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.2" fill="${colorCss}"/>
+      </svg>
+    `;
+  }
+
+  function buildTickBarHtml(pct, tone = "brand", markerPct = null) {
+    const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
+    const cls = tone === "ok" ? "is-ok" : (tone === "err" ? "is-err" : (tone === "warn" ? "is-warn" : ""));
+    const markerHtml = (markerPct != null && markerPct >= 0 && markerPct <= 100)
+      ? `<span class="tick-bar-marker" style="left:${Number(markerPct).toFixed(1)}%;" aria-hidden="true"></span>`
+      : "";
+    return `
+      <div class="tick-bar-wrap" aria-hidden="true">
+        <div class="tick-bar-track">
+          <div class="tick-bar-fill ${cls}" style="width:${clamped.toFixed(1)}%;"></div>
+          ${markerHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function bindInteractiveChartLayer(root) {
+    if (!root) return;
+    root.querySelectorAll("[data-chart-tip]").forEach(el => {
+      const getTipHtml = () => el.getAttribute("data-chart-tip") || "";
+      const chId = el.getAttribute("data-crosshair-id") || "";
+      const chX = el.getAttribute("data-crosshair-x") || "";
+      el.addEventListener("mouseenter", e => {
+        showChartTooltip(getTipHtml(), e.clientX, e.clientY);
+        if (chId && chX) {
+          const line = root.querySelector(`#${CSS.escape(chId)}`);
+          if (line) {
+            line.setAttribute("x1", chX);
+            line.setAttribute("x2", chX);
+            line.classList.add("is-visible");
+          }
+        }
+      });
+      el.addEventListener("mousemove", e => {
+        showChartTooltip(getTipHtml(), e.clientX, e.clientY);
+      });
+      el.addEventListener("mouseleave", () => {
+        hideChartTooltip();
+        if (chId) {
+          const line = root.querySelector(`#${CSS.escape(chId)}`);
+          if (line) line.classList.remove("is-visible");
+        }
+      });
+    });
+
+    root.querySelectorAll("[data-legend-target]").forEach(btn => {
+      const targetId = btn.getAttribute("data-legend-target") || "";
+      const series = btn.getAttribute("data-legend-series") || "";
+      const svg = targetId ? root.querySelector(`#${CSS.escape(targetId)}`) : null;
+      if (!svg || !series) return;
+      btn.addEventListener("mouseenter", () => {
+        svg.setAttribute("data-focus-series", series);
+        btn.classList.add("is-hover");
+      });
+      btn.addEventListener("mouseleave", () => {
+        svg.removeAttribute("data-focus-series");
+        btn.classList.remove("is-hover");
+      });
+    });
+  }
+
+  function renderSkeletonDashboardHtml(tabKey) {
+    if (tabKey === "overview" || tabKey === "my_cockpit") {
+      const kpiCount = tabKey === "my_cockpit" ? 5 : 4;
+      return `
+        <div class="skel-shell" aria-busy="true" aria-label="正在加载数据看板">
+          <div class="skel-kpi-grid" style="grid-template-columns:repeat(${kpiCount}, minmax(0, 1fr));">
+            ${Array.from({ length: kpiCount }, () => `<div class="skel-card"></div>`).join("")}
+          </div>
+          <div class="skel-chart-grid">
+            <div class="skel-chart"></div>
+            <div class="skel-chart"></div>
+          </div>
+        </div>
+      `;
+    }
+    return `<div class="stage-box"><div class="small muted">正在加载页面数据…</div></div>`;
+  }
+
+  // ---- Global Smooth Drawers & Modal (GPU Transform + Opacity, Escape-closable) ----
+  function openDrawerEl(drawerId) {
+    const el = document.getElementById(drawerId);
+    if (!el) return;
+    hideChartTooltip();
+    clearTimeout(el._closeT);
+    el.classList.remove("is-hidden");
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => el.classList.add("is-open"));
+    });
+  }
+
+  function closeDrawerEl(drawerId) {
+    const el = document.getElementById(drawerId);
+    if (!el || el.classList.contains("is-hidden")) return;
+    el.classList.remove("is-open");
+    clearTimeout(el._closeT);
+    el._closeT = setTimeout(() => {
+      if (!el.classList.contains("is-open")) el.classList.add("is-hidden");
+    }, 230);
+  }
+
   function openEvidenceDrawer(trace) {
     if (!trace) return;
     const body = document.getElementById("evidence-drawer-body");
     const formulas = (trace.formula_breakdown || []).map(f => `
       <tr>
         <td>${esc(f.label)}</td>
-        <td class="mono">${esc(f.raw_value)}</td>
-        <td class="mono">${f.contribution !== undefined ? esc(f.contribution) : "-"}</td>
+        <td class="mono num-col">${esc(f.raw_value)}</td>
+        <td class="mono num-col">${f.contribution !== undefined ? esc(f.contribution) : "-"}</td>
       </tr>
     `).join("");
 
@@ -476,10 +1386,10 @@
       <tr>
         <td>
           <div><strong>${esc(a.ad_name || a.campaign_name)}</strong> ${a.is_legacy_plus8 ? '<span class="pill-warn">存量+8时区户</span>' : ""}</div>
-          <div class="small muted mono">${esc(a.ad_id || "-")} · 批次 ${esc(a.batch_id || "-")} · ${esc(a.settlement_date_pt || a.date_range || "")}</div>
+          <div class="small muted mono" translate="no">${esc(a.ad_id || "-")} · 批次 ${esc(a.batch_id || "-")} · ${esc(a.settlement_date_pt || a.date_range || "")}</div>
         </td>
-        <td class="mono">$${Number(a.spend_usd || 0).toFixed(2)}</td>
-        <td class="mono">${a.link_clicks || 0} / ${a.click_to_visit_pct || 0}%</td>
+        <td class="mono num-col">$${Number(a.spend_usd || 0).toFixed(2)}</td>
+        <td class="mono num-col">${a.link_clicks || 0} / ${a.click_to_visit_pct || 0}%</td>
       </tr>
     `).join("");
 
@@ -487,11 +1397,11 @@
     const orders = (trace.cited_orders || []).map(o => `
       <tr>
         <td>
-          <div class="mono"><strong>${esc(o.order_id)}</strong> (${esc(o.country_code)})</div>
+          <div class="mono" translate="no"><strong>${esc(o.order_id)}</strong> (${esc(o.country_code)})</div>
           <div class="small muted">${esc(o.skus_summary || "")} · 账期 ${esc(o.settlement_date_pt || "")}</div>
         </td>
         <td><span class="${o.payment_status === "PAID" ? "pill-ok" : "pill-warn"}">${o.payment_status === "PAID" ? "已付款" : "发起结账未付"}</span></td>
-        <td class="mono">$${Number(o.gross_paid_usd || 0).toFixed(2)}${isAdmin && o.acct_net_profit_usd !== undefined ? `<div class="small muted">毛利 $${Number(o.acct_net_profit_usd).toFixed(1)} (${esc(o.cogs_basis_key_used || "")})</div>` : ""}</td>
+        <td class="mono num-col">$${Number(o.gross_paid_usd || 0).toFixed(2)}${isAdmin && o.acct_net_profit_usd !== undefined ? `<div class="small muted">毛利 $${Number(o.acct_net_profit_usd).toFixed(1)} (${esc(o.cogs_basis_key_used || "")})</div>` : ""}</td>
       </tr>
     `).join("");
 
@@ -522,7 +1432,7 @@
       ${formulas ? `
       <div class="recessed-box">
         <div class="sub-title">指标公式与权重拆解</div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>子项</th><th>实测值</th><th>贡献</th></tr></thead><tbody>${formulas}</tbody></table></div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>子项</th><th class="num-col">实测值</th><th class="num-col">贡献</th></tr></thead><tbody>${formulas}</tbody></table></div>
       </div>` : ""}
 
       ${vis.total_n > 0 ? `
@@ -534,13 +1444,13 @@
       ${ads ? `
       <div>
         <div class="sub-title" style="margin-bottom:6px;">关联广告结算记录（${trace.cited_ads.length} 条）</div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>广告与账期</th><th>花费</th><th>点击/进站率</th></tr></thead><tbody>${ads}</tbody></table></div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>广告与账期</th><th class="num-col">花费</th><th class="num-col">点击/进站率</th></tr></thead><tbody>${ads}</tbody></table></div>
       </div>` : ""}
 
       ${orders ? `
       <div>
         <div class="sub-title" style="margin-bottom:6px;">关联订单记录（${trace.cited_orders.length} 笔${isAdmin ? " · 主管完整毛利视图" : " · 投手脱敏视图，已隐藏进价"}）</div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>订单与商品</th><th>状态</th><th>实付金额</th></tr></thead><tbody>${orders}</tbody></table></div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>订单与商品</th><th>状态</th><th class="num-col">实付金额</th></tr></thead><tbody>${orders}</tbody></table></div>
       </div>` : ""}
 
       ${waInquiries ? `
@@ -551,13 +1461,13 @@
 
       ${benchmarks ? `<div class="recessed-box"><div class="sub-title">对照标准与基准</div>${benchmarks}</div>` : ""}
     `;
-    document.getElementById("evidence-drawer").classList.remove("is-hidden");
+    openDrawerEl("evidence-drawer");
   }
 
   async function openOnboardingDrawer() {
     const body = document.getElementById("onboarding-drawer-body");
     body.innerHTML = `<div class="muted">正在加载新手操作手册…</div>`;
-    document.getElementById("onboarding-drawer").classList.remove("is-hidden");
+    openDrawerEl("onboarding-drawer");
     try {
       const data = await api("/api/onboarding/guide");
       const isBuyer = STATE.user && STATE.user.role === "BUYER";
@@ -585,8 +1495,8 @@
       `;
       body.querySelectorAll("[data-jump-tab]").forEach(btn => {
         btn.addEventListener("click", () => {
-          document.getElementById("onboarding-drawer").classList.add("is-hidden");
-          switchTab(btn.dataset.jumpTab);
+          closeDrawerEl("onboarding-drawer");
+          switchTab(btn.getAttribute("data-jump-tab"));
         });
       });
       const doneBtn = document.getElementById("btn-mark-onboarding-done");
@@ -595,8 +1505,8 @@
           await api("/api/me/onboarding-complete", { method: "POST" });
           STATE.user.onboarding_done = true;
           STATE.user.show_onboarding_banner = false;
-          document.getElementById("onboarding-drawer").classList.add("is-hidden");
-          toast("已关闭首页置顶提示，随时可点击顶栏【📖 新手操作指南】复查");
+          closeDrawerEl("onboarding-drawer");
+          toast("已关闭首页置顶提示，随时可点击顶栏【操作指南】复查");
           renderActiveTab();
         });
       }
@@ -606,22 +1516,735 @@
   }
 
   function openModal(title, htmlContent) {
+    hideChartTooltip();
     document.getElementById("modal-title").textContent = title;
     document.getElementById("modal-body").innerHTML = htmlContent;
-    document.getElementById("global-modal").classList.remove("is-hidden");
+    const modal = document.getElementById("global-modal");
+    if (!modal) return;
+    clearTimeout(modal._closeT);
+    modal.classList.remove("is-hidden");
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => modal.classList.add("is-open"));
+    });
   }
 
   function closeModal() {
-    document.getElementById("global-modal").classList.add("is-hidden");
+    const modal = document.getElementById("global-modal");
+    if (!modal || modal.classList.contains("is-hidden")) return;
+    modal.classList.remove("is-open");
+    clearTimeout(modal._closeT);
+    modal._closeT = setTimeout(() => {
+      if (!modal.classList.contains("is-open")) modal.classList.add("is-hidden");
+    }, 190);
+  }
+
+  // ---- Multi-Language Meta Ads Manager CSV Export Fields Guide (ZH / EN / VI) ----
+  const META_CSV_GUIDE_LANGS = [
+    {
+      code: "zh",
+      label: "🇨🇳 简体中文",
+      menuPath: "Meta 广告管理工具 → 切到「广告」层 → 右上角「列」→「自定义列」→ 搜索勾选下方词条 → 左下角「保存为预设」→ 导出「表格数据 (.csv 原始数据)」",
+      presetTip: "导出后请直接上传原始 CSV，切勿用 Excel 打开覆盖保存（会导致 18 位广告编号变成科学计数法）。",
+      copyAllBtn: "📋 一键复制中文全部搜索词",
+      autoTag: "默认自带",
+      colMeaning: "字段用途与注意事项",
+      colSearch: "Meta 后台「自定义列」搜索关键词（点击复制）",
+      colLevel: "级别",
+      filterPh: "快速筛选字段或关键词…",
+    },
+    {
+      code: "en",
+      label: "🇺🇸 English",
+      menuPath: "Meta Ads Manager → Ads tab → Columns → Customize columns → Search & check fields below → Save as preset → Export table data (.csv raw data)",
+      presetTip: "Upload the raw CSV exported from Meta directly; never re-save in Excel (prevents 18-digit Ad IDs turning into scientific notation).",
+      copyAllBtn: "📋 Copy all English keywords",
+      autoTag: "Auto-exported",
+      colMeaning: "字段说明 (CN)",
+      colSearch: "Search Keywords in Meta Customize Columns (Click to copy)",
+      colLevel: "Level",
+      filterPh: "Filter fields or English keywords…",
+    },
+    {
+      code: "vi",
+      label: "🇻🇳 Tiếng Việt (越南语)",
+      menuPath: "Trình quản lý quảng cáo Meta → tab「Quảng cáo」→「Cột」→「Tùy chỉnh cột」→ Tìm & tích chọn từ khóa bên dưới →「Lưu làm mẫu cài đặt sẵn」→ Xuất dữ liệu thô (.csv)",
+      presetTip: "Tải trực tiếp file CSV gốc từ Meta (không mở lưu đè bằng Excel để tránh hỏng ID 18 chữ số). Lưu ý chọn「Lượt mua」/「Lượt mua trên trang web」, KHÔNG chỉ chọn「Lượt mua hàng trong ứng dụng」.",
+      copyAllBtn: "📋 复制全部越南语搜索词",
+      autoTag: "Mặc định có sẵn",
+      colMeaning: "字段说明 (CN)",
+      colSearch: "Từ khóa tìm kiếm trong「Tùy chỉnh cột」(Bấm để sao chép)",
+      colLevel: "级别",
+      filterPh: "Tìm nhanh trường hoặc từ khóa Tiếng Việt…",
+    },
+  ];
+
+  const META_CSV_GUIDE_GROUPS = [
+    {
+      key: "required",
+      title_cn: "① 必填核心字段（缺少任一项上传会被拦截）",
+      badge_cls: "pill-err",
+      badge_txt: "必填",
+      items: [
+        {
+          meaning: "报告开始/结束日期",
+          note: "导出 CSV 时 Meta 默认自动带出，无需手动搜索",
+          autoIncluded: true,
+          zh: ["报告开始日期", "报告结束日期"],
+          en: ["Reporting starts", "Reporting ends"],
+          vi: ["Lượt bắt đầu báo cáo", "Lượt kết thúc báo cáo"],
+        },
+        {
+          meaning: "广告名称（务必在「广告」层导出）",
+          note: "用于匹配单图素材 C 编号与独立站归因，默认自动带出",
+          autoIncluded: true,
+          zh: ["广告名称"],
+          en: ["Ad name"],
+          vi: ["Tên quảng cáo"],
+        },
+        {
+          meaning: "已花费金额",
+          note: "核算单图真实花费、CPA 与 ROI 的必备字段",
+          zh: ["已花费金额"],
+          en: ["Amount spent"],
+          vi: ["Số tiền đã chi tiêu"],
+        },
+        {
+          meaning: "展示次数",
+          note: "计算 CPM、真实点击率 CTR 与视频前 3 秒完播率",
+          zh: ["展示次数"],
+          en: ["Impressions"],
+          vi: ["Lượt hiển thị"],
+        },
+        {
+          meaning: "出站点击量 / 链接点击量",
+          note: "优先勾选「出站点击量」（剔除站内点赞水分），建议两个都勾",
+          zh: ["出站点击量", "链接点击量"],
+          en: ["Outbound clicks", "Link clicks"],
+          vi: ["Lượt click ra ngoài", "Lượt click vào liên kết"],
+        },
+        {
+          meaning: "落地页浏览量 (LPV)",
+          note: "用于计算点击进站率（排查落地页加载慢 / 斗篷拦截）",
+          zh: ["落地页浏览量"],
+          en: ["Landing page views"],
+          vi: ["Lượt xem trang đích"],
+        },
+        {
+          meaning: "网站购物次数",
+          note: "⚠️ 请勾「购物 / 网站购物」，切勿只勾「应用内购物 (In-App)」",
+          zh: ["购物", "网站购物"],
+          en: ["Purchases", "Website purchases"],
+          vi: ["Lượt mua", "Lượt mua trên trang web"],
+        },
+      ],
+    },
+    {
+      key: "recommended",
+      title_cn: "② 强推荐归因与漏斗诊断字段（强烈建议配进预设）",
+      badge_cls: "pill-warn",
+      badge_txt: "强推",
+      items: [
+        {
+          meaning: "广告编号 (Ad ID)",
+          note: "防同名广告/副本冲突，保证同日覆盖去重与精确归因",
+          zh: ["广告编号"],
+          en: ["Ad ID"],
+          vi: ["ID quảng cáo"],
+        },
+        {
+          meaning: "广告组名称 & 广告组编号",
+          note: "区分测图组/扩量组与单组结构诊断",
+          zh: ["广告组名称", "广告组编号"],
+          en: ["Ad set name", "Ad set ID"],
+          vi: ["Tên nhóm quảng cáo", "ID nhóm quảng cáo"],
+        },
+        {
+          meaning: "广告系列名称 & 广告系列编号",
+          note: "识别 CBO/ABO 系列层级与历史数据汇总",
+          zh: ["广告系列名称", "广告系列编号"],
+          en: ["Campaign name", "Campaign ID"],
+          vi: ["Tên chiến dịch", "ID chiến dịch"],
+        },
+        {
+          meaning: "广告投放状态",
+          note: "区分在投/已关停广告，避免系统给已关广告出止损建议",
+          zh: ["投放状态", "广告投放状态"],
+          en: ["Delivery", "Ad delivery"],
+          vi: ["Phân phối quảng cáo"],
+        },
+        {
+          meaning: "加入购物车 (ATC)",
+          note: "定位落地页商品卖点与价格接受度",
+          zh: ["加入购物车"],
+          en: ["Adds to cart"],
+          vi: ["Lượt thêm vào giỏ hàng"],
+        },
+        {
+          meaning: "发起结账 (IC)",
+          note: "四步转化漏斗关键节点，识别加购到结账流失",
+          zh: ["发起结账"],
+          en: ["Checkouts initiated"],
+          vi: ["Lượt bắt đầu thanh toán"],
+        },
+        {
+          meaning: "添加支付信息（填卡数）",
+          note: "配合实付单量定位收银台/Stripe/PayPal 拒付问题",
+          zh: ["添加支付信息"],
+          en: ["Adds of payment info"],
+          vi: ["Lượt thêm thông tin thanh toán"],
+        },
+        {
+          meaning: "网站购物转化价值",
+          note: "与独立站实付金额核对 Meta ROAS 与 CAPI 回传偏差",
+          zh: ["购物转化价值"],
+          en: ["Purchases conversion value"],
+          vi: ["Giá trị chuyển đổi của lượt mua"],
+        },
+      ],
+    },
+    {
+      key: "optional",
+      title_cn: "③ 进阶预算、流量质量与视频诊断字段（可选，有则更精准）",
+      badge_cls: "pill-tag",
+      badge_txt: "可选",
+      items: [
+        {
+          meaning: "覆盖人数 & 频次",
+          note: "监控受众触达与素材疲劳度（频次过高预警）",
+          zh: ["覆盖人数", "频次"],
+          en: ["Reach", "Frequency"],
+          vi: ["Người tiếp cận", "Tần suất"],
+        },
+        {
+          meaning: "唯一出站点击量",
+          note: "去重后的独立出站人数，比总点击更贴近真实访客",
+          zh: ["唯一出站点击量"],
+          en: ["Unique outbound clicks"],
+          vi: ["Lượt click ra ngoài duy nhất"],
+        },
+        {
+          meaning: "CPM / CTR（链接点击率） / CPC",
+          note: "不勾也可由系统按花费/展示/点击自动反算",
+          zh: ["CPM", "链接点击率", "单次链接点击费用"],
+          en: ["CPM (cost per 1,000 impressions)", "CTR (link click-through rate)", "CPC (cost per link click)"],
+          vi: ["CPM (Chi phí trên mỗi 1.000 lượt hiển thị)", "CTR (tỷ lệ click vào liên kết)", "CPC (chi phí trên mỗi lượt click vào liên kết)"],
+        },
+        {
+          meaning: "广告组预算 / 广告系列预算 & 结束日期",
+          note: "自动识别 ABO / CBO 预算分配与排期停投状态",
+          zh: ["广告组预算", "广告系列预算", "结束日期"],
+          en: ["Ad set budget", "Campaign budget", "Ends"],
+          vi: ["Ngân sách nhóm quảng cáo", "Ngân sách chiến dịch", "Kết thúc"],
+        },
+        {
+          meaning: "成效 & 成效指标 & 单次成效费用",
+          note: "识别私信/WhatsApp 与独立站不同转化目标",
+          zh: ["成效", "成效指标", "单次成效费用"],
+          en: ["Results", "Result indicator", "Cost per results"],
+          vi: ["Kết quả", "Chỉ báo kết quả", "Chi phí trên mỗi kết quả"],
+        },
+        {
+          meaning: "质量排名 & 转化率排名",
+          note: "Meta 广告竞价质量与同行转化率分位参考",
+          zh: ["质量排名", "转化率排名"],
+          en: ["Quality ranking", "Conversion rate ranking"],
+          vi: ["Xếp thứ tự chất lượng", "Xếp thứ tự tỷ lệ chuyển đổi"],
+        },
+        {
+          meaning: "3 秒视频播放次数",
+          note: "视频素材用于自动计算前 3 秒 Hook 完播率",
+          zh: ["3秒视频播放次数"],
+          en: ["3-second video plays"],
+          vi: ["Lượt phát video trong 3 giây"],
+        },
+      ],
+    },
+  ];
+
+  function openMetaCsvFieldsGuideModal(initLang = null) {
+    if (initLang && ["zh", "en", "vi"].includes(initLang)) {
+      STATE.csvGuideLang = initLang;
+    }
+    const langCode = ["zh", "en", "vi"].includes(STATE.csvGuideLang) ? STATE.csvGuideLang : "zh";
+    let filterText = "";
+
+    const renderBody = () => {
+      const curLang = ["zh", "en", "vi"].includes(STATE.csvGuideLang) ? STATE.csvGuideLang : "zh";
+      const meta = META_CSV_GUIDE_LANGS.find(l => l.code === curLang) || META_CSV_GUIDE_LANGS[0];
+      const needle = filterText.trim().toLowerCase();
+
+      const allSearchableTerms = [];
+      META_CSV_GUIDE_GROUPS.forEach(g => {
+        g.items.forEach(it => {
+          if (it.autoIncluded) return;
+          (it[curLang] || []).forEach(t => {
+            if (t && !allSearchableTerms.includes(t)) allSearchableTerms.push(t);
+          });
+        });
+      });
+
+      const sectionsHtml = META_CSV_GUIDE_GROUPS.map(g => {
+        const matchedItems = g.items.filter(it => {
+          if (!needle) return true;
+          const hay = [it.meaning, it.note || "", ...(it.zh || []), ...(it.en || []), ...(it.vi || [])].join(" ").toLowerCase();
+          return hay.includes(needle);
+        });
+        if (!matchedItems.length) return "";
+        return `
+          <div class="csv-guide-group">
+            <div class="csv-guide-group-hd">
+              <span>${esc(g.title_cn)}</span>
+              <span class="${g.badge_cls}">${esc(g.badge_txt)} · ${matchedItems.length} 项</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table csv-guide-table">
+                <thead>
+                  <tr>
+                    <th style="width:42%;">${esc(meta.colMeaning)}</th>
+                    <th>${esc(meta.colSearch)}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${matchedItems.map(it => {
+                    const terms = it[curLang] || [];
+                    return `
+                      <tr>
+                        <td>
+                          <div style="font-weight:600;">${esc(it.meaning)}${it.autoIncluded ? ` <span class="pill-tag" style="font-size:10.5px; margin-left:4px;">${esc(meta.autoTag)}</span>` : ""}</div>
+                          ${it.note ? `<div class="small muted" style="margin-top:2px; line-height:1.45;">${esc(it.note)}</div>` : ""}
+                        </td>
+                        <td>
+                          <div class="csv-guide-kw-wrap">
+                            ${terms.map(t => `<button type="button" class="csv-guide-kw-chip" data-csv-kw="${esc(t)}" title="点击复制到剪贴板">${esc(t)} <span class="csv-guide-kw-ico">📋</span></button>`).join("")}
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }).filter(Boolean).join("");
+
+      return `
+        <div class="csv-guide-shell">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="lumi-segmented-group" style="margin:0;">
+              ${META_CSV_GUIDE_LANGS.map(l => `
+                <button type="button" class="lumi-segmented-btn ${curLang === l.code ? "is-active" : ""}" data-csv-guide-lang="${l.code}">${esc(l.label)}</button>
+              `).join("")}
+            </div>
+            <button type="button" id="btn-csv-guide-copy-all" class="lumi-btn lumi-btn--accent lumi-btn--small">${esc(meta.copyAllBtn)}</button>
+          </div>
+
+          <div class="recessed-box small" style="line-height:1.6;">
+            <div><strong>📍 导出路径：</strong>${esc(meta.menuPath)}</div>
+            <div class="muted" style="margin-top:4px;">💡 ${esc(meta.presetTip)}（系统已自动支持中 / 英 / 越南语三种表头直接导入）</div>
+          </div>
+
+          <div class="field" style="margin:0;">
+            <input type="search" class="input" id="inp-csv-guide-filter" placeholder="${esc(meta.filterPh)}" value="${esc(filterText)}" autocomplete="off">
+          </div>
+
+          ${sectionsHtml || `<div class="recessed-box small muted" style="text-align:center; padding:18px;">未找到匹配的字段或关键词，请清空筛选词重试。</div>`}
+        </div>
+      `;
+    };
+
+    const mountEvents = () => {
+      const bodyEl = document.getElementById("modal-body");
+      if (!bodyEl) return;
+
+      bodyEl.querySelectorAll("[data-csv-guide-lang]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          STATE.csvGuideLang = btn.dataset.csvGuideLang || "zh";
+          bodyEl.innerHTML = renderBody();
+          mountEvents();
+        });
+      });
+
+      const inp = document.getElementById("inp-csv-guide-filter");
+      if (inp) {
+        inp.addEventListener("input", () => {
+          filterText = inp.value || "";
+          const pos = inp.selectionStart ?? filterText.length;
+          bodyEl.innerHTML = renderBody();
+          mountEvents();
+          const nextInp = document.getElementById("inp-csv-guide-filter");
+          if (nextInp) {
+            nextInp.focus();
+            try { nextInp.setSelectionRange(pos, pos); } catch (_) {}
+          }
+        });
+      }
+
+      bodyEl.querySelectorAll("[data-csv-kw]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const kw = btn.getAttribute("data-csv-kw") || "";
+          if (kw) copyText(kw, btn);
+        });
+      });
+
+      document.getElementById("btn-csv-guide-copy-all")?.addEventListener("click", e => {
+        const curLang = ["zh", "en", "vi"].includes(STATE.csvGuideLang) ? STATE.csvGuideLang : "zh";
+        const lines = [];
+        META_CSV_GUIDE_GROUPS.forEach(g => {
+          const groupTerms = [];
+          g.items.forEach(it => {
+            if (it.autoIncluded) return;
+            (it[curLang] || []).forEach(t => { if (t && !groupTerms.includes(t)) groupTerms.push(t); });
+          });
+          if (groupTerms.length) {
+            lines.push(`# ${g.title_cn}`);
+            groupTerms.forEach(t => lines.push(t));
+          }
+        });
+        copyText(lines.join("\n"), e.currentTarget);
+      });
+    };
+
+    openModal("📋 Facebook 导出报表所需字段（多语言搜索词）", renderBody());
+    mountEvents();
+  }
+
+  // ---- Top Command Bar Telemetry (Clock + Budget Waterline + Intraday Patrol · Zero Finance for TECH) ----
+  const EXTRA_COUNTRY_TZ_MAP = {
+    CA: { code: "CA", label_cn: "加拿大(多伦多)", iana: "America/Toronto", supportsDst: true },
+    GB: { code: "UK", label_cn: "英国(伦敦)", iana: "Europe/London", supportsDst: true },
+    UK: { code: "UK", label_cn: "英国(伦敦)", iana: "Europe/London", supportsDst: true },
+    AU: { code: "AU", label_cn: "澳洲(悉尼)", iana: "Australia/Sydney", supportsDst: true },
+    MX: { code: "MX", label_cn: "墨西哥", iana: "America/Mexico_City", supportsDst: false },
+    DE: { code: "DE", label_cn: "德国(柏林)", iana: "Europe/Berlin", supportsDst: true },
+    FR: { code: "FR", label_cn: "法国(巴黎)", iana: "Europe/Paris", supportsDst: true },
+  };
+
+  function _formatIanaParts(dateObj, ianaName) {
+    try {
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: ianaName,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+        timeZoneName: "shortOffset",
+      });
+      const parts = {};
+      fmt.formatToParts(dateObj).forEach(p => { parts[p.type] = p.value; });
+      const hh = parts.hour === "24" ? "00" : (parts.hour || "00");
+      const mm = parts.minute || "00";
+      const ss = parts.second || "00";
+      const dateStr = `${parts.year || "2026"}-${parts.month || "01"}-${parts.day || "01"}`;
+      const rawOff = String(parts.timeZoneName || "").replace(/^GMT/i, "UTC") || "UTC";
+      const normOff = rawOff === "UTC" ? "UTC+0" : rawOff.replace(/([+-])0(\d)/, "$1$2");
+      return { date: dateStr, hhmm: `${hh}:${mm}`, time: `${hh}:${mm}:${ss}`, hour: Number(hh), offsetLabel: normOff };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function _buyerActivityPhaseCn(code, hour) {
+    if (code === "BJT") return { label: "国内作业时段", cls: "" };
+    if (hour >= 0 && hour < 6) return { label: "深夜休息", cls: "is-sleep" };
+    if (hour >= 6 && hour < 9) return { label: "清晨刚醒", cls: "" };
+    if (hour >= 9 && hour < 17) return { label: "日间活跃", cls: "" };
+    if (hour >= 17 && hour < 22) return { label: "晚间黄金转化期", cls: "is-prime" };
+    return { label: "夜间放缓", cls: "is-sleep" };
+  }
+
+  function _collectExtraActiveMarketZones() {
+    const out = [];
+    const seen = new Set(["US", "PR"]);
+    const sites = Array.isArray(STATE.wb?.sites) ? STATE.wb.sites : [];
+    for (const s of sites) {
+      if (s.is_active === 0 || s.is_active === false) continue;
+      const rawList = Array.isArray(s.target_countries)
+        ? s.target_countries
+        : String(s.target_countries_csv || s.target_country || "").split(/[,;\s]+/);
+      for (const cc of rawList) {
+        const up = String(cc || "").trim().toUpperCase();
+        if (!up || seen.has(up)) continue;
+        if (EXTRA_COUNTRY_TZ_MAP[up]) {
+          seen.add(up);
+          out.push(EXTRA_COUNTRY_TZ_MAP[up]);
+        }
+      }
+    }
+    return out;
+  }
+
+  function _buildLiveMarketZones(nowMs, serverZones) {
+    const d = new Date(nowMs);
+    const srvByCode = {};
+    (Array.isArray(serverZones) ? serverZones : []).forEach(z => {
+      if (z && z.code) srvByCode[z.code] = z;
+    });
+    const baseDefs = [
+      { code: "BJT", label_cn: "北京", iana: "Asia/Shanghai", stdOff: "UTC+8", supportsDst: false, cls: "" },
+      { code: "PT", label_cn: "美西", iana: "America/Los_Angeles", stdOff: "UTC-8", supportsDst: true, cls: "is-primary" },
+      { code: "MT", label_cn: "美山", iana: "America/Denver", stdOff: "UTC-7", supportsDst: true, cls: "" },
+      { code: "CT", label_cn: "美中", iana: "America/Chicago", stdOff: "UTC-6", supportsDst: true, cls: "" },
+      { code: "ET", label_cn: "美东", iana: "America/New_York", stdOff: "UTC-5", supportsDst: true, cls: "" },
+      { code: "PR", label_cn: "波多黎各", iana: "America/Puerto_Rico", stdOff: "UTC-4", supportsDst: false, cls: "is-pr" },
+    ];
+    for (const ex of _collectExtraActiveMarketZones()) {
+      baseDefs.push({ ...ex, stdOff: "", cls: "" });
+    }
+    return baseDefs.map(def => {
+      const p = _formatIanaParts(d, def.iana);
+      const srv = srvByCode[def.code];
+      const offLabel = (p && p.offsetLabel) || srv?.utc_offset_label || def.stdOff || "UTC";
+      const isDst = def.supportsDst
+        ? (srv && typeof srv.is_dst === "boolean" ? srv.is_dst : (def.stdOff ? offLabel !== def.stdOff : false))
+        : false;
+      const dstLabel = !def.supportsDst ? "全年恒定" : (isDst ? "夏令时" : "冬令时");
+      const hour = p ? p.hour : Number(String(srv?.hhmm || "00").slice(0, 2));
+      const phase = _buyerActivityPhaseCn(def.code, hour);
+      return {
+        code: def.code,
+        label_cn: def.label_cn,
+        iana: def.iana,
+        cls: def.cls,
+        date: (p && p.date) || srv?.date || "",
+        hhmm: (p && p.hhmm) || srv?.hhmm || "--:--",
+        time: (p && p.time) || srv?.time || "--:--:--",
+        utc_offset_label: offLabel,
+        dst_label_cn: dstLabel,
+        buyer_phase_cn: phase.label,
+        phase_cls: phase.cls,
+      };
+    });
+  }
+
+  function _renderLocalClockImmediate() {
+    const nowMs = Date.now() + Number(STATE.clockServerOffsetMs || 0);
+    const pt = new Date(nowMs - 8 * 3600 * 1000);
+    const secIntoPtDay = pt.getUTCHours() * 3600 + pt.getUTCMinutes() * 60 + pt.getUTCSeconds();
+    const remSec = Math.max(0, 86400 - secIntoPtDay);
+    const remH = Math.floor(remSec / 3600);
+    const remM = Math.floor((remSec % 3600) / 60);
+    _renderClockCapsules({
+      utc_epoch_ms: nowMs,
+      cutoff_countdown_cn: `距 16:00 日切 ${remH}h ${String(remM).padStart(2, "0")}m`,
+      market_zones: STATE.lastServerMarketZones || null,
+    });
+  }
+
+  function _renderClockCapsules(c) {
+    if (!c) return;
+    if (c.utc_epoch_ms && Number.isFinite(Number(c.utc_epoch_ms))) {
+      // Only update server offset when payload came from server (has canonical_timezone)
+      if (c.canonical_timezone) {
+        STATE.clockServerOffsetMs = Number(c.utc_epoch_ms) - Date.now();
+      }
+    }
+    if (Array.isArray(c.market_zones) && c.market_zones.length) {
+      STATE.lastServerMarketZones = c.market_zones;
+    }
+    const nowMs = Date.now() + Number(STATE.clockServerOffsetMs || 0);
+    const zones = _buildLiveMarketZones(nowMs, STATE.lastServerMarketZones);
+    const inlineEl = document.getElementById("clock-zones-inline");
+    const cdEl = document.getElementById("clock-countdown");
+    const popEl = document.getElementById("clock-tz-pop");
+
+    if (inlineEl) {
+      inlineEl.innerHTML = zones.map((z, idx) => {
+        const sepHtml = idx === 0 ? "" : (idx === 1 ? `<span class="sep" aria-hidden="true">|</span>` : `<span class="dot-sep" aria-hidden="true">·</span>`);
+        return `${sepHtml}<span class="clock-zone-chip ${z.cls || ""}"><span class="tz-lbl">${esc(z.label_cn)}</span><span class="tz-hm">${esc(z.hhmm)}</span></span>`;
+      }).join("");
+    }
+    if (cdEl) {
+      const ptFixed = new Date(nowMs - 8 * 3600 * 1000);
+      const secIntoPtDay = ptFixed.getUTCHours() * 3600 + ptFixed.getUTCMinutes() * 60 + ptFixed.getUTCSeconds();
+      const remSec = Math.max(0, 86400 - secIntoPtDay);
+      const remH = Math.floor(remSec / 3600);
+      const remM = Math.floor((remSec % 3600) / 60);
+      cdEl.textContent = `距 16:00 固定日切 ${remH}h ${String(remM).padStart(2, "0")}m`;
+    }
+    if (popEl) {
+      popEl.innerHTML = `
+        <div class="clock-tz-pop-title">🌐 投放区多时区实时对照（自动夏令时）</div>
+        <div class="clock-tz-pop-sub">财务结算与日报日切恒定锚定 <strong>美西 UTC-8（每日北京时间 16:00 切日，全年 24h 不漂移）</strong></div>
+        <div class="clock-tz-table">
+          ${zones.map(z => `
+            <div class="clock-tz-row">
+              <span class="tz-r-name">${esc(z.label_cn)}</span>
+              <span class="tz-r-time">${esc(z.date)} ${esc(z.time)}</span>
+              <span class="tz-r-off">${esc(z.utc_offset_label)} · ${esc(z.dst_label_cn)}</span>
+              <span class="tz-r-phase ${z.phase_cls || ""}">${esc(z.buyer_phase_cn)}</span>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+  }
+
+  function updateTopbarTelemetry() {
+    const intraEl = document.getElementById("topbar-intraday-pill");
+    if (!intraEl) return;
+    if (!STATE.user || STATE.user.role === "TECH" || !STATE.wb) {
+      intraEl.classList.add("is-hidden");
+      intraEl.innerHTML = "";
+      return;
+    }
+
+    // Intraday Patrol Anomaly Indicator (pulsing dot ONLY when P0 stop-loss anomalies exist)
+    const ic = STATE.wb.intraday_clinic;
+    let alertCount = 0;
+    if (ic && Array.isArray(ic.alerts)) {
+      alertCount = ic.alerts.filter(a => String(a.severity || a.level || "").toUpperCase().includes("P0") || String(a.action || "").toUpperCase() === "STOP_NOW").length || ic.alerts.length;
+    } else if (ic && typeof ic.stop_count === "number") {
+      alertCount = ic.stop_count;
+    } else if (Array.isArray(STATE.adminCharts?.top3_must_do)) {
+      alertCount = STATE.adminCharts.top3_must_do.filter(m => m.action_code === "STOP_NOW").length;
+    }
+    intraEl.className = `cmd-intraday-pill ${alertCount > 0 ? "is-alert" : ""}`;
+    intraEl.innerHTML = `
+      <span class="cmd-live-dot" aria-hidden="true"></span>
+      <span>${alertCount > 0 ? `盘中止损预警 ${alertCount} 项` : "盘中巡检正常"}</span>
+    `;
+  }
+
+  // ---- 30s Store Bridge Live Sync Ring (Topbar AB Logo) & Persisted Upload Diagnosis Helpers ----
+  function _fmtClockHms(epochMs) {
+    if (!epochMs || !Number.isFinite(Number(epochMs))) return "等待首次抓取";
+    const d = new Date(Number(epochMs));
+    const pad = n => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function _fmtShortLocalDateTime(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr).slice(0, 16).replace("T", " ");
+    const pad = n => String(n).padStart(2, "0");
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function _applyStoreSyncStatus(ss) {
+    if (!ss || typeof ss !== "object") return;
+    const prevSeq = Number(STATE.lastStoreSyncSeq || 0);
+    const nextSeq = Number(ss.sync_seq || 0);
+    const srvNow = Number(ss.server_now_ms || 0);
+    const skewMs = srvNow > 0 ? (Date.now() - srvNow) : 0;
+    const rawNext = Number(ss.next_sync_epoch_ms || 0);
+    const intervalSec = Math.max(5, Number(ss.interval_sec || 30));
+    const clientNextMs = rawNext > 0 ? (rawNext + skewMs) : (Date.now() + intervalSec * 1000);
+    STATE.storeSyncStatus = {
+      ...ss,
+      interval_sec: intervalSec,
+      client_next_sync_ms: clientNextMs,
+      client_last_finished_ms: ss.last_sync_finished_ms ? (Number(ss.last_sync_finished_ms) + skewMs) : null,
+    };
+    STATE.lastStoreSyncCalibMs = Date.now();
+    if (nextSeq > prevSeq) {
+      STATE.lastStoreSyncSeq = nextSeq;
+      if (prevSeq > 0 && !ss.is_syncing && STATE.user && STATE.user.role !== "TECH") {
+        // Silently refresh ledger state when a new 30s background pull finishes without interrupting form inputs
+        refreshWorkbenchData().catch(() => {});
+      }
+    }
+    _renderLogoSyncProgress();
+  }
+
+  function _renderLogoSyncProgress() {
+    const ringEl = document.getElementById("logo-sync-ring");
+    const barEl = document.getElementById("logo-sync-progress");
+    const popEl = document.getElementById("logo-sync-pop");
+    if (!ringEl || !barEl) return;
+
+    const ss = STATE.storeSyncStatus;
+    const intervalSec = Math.max(5, Number(ss?.interval_sec || 30));
+    const intervalMs = intervalSec * 1000;
+    const isSyncing = Boolean(ss?.is_syncing || STATE.storeSyncManualBusy);
+    const nowMs = Date.now();
+
+    let remMs = intervalMs;
+    if (ss && Number.isFinite(ss.client_next_sync_ms)) {
+      remMs = Math.max(0, ss.client_next_sync_ms - nowMs);
+    } else {
+      remMs = intervalMs - (nowMs % intervalMs);
+    }
+
+    const pct = isSyncing ? 100 : Math.max(0, Math.min(100, (1 - remMs / intervalMs) * 100));
+    const remSec = isSyncing ? 0 : Math.ceil(remMs / 1000);
+    const dashOffset = isSyncing ? 0 : Math.max(0, 100 - pct);
+
+    ringEl.classList.toggle("is-syncing", isSyncing);
+    barEl.style.strokeDashoffset = dashOffset.toFixed(2);
+    ringEl.setAttribute(
+      "aria-label",
+      isSyncing
+        ? "正在同步独立站最新订单与访客数据…"
+        : `独立站自动抓取倒计时：距下次抓取 ${remSec} 秒（每 ${intervalSec} 秒自动抓取，点击可立即同步）`
+    );
+
+    if (popEl) {
+      const lastTime = _fmtClockHms(ss?.client_last_finished_ms || ss?.last_sync_finished_ms);
+      const sitesCnt = Number(ss?.last_synced_sites_count || 0);
+      const ordersCnt = Number(ss?.last_orders_ingested || 0);
+      const visCnt = Number(ss?.last_visitors_ingested || 0);
+      const errTxt = ss?.last_error ? `<div style="color:#FCA5A5; margin-top:4px;">最近告警：${esc(ss.last_error)}</div>` : "";
+      popEl.innerHTML = `
+        <div class="logo-sync-pop-title">${isSyncing ? "🟢 正在抓取独立站后台数据…" : `🔄 距下次独立站抓取还有 ${remSec} 秒`}</div>
+        <div style="color:#CBD5E1;">抓取频率：每 <strong>${intervalSec} 秒</strong> 自动同步在投独立站订单与访客</div>
+        <div class="logo-sync-pop-track"><div class="logo-sync-pop-fill" style="width:${pct.toFixed(1)}%;"></div></div>
+        <div style="display:flex; justify-content:space-between; color:#94A3B8; font-size:11px;">
+          <span>最近抓取：${esc(lastTime)}</span>
+          <span>${sitesCnt} 站 · ${ordersCnt} 单 · ${visCnt} 访客</span>
+        </div>
+        ${errTxt}
+        <div style="color:#7DD3FC; font-size:11px; margin-top:5px;">💡 点击左上角 AB 图标可立即手动触发同步</div>
+      `;
+    }
+
+    // When countdown hits 0, gently recalibrate from /api/clock so the ring tracks the backend cycle closely
+    if (!isSyncing && remMs <= 200 && (nowMs - Number(STATE.lastStoreSyncCalibMs || 0)) >= 2500) {
+      STATE.lastStoreSyncCalibMs = nowMs;
+      refreshClock();
+    }
+  }
+
+  function hydratePersistedUploadDiagnosis(siteId) {
+    const map = STATE.persistedUploadDiagnoses || STATE.wb?.persisted_upload_diagnoses || {};
+    const sid = String(siteId || "").trim();
+    const entry = sid ? map[sid] : null;
+    if (entry && entry.upload_joint_diagnosis) {
+      const summary = entry.receipt_summary || {};
+      STATE.csvReceipt = {
+        ...summary,
+        site_id: sid,
+        batch_id: entry.batch_id || summary.batch_id || "",
+        settlement_dates_pt: entry.settlement_dates_pt || summary.settlement_dates_pt || [],
+        upload_joint_diagnosis: entry.upload_joint_diagnosis,
+        restored_from_db: true,
+        persisted_updated_at: entry.updated_at || "",
+      };
+      STATE.csvAiVerdict = entry.ai_verdict || null;
+      STATE.csvAiLoading = false;
+      return STATE.csvReceipt;
+    }
+    if (STATE.csvReceipt && sid) {
+      const curSid = STATE.csvReceipt.upload_joint_diagnosis?.site_id || STATE.csvReceipt.site_id || "";
+      if (curSid && curSid !== sid) {
+        STATE.csvReceipt = null;
+        STATE.csvAiVerdict = null;
+        STATE.csvAiLoading = false;
+      }
+    }
+    return STATE.csvReceipt;
   }
 
   // ---- Dual Clock Refresh ----
   async function refreshClock() {
     try {
       const c = await api("/api/clock");
-      document.getElementById("clock-pt").textContent = `美西 ${String(c.pt_display || "").replace(/\s*美西.*$/, "").slice(-5)}`;
-      document.getElementById("clock-bjt").textContent = `北京 ${String(c.bjt_display || "").replace(/\s*北京.*$/, "").slice(-5)}`;
-      document.getElementById("clock-countdown").textContent = "下午 4 点更新昨日数据";
+      _renderClockCapsules(c);
+      if (c.store_sync_status) _applyStoreSyncStatus(c.store_sync_status);
       const hint = document.getElementById("anchor-hint-bar");
       if (hint) hint.textContent = "";
     } catch (_) {}
@@ -667,18 +2290,117 @@
     }
   }
 
-  async function loadIntelGalleryData() {
+  function getActiveAdlibSiteScope() {
+    if (STATE.user?.role === "ADMIN") {
+      if (STATE.adlibSiteScope) return STATE.adlibSiteScope;
+      if (STATE.previewUserId) {
+        const previewBuyer = (STATE.wb?.buyers || []).find(b => b.user_id === STATE.previewUserId);
+        const pSites = previewBuyer?.allowed_site_ids || (STATE.wb?.sites || []).map(s => s.site_id);
+        if (pSites && pSites.length) return String(pSites[0]);
+      }
+      return "__ADMIN__";
+    }
+    const allowed = STATE.user?.allowed_site_ids || [];
+    if (allowed.length) return String(allowed[0]);
+    const sites = STATE.wb?.sites || [];
+    return sites.length ? String(sites[0].site_id) : "";
+  }
+
+  function getActiveLabSiteScope() {
+    const formSiteSel = document.querySelector('#form-creative-lab select[name="site_id"]');
+    if (formSiteSel && formSiteSel.value) return String(formSiteSel.value);
+    if (STATE.labSiteId) return String(STATE.labSiteId);
+    const sites = STATE.wb?.sites || [];
+    if (STATE.user?.role === "ADMIN" && !STATE.previewUserId && sites.length) {
+      return String(sites[0].site_id);
+    }
+    return getActiveAdlibSiteScope();
+  }
+
+  function formatNextBjt0900Cn(utcIso) {
+    try {
+      const targetMs = utcIso ? Date.parse(utcIso) : NaN;
+      const now = new Date();
+      let tgt = Number.isFinite(targetMs) ? new Date(targetMs) : null;
+      const toBjtParts = d => {
+        const ms = d.getTime() + 8 * 3600 * 1000;
+        const b = new Date(ms);
+        return {
+          y: b.getUTCFullYear(),
+          m: b.getUTCMonth() + 1,
+          day: b.getUTCDate(),
+          hh: b.getUTCHours(),
+          mm: b.getUTCMinutes(),
+          ymd: `${b.getUTCFullYear()}-${String(b.getUTCMonth() + 1).padStart(2, "0")}-${String(b.getUTCDate()).padStart(2, "0")}`,
+          dayKey: Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), b.getUTCDate()),
+        };
+      };
+      const curB = toBjtParts(now);
+      if (!tgt) {
+        const slotTodayUtc = Date.UTC(curB.y, curB.m - 1, curB.day, 1, 0, 0); // 09:00 BJT = 01:00 UTC
+        tgt = new Date(now.getTime() < slotTodayUtc ? slotTodayUtc : slotTodayUtc + 24 * 3600 * 1000);
+      }
+      const tB = toBjtParts(tgt);
+      const mmdd = `${String(tB.m).padStart(2, "0")}-${String(tB.day).padStart(2, "0")} ${String(tB.hh).padStart(2, "0")}:${String(tB.mm).padStart(2, "0")}`;
+      const diffDays = Math.round((tB.dayKey - curB.dayKey) / (24 * 3600 * 1000));
+      if (diffDays === 0) return `今日 09:00（北京时间 ${mmdd}）`;
+      if (diffDays === 1) return `明日 09:00（北京时间 ${mmdd}）`;
+      return `北京时间 ${mmdd}`;
+    } catch {
+      return "下一个北京时间 09:00";
+    }
+  }
+
+  async function loadAdlibFavorites(opts = {}) {
     const qs = new URLSearchParams();
+    const effSid = opts.siteId || getActiveAdlibSiteScope();
+    if (effSid) qs.set("site_id", effSid);
+    if (opts.folder) qs.set("folder", opts.folder);
+    if (opts.q) qs.set("q", opts.q);
+    if (opts.mineOnly) qs.set("mine_only", "true");
+    if (opts.includeUnstarred) qs.set("include_unstarred", "true");
+    qs.set("limit", String(opts.limit || 150));
+    const res = await api(`/api/adlib/favorites?${qs.toString()}`).catch(() => ({
+      items: [],
+      folders: [{ name: "默认收藏", cnt: 0, is_default: true }],
+      favorites_count: 0,
+      total_vault_count: 0,
+      starred_ad_ids: [],
+      starred_folder_map: {},
+    }));
+    if (!opts.dontOverwriteState) {
+      STATE.adlibFavorites = res;
+    }
+    return res;
+  }
+
+  async function loadIntelGalleryData() {
+    const effSid = getActiveAdlibSiteScope();
+    const qs = new URLSearchParams();
+    if (effSid) qs.set("site_id", effSid);
     if (STATE.adlibVaultCat) qs.set("visual_category", STATE.adlibVaultCat);
     if (STATE.adlibVaultFunnel) qs.set("funnel_type", STATE.adlibVaultFunnel);
     if (STATE.adlibVaultStarred) qs.set("starred_only", "true");
     if (STATE.adlibVaultQ) qs.set("q", STATE.adlibVaultQ);
-    const [vaultRes, baseRes] = await Promise.all([
+    const sidQs = effSid ? `?site_id=${encodeURIComponent(effSid)}` : "";
+    const [vaultRes, baseRes, favRes, hotKwRes] = await Promise.all([
       api(`/api/adlib/curated-vault?${qs.toString()}`).catch(() => ({ items: [], categories: [], total_count: 0 })),
-      api("/api/adlib/baselines").catch(() => ({ baselines: [] })),
+      api(`/api/adlib/baselines${sidQs}`).catch(() => ({ baselines: [] })),
+      loadAdlibFavorites({
+        siteId: effSid,
+        folder: STATE.adlibFavFolder,
+        q: STATE.adlibFavQ,
+        mineOnly: STATE.adlibFavMineOnly,
+        includeUnstarred: false,
+      }),
+      api(`/api/adlib/hot-keywords${sidQs}`).catch(() => null),
     ]);
     STATE.adlibVault = vaultRes;
     STATE.adlibBaselines = baseRes.baselines || [];
+    STATE.adlibFavorites = favRes;
+    if (hotKwRes && Array.isArray(hotKwRes.keywords) && hotKwRes.keywords.length) {
+      STATE.adlibHotKeywords = hotKwRes.keywords;
+    }
   }
 
   function checkAdHashDeepLink() {
@@ -705,42 +2427,103 @@
     const syncTruthBtn = document.getElementById("btn-sync-site-truth");
     if (syncTruthBtn) syncTruthBtn.classList.toggle("is-hidden", STATE.user.role === "TECH");
 
+    // 0ms immediate multi-timezone clock + 1s live tick + 250ms smooth AB logo 30s sync ring + 10s server calibration
+    _renderLocalClockImmediate();
+    _renderLogoSyncProgress();
+    refreshClock();
+    clearInterval(STATE.clockTimer);
+    clearInterval(STATE.clockTickTimer);
+    clearInterval(STATE.storeSyncTimer);
+    clearInterval(STATE.storeSyncPollTimer);
+    STATE.clockTickTimer = setInterval(_renderLocalClockImmediate, 1000);
+    STATE.storeSyncTimer = setInterval(_renderLogoSyncProgress, 250);
+    STATE.storeSyncPollTimer = setInterval(refreshClock, 10000);
+    STATE.clockTimer = setInterval(refreshClock, 60000);
+
+    const bootDefaultTab = STATE.user.role === "TECH"
+      ? (STATE.activeTab && STATE.activeTab.startsWith("tech_") ? STATE.activeTab : "tech_scrapers")
+      : (STATE.user.role === "ADMIN" ? "overview" : "my_cockpit");
+    let savedTab = "";
+    try {
+      savedTab = sessionStorage.getItem(`adbrain_last_tab_${STATE.user.user_id}`) || "";
+    } catch (_) {}
+    const validTabKeys = new Set(
+      (STATE.user.role === "TECH" ? TECH_TABS : (STATE.user.role === "ADMIN" && !STATE.previewUserId ? ADMIN_TABS : BUYER_TABS)).map(t => t.key)
+    );
+    const restoredTab = (savedTab && validTabKeys.has(savedTab)) ? savedTab : "";
+    const bootTargetTab = STATE.user.role === "TECH"
+      ? (restoredTab || bootDefaultTab)
+      : (STATE.activeTab && !STATE.activeTab.startsWith("tech_") ? STATE.activeTab : (restoredTab || bootDefaultTab));
+    STATE.activeTab = bootTargetTab;
+    renderNavTabs();
+    const bootMain = document.getElementById("app-main");
+    if (bootMain) bootMain.innerHTML = renderSkeletonDashboardHtml(bootTargetTab);
+
     if (STATE.user.role === "TECH") {
       document.getElementById("admin-preview-select")?.classList.add("is-hidden");
       STATE.techOverview = await api("/api/tech/overview");
       renderNavTabs();
-      const techDefault = STATE.activeTab && STATE.activeTab.startsWith("tech_") ? STATE.activeTab : "tech_scrapers";
-      await switchTab(techDefault);
+      await switchTab(bootTargetTab);
     } else {
       await refreshWorkbenchData();
       renderNavTabs();
+      syncTaskQueueFromServer();
       if (checkAdHashDeepLink()) {
         await switchTab("adlib");
       } else {
-        const defaultTab = STATE.user.role === "ADMIN" ? "overview" : "my_cockpit";
-        const validTab = STATE.activeTab && !STATE.activeTab.startsWith("tech_") ? STATE.activeTab : defaultTab;
-        await switchTab(validTab);
+        await switchTab(bootTargetTab);
       }
     }
+  }
 
-    refreshClock();
-    clearInterval(STATE.clockTimer);
-    STATE.clockTimer = setInterval(refreshClock, 30000);
+  function isOperableAdAccount(a) {
+    if (!a) return false;
+    if (a.account_is_operable === false || a.is_operable === false) return false;
+    const st = String(a.account_status || "ACTIVE").toUpperCase();
+    return st === "ACTIVE" || st === "PAUSED_OPERABLE";
+  }
+
+  function getOperableAdAccountsForSite(sid) {
+    const source = STATE.availableAdAccountsLoaded && Array.isArray(STATE.availableAdAccounts)
+      ? STATE.availableAdAccounts
+      : (STATE.wb?.ad_accounts_all || STATE.wb?.ad_accounts || []);
+    return source.filter(a => isOperableAdAccount(a) && (!sid || a.site_id === sid));
   }
 
   async function refreshWorkbenchData() {
     if (STATE.user?.role === "TECH") {
       STATE.techOverview = await api("/api/tech/overview");
+      updateTopbarTelemetry();
       return;
     }
     STATE.wb = await api("/api/workbench");
+    // Keep availableAdAccounts strictly synchronized with operable accounts from latest ledger state
+    const freshOperable = (STATE.wb?.ad_accounts_all || STATE.wb?.ad_accounts || []).filter(isOperableAdAccount);
+    STATE.availableAdAccounts = freshOperable;
+    STATE.availableAdAccountsLoaded = true;
+    // Hydrate persisted post-upload Meta x Store joint diagnoses & AI verdicts from SQLite
+    STATE.persistedUploadDiagnoses = STATE.wb.persisted_upload_diagnoses || {};
+    if (!STATE.csvAiLoading) {
+      const targetSid = STATE.csvUploadSiteId
+        || STATE.csvReceipt?.upload_joint_diagnosis?.site_id
+        || STATE.csvReceipt?.site_id
+        || (STATE.wb?.sites?.[0]?.site_id || "");
+      if (!STATE.csvReceipt && targetSid && STATE.persistedUploadDiagnoses[targetSid]) {
+        hydratePersistedUploadDiagnosis(targetSid);
+      } else if (STATE.csvReceipt && targetSid && !STATE.csvAiVerdict && STATE.persistedUploadDiagnoses[targetSid]?.ai_verdict) {
+        STATE.csvAiVerdict = STATE.persistedUploadDiagnoses[targetSid].ai_verdict;
+      }
+    }
     syncAdminPreviewSelect();
     if (STATE.wb.clock) {
-      document.getElementById("clock-pt").textContent = `美西 ${String(STATE.wb.clock.pt_display || "").replace(/\s*美西.*$/, "").slice(-5)}`;
-      document.getElementById("clock-bjt").textContent = `北京 ${String(STATE.wb.clock.bjt_display || "").replace(/\s*北京.*$/, "").slice(-5)}`;
-      document.getElementById("clock-countdown").textContent = "下午 4 点更新昨日数据";
-      document.getElementById("anchor-hint-bar").textContent = "";
+      _renderClockCapsules(STATE.wb.clock);
+      const hintEl = document.getElementById("anchor-hint-bar");
+      if (hintEl) hintEl.textContent = "";
     }
+    if (STATE.wb.store_sync_status) {
+      _applyStoreSyncStatus(STATE.wb.store_sync_status);
+    }
+    updateTopbarTelemetry();
   }
 
   function renderNavTabs() {
@@ -751,15 +2534,22 @@
       tabs = ADMIN_TABS;
     }
     const wrap = document.getElementById("nav-tabs");
-    wrap.innerHTML = tabs.map(t => `
+    let lastGroup = "";
+    wrap.innerHTML = tabs.map(t => {
+      const grpHtml = (t.group && t.group !== lastGroup)
+        ? `<div class="nav-group-label">${esc(t.group)}</div>`
+        : "";
+      if (t.group) lastGroup = t.group;
+      return `${grpHtml}
       <button type="button" class="nav-tab ${STATE.activeTab === t.key ? "is-active" : ""}" data-tab="${t.key}" title="${esc(t.label)}">
         <span class="nav-tab-icon">${esc(t.icon || "•")}</span>
         <span class="nav-tab-label">${esc(t.label)}</span>
-      </button>
-    `).join("");
+      </button>`;
+    }).join("");
     wrap.querySelectorAll("[data-tab]").forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
+    _updateTaskQueueNavBadge();
   }
 
   async function switchTab(tabKey) {
@@ -768,47 +2558,151 @@
     } else if (tabKey === "creative_perf") {
       tabKey = (STATE.user?.role === "ADMIN" && !STATE.previewUserId) ? "creatives_sku" : "campaigns_creatives";
     }
+    hideChartTooltip();
+    _detachActiveReviewStream();
+    _detachActiveCockpitStream();
     STATE.activeTab = tabKey;
+    try {
+      if (STATE.user?.user_id) sessionStorage.setItem(`adbrain_last_tab_${STATE.user.user_id}`, tabKey);
+    } catch (_) {}
+    const reqId = ++STATE._tabReqSeq;
     renderNavTabs();
     const main = document.getElementById("app-main");
-    main.innerHTML = `<div class="stage-box"><div class="muted">正在加载页面数据…</div></div>`;
+    main.classList.toggle("is-review-fullscreen", tabKey === "my_review_growth" || tabKey === "review_rules");
+    main.innerHTML = renderSkeletonDashboardHtml(tabKey);
     try {
       if (tabKey.startsWith("tech_")) {
         STATE.techOverview = await api("/api/tech/overview");
+        updateTopbarTelemetry();
+      } else if (tabKey === "task_queue") {
+        await Promise.all([
+          syncTaskQueueFromServer(),
+          api("/api/creative-lab/history").then(h => { STATE.labHistory = h.history || []; }).catch(() => {}),
+        ]);
       } else if (tabKey === "overview") {
         STATE.adminCharts = await api(`/api/admin/overview-charts?days=${STATE.adminChartDays}`);
+        updateTopbarTelemetry();
       } else if (tabKey === "my_cockpit") {
-        const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
-        STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
+        const qPrev = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+        const qCustom = (STATE.cockpitRange === "custom" && STATE.cockpitStartDate)
+          ? `&start_date=${encodeURIComponent(STATE.cockpitStartDate)}&end_date=${encodeURIComponent(STATE.cockpitEndDate || STATE.cockpitStartDate)}`
+          : "";
+        let savedCpSid = "";
+        try {
+          if (STATE.user?.user_id) savedCpSid = localStorage.getItem(`adbrain_cockpit_chat_sess_${STATE.user.user_id}`) || "";
+        } catch (_) {}
+        const cpSessToFetch = STATE.cockpitChatSession?.session_id || savedCpSid;
+        const [cpRes, cpSessRes] = await Promise.all([
+          api(`/api/me/cockpit?range=${encodeURIComponent(STATE.cockpitRange)}${qCustom}${qPrev}`),
+          cpSessToFetch ? api(`/api/review/sessions/${encodeURIComponent(cpSessToFetch)}`).catch(() => null) : Promise.resolve(null),
+        ]);
+        if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
+        let syncedPb = cpRes?.period_board || null;
+        if (!syncedPb) {
+          const fallbackPeriod = STATE.cockpitRange === "today_pt" ? "daily" : (STATE.cockpitRange === "yesterday_pt" ? "yesterday_pt" : (STATE.cockpitRange === "month_pt" ? "monthly" : (STATE.cockpitRange === "custom" ? "custom" : "weekly")));
+          syncedPb = await api(`/api/cockpit/period-board?period=${encodeURIComponent(fallbackPeriod)}${qCustom}${qPrev}`).catch(() => null);
+          if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
+        }
+        STATE.cockpit = cpRes;
+        STATE.cockpitPeriodBoard = syncedPb;
+        if (cpSessRes?.session) {
+          STATE.cockpitChatSession = cpSessRes.session;
+        }
+        if (cpRes?.feedback_map && typeof cpRes.feedback_map === "object") {
+          STATE.cockpitFeedbackMap = { ...(STATE.cockpitFeedbackMap || {}), ...cpRes.feedback_map };
+        }
+        updateTopbarTelemetry();
       } else if (tabKey === "adlib") {
+        STATE.adlibFavShowAllVault = false;
         await loadIntelGalleryData();
       } else if (tabKey === "knowledge_vault") {
         STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry || "US")}`);
-      } else if (tabKey === "today_tasks" || tabKey === "issue_link") {
+      } else if (tabKey === "today_tasks") {
         const defaultSid = (STATE.linkPrefill && STATE.linkPrefill.site_id) || STATE.wb?.selected_site_id || (STATE.wb?.sites?.[0]?.site_id) || "";
-        const [rxRes, vocRes] = await Promise.all([
-          defaultSid ? api(`/api/me/recommendations?site_id=${encodeURIComponent(defaultSid)}&country_code=${encodeURIComponent(STATE.rxCountry || "US")}&auto_init=true`) : Promise.resolve(null),
+        const [rxRes, vocRes, acctRes, scrmRes] = await Promise.all([
+          defaultSid ? api(`/api/me/recommendations?site_id=${encodeURIComponent(defaultSid)}&country_code=${encodeURIComponent(STATE.rxCountry || "US")}&auto_init=false`) : Promise.resolve(null),
           api(`/api/voc/insights?country_code=${encodeURIComponent(STATE.vocCountry || "")}`),
+          api("/api/ad-accounts/available").catch(() => null),
+          api(`/api/voc/scrm-status${defaultSid ? `?site_id=${encodeURIComponent(defaultSid)}` : ""}`).catch(() => null),
         ]);
+        if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
         if (rxRes) STATE.rxBundle = rxRes;
         if (vocRes) STATE.vocData = vocRes;
+        if (acctRes && Array.isArray(acctRes.accounts)) {
+          STATE.availableAdAccounts = acctRes.accounts.filter(isOperableAdAccount);
+          STATE.availableAdAccountsLoaded = true;
+        }
+        if (scrmRes) STATE.scrmStatus = scrmRes;
+      } else if (tabKey === "issue_link") {
+        // Section 2.6 图 8 红框 1: Zero auto-loaded AI prescriptions on issue_link page!
+      } else if (tabKey === "campaigns_creatives" || tabKey === "creatives_sku") {
+        const ptToday = STATE.wb?.clock?.pt_date || "";
+        if (!STATE.hrStartDate && ptToday) STATE.hrStartDate = ptToday;
+        if (!STATE.hrEndDate && ptToday) STATE.hrEndDate = ptToday;
+        const qsHr = new URLSearchParams();
+        if (STATE.hrStartDate) qsHr.set("start_date", STATE.hrStartDate);
+        if (STATE.hrEndDate) qsHr.set("end_date", STATE.hrEndDate);
+        if (STATE.hrSiteFilter) qsHr.set("site_id", STATE.hrSiteFilter);
+        if (STATE.hrCountryFilter) qsHr.set("country_code", STATE.hrCountryFilter);
+        const [boardRes, fbRes] = await Promise.all([
+          api(`/api/horse-race/board?${qsHr.toString()}`).catch(() => null),
+          api("/api/ai/feedback?target_type=HORSE_RACE_WINDOW_AI").catch(() => null),
+        ]);
+        if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
+        if (boardRes) STATE.hrBoardData = boardRes;
+        if (fbRes?.feedback_map) {
+          STATE.cockpitFeedbackMap = { ...(STATE.cockpitFeedbackMap || {}), ...fbRes.feedback_map };
+        }
       } else if (tabKey === "creative_lab") {
-        const h = await api("/api/creative-lab/history");
+        const labSid = getActiveLabSiteScope();
+        const [h] = await Promise.all([
+          api("/api/creative-lab/history"),
+          loadAdlibFavorites({ siteId: labSid, includeUnstarred: false, limit: 150 }),
+        ]);
+        if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
         STATE.labHistory = h.history || [];
       } else if (tabKey === "review_rules" || tabKey === "my_review_growth") {
         const [s, rec] = await Promise.all([
           api("/api/review/sessions"),
           api("/api/review/recommendations"),
         ]);
+        if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
         STATE.reviewSessions = s.sessions || [];
         STATE.reviewRecommendations = rec;
-        if (!STATE.activeSession && STATE.reviewSessions.length > 0) {
-          const detail = await api(`/api/review/sessions/${STATE.reviewSessions[0].session_id}`);
-          STATE.activeSession = detail.session;
+        const sessIds = new Set(STATE.reviewSessions.map(x => x.session_id));
+        let savedSid = "";
+        try {
+          if (STATE.user?.user_id) savedSid = localStorage.getItem(`adbrain_active_review_sess_${STATE.user.user_id}`) || "";
+        } catch (_) {}
+        const runningSess = STATE.reviewSessions.find(x => x.is_running);
+        let pickSid = "";
+        if (STATE.activeSession?.session_id && sessIds.has(STATE.activeSession.session_id)) {
+          pickSid = STATE.activeSession.session_id;
+        } else if (savedSid && sessIds.has(savedSid)) {
+          pickSid = savedSid;
+        } else if (runningSess) {
+          pickSid = runningSess.session_id;
+        } else if (!STATE.reviewExplicitNew && STATE.reviewSessions.length > 0) {
+          pickSid = STATE.reviewSessions[0].session_id;
+        }
+        if (pickSid) {
+          const detail = await api(`/api/review/sessions/${encodeURIComponent(pickSid)}`).catch(() => null);
+          if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
+          STATE.activeSession = detail?.session || null;
+          if (STATE.activeSession?.session_id) _saveActiveReviewSessId(STATE.activeSession.session_id);
+        } else {
+          STATE.activeSession = null;
         }
       }
+      if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
       renderActiveTab();
+      if ((tabKey === "review_rules" || tabKey === "my_review_growth") && STATE.activeSession?.is_running) {
+        attachLiveReviewStream(STATE.activeSession.session_id, tabKey === "review_rules");
+      } else if (tabKey === "my_cockpit" && STATE.cockpitChatSession?.is_running) {
+        attachLiveCockpitChatStream(STATE.cockpitChatSession.session_id);
+      }
     } catch (err) {
+      if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
       main.innerHTML = `<div class="banner-err">加载失败：${esc(err.message)}</div>`;
     }
   }
@@ -831,265 +2725,516 @@
     if (t === "issue_link") return renderIssueLinkPage();
     if (t === "campaigns_creatives") return renderBuyerCampaignsCreatives();
     if (t === "my_review_growth") return renderReviewAndMemoryHub(false);
+    if (t === "task_queue") return renderTaskQueuePage();
     if (STATE.user?.role === "TECH") return renderTechScrapers();
     if (STATE.user?.role === "ADMIN" && !STATE.previewUserId) return renderAdminOverview();
     return renderBuyerCockpit();
   }
 
   // =========================================================================
-  // ADMIN TAB 1: 全盘数据总览（纯可视化 5 张原生零 CDN 交互图表）
+  // ADMIN TAB 1: 全盘数据总览（AdTech Command Screen · 5 组交互图表 + 1:1 字段守恒）
   // =========================================================================
   function renderAdminOverview() {
     const main = document.getElementById("app-main");
     const c = STATE.adminCharts;
     if (!c) return;
+    hideChartTooltip();
     const roi = c.dual_roi_ledger || {};
 
-    // Chart 1 SVG: Daily Spend vs Revenue vs Net ROI
+    // Chart 1 SVG: Daily Spend vs Revenue (niceTicks + Area Gradient + Interactive Crosshair + Glass Tooltip)
     const pts = c.chart1_daily_trend || [];
-    const maxVal = Math.max(100, ...pts.map(p => Math.max(p.spend_usd, p.revenue_usd)));
-    const w1 = 620, h1 = 190, padL = 44, padR = 20, padT = 18, padB = 30;
-    const stepX = pts.length > 1 ? (w1 - padL - padR) / (pts.length - 1) : 1;
-    const yMap = v => padT + (h1 - padT - padB) * (1 - v / maxVal);
-    const revLine = pts.map((p, i) => `${(padL + i * stepX).toFixed(1)},${yMap(p.revenue_usd).toFixed(1)}`).join(" ");
-    const spLine = pts.map((p, i) => `${(padL + i * stepX).toFixed(1)},${yMap(p.spend_usd).toFixed(1)}`).join(" ");
-    const xTicks1 = pts.map((p, i) => (i === 0 || i === pts.length - 1 || i % Math.max(1, Math.floor(pts.length / 5)) === 0)
-      ? `<text x="${(padL + i * stepX).toFixed(1)}" y="${h1 - 8}" text-anchor="middle" font-size="11" fill="#5c6a7c">${esc(p.label)}</text>`
-      : "").join("");
-    const dots1 = pts.map((p, i) => {
-      const cx = (padL + i * stepX).toFixed(1);
+    const rawMax1 = Math.max(100, ...pts.map(p => Math.max(Number(p.spend_usd || 0), Number(p.revenue_usd || 0))));
+    const yScale1 = niceTicks(rawMax1, 4);
+    const maxVal = yScale1.max;
+    const w1 = 640, h1 = 210, padL = 50, padR = 16, padT = 16, padB = 30;
+    const plotW1 = w1 - padL - padR;
+    const plotH1 = h1 - padT - padB;
+    const stepX = pts.length > 1 ? plotW1 / (pts.length - 1) : 0;
+    const xMap1 = i => (pts.length > 1 ? padL + i * stepX : padL + plotW1 / 2);
+    const yMap1 = v => padT + plotH1 * (1 - Math.max(0, Number(v || 0)) / maxVal);
+
+    const grid1 = yScale1.ticks.map(tk => {
+      const y = yMap1(tk).toFixed(1);
       return `
-        <circle class="chart-node" cx="${cx}" cy="${yMap(p.revenue_usd).toFixed(1)}" r="3.5" fill="#15803d"><title>${esc(p.date_pt)} PT · 营收 $${p.revenue_usd} · 花费 $${p.spend_usd} · ROI ${p.net_roi}x</title></circle>
-        <circle class="chart-node" cx="${cx}" cy="${yMap(p.spend_usd).toFixed(1)}" r="3.2" fill="#2563eb"><title>${esc(p.date_pt)} PT · 花费 $${p.spend_usd}</title></circle>
+        <line x1="${padL}" y1="${y}" x2="${w1 - padR}" y2="${y}" stroke="var(--chart-grid)" stroke-dasharray="${tk === 0 ? "" : "3 3"}"/>
+        <text x="${padL - 8}" y="${(Number(y) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(fmtCompactUsd(tk))}</text>
       `;
     }).join("");
 
-    // Chart 2 SVG: Horizontal Bars Site/Buyer CPA vs Breakeven
+    const revCoords = pts.map((p, i) => [xMap1(i), yMap1(p.revenue_usd)]);
+    const spCoords = pts.map((p, i) => [xMap1(i), yMap1(p.spend_usd)]);
+    const revLine = revCoords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const revArea = revCoords.length
+      ? `${revCoords[0][0].toFixed(1)},${(h1 - padB).toFixed(1)} ${revLine} ${revCoords[revCoords.length - 1][0].toFixed(1)},${(h1 - padB).toFixed(1)}`
+      : "";
+    const spLine = spCoords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+
+    const xTickMod = Math.max(1, Math.ceil(pts.length / 6));
+    const xTicks1 = pts.map((p, i) => (i === 0 || i === pts.length - 1 || i % xTickMod === 0)
+      ? `<text x="${xMap1(i).toFixed(1)}" y="${h1 - 9}" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(p.label)}</text>`
+      : "").join("");
+
+    const colW1 = pts.length > 1 ? stepX : plotW1;
+    const hitCols1 = pts.map((p, i) => {
+      const cx = xMap1(i);
+      const rx = Math.max(padL, cx - colW1 / 2);
+      const rw = Math.min(w1 - padR, cx + colW1 / 2) - rx;
+      const tipHtml = `
+        <div class="chart-tip-head"><span>${esc(p.date_pt)} 美西 PT</span><span>ROI ${Number(p.net_roi || 0).toFixed(2)}x</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k"><span class="chart-legend-swatch" style="background:var(--signal-ok);"></span>实际营收</span><span class="chart-tip-v">$${Number(p.revenue_usd || 0).toLocaleString()}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k"><span class="chart-legend-swatch" style="background:var(--signal-brand);"></span>广告花费</span><span class="chart-tip-v">$${Number(p.spend_usd || 0).toLocaleString()}</span></div>
+      `;
+      return `<rect class="chart-hit-col" x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(8, rw).toFixed(1)}" height="${plotH1}" data-crosshair-id="adm-ch-1" data-crosshair-x="${cx.toFixed(1)}" data-chart-tip="${esc(tipHtml)}"/>`;
+    }).join("");
+
+    const dots1 = pts.map((p, i) => {
+      const cx = xMap1(i).toFixed(1);
+      const rY = yMap1(p.revenue_usd).toFixed(1);
+      const sY = yMap1(p.spend_usd).toFixed(1);
+      return `
+        <g class="chart-series" data-series="rev"><circle cx="${cx}" cy="${rY}" r="3" fill="var(--signal-ok)" stroke="var(--bg-panel)" stroke-width="1.5"/></g>
+        <g class="chart-series" data-series="spend"><circle cx="${cx}" cy="${sY}" r="2.8" fill="var(--signal-brand)" stroke="var(--bg-panel)" stroke-width="1.5"/></g>
+      `;
+    }).join("");
+
+    // Sparkline values aligned to Chart 1 window
+    const revSparkSvg = buildSparklineSvg(pts.map(p => p.revenue_usd), "var(--signal-ok)", "admSparkRev");
+    const spendSparkSvg = buildSparklineSvg(pts.map(p => p.spend_usd), "var(--signal-brand)", "admSparkSpend");
+
+    // Chart 2 SVG: Horizontal Bullet Bars — Site / Buyer CPA vs 预警线
     const sitesCpa = c.chart2_site_cpa || [];
-    const maxCpa = Math.max(c.breakeven_us_usd * 1.4, ...sitesCpa.map(s => s.actual_cpa_usd || 0), 150);
-    const rowH = 30, h2 = Math.max(140, sitesCpa.length * rowH + 38), w2 = 520, lblW = 148, barMaxW = w2 - lblW - 56;
-    const beX = lblW + (c.breakeven_us_usd / maxCpa) * barMaxW;
+    const rawMaxCpa = Math.max(Number(c.breakeven_us_usd || 100) * 1.35, ...sitesCpa.map(s => Number(s.actual_cpa_usd || 0)), 140);
+    const cpaScale = niceTicks(rawMaxCpa, 4);
+    const maxCpa = cpaScale.max;
+    const rowH = 32, h2 = Math.max(152, sitesCpa.length * rowH + 42), w2 = 540, lblW = 144, barMaxW = w2 - lblW - 82;
+    const beX = lblW + (Number(c.breakeven_us_usd || 0) / maxCpa) * barMaxW;
+    const grid2 = cpaScale.ticks.map(tk => {
+      const gx = (lblW + (tk / maxCpa) * barMaxW).toFixed(1);
+      return `
+        <line x1="${gx}" y1="22" x2="${gx}" y2="${h2 - 20}" stroke="var(--chart-grid)" stroke-dasharray="${tk === 0 ? "" : "2 3"}"/>
+        <text x="${gx}" y="${h2 - 6}" text-anchor="middle" font-size="10" fill="var(--chart-axis)" class="mono">${esc(fmtCompactUsd(tk))}</text>
+      `;
+    }).join("");
+    const formatCompactSiteLbl = rawLbl => {
+      const s = String(rawLbl || "").trim();
+      const mBuyer = s.match(/\(([^()]+)\)\s*$/);
+      const buyerTag = mBuyer ? ` (${mBuyer[1]})` : "";
+      const base = s.replace(/\s*\([^()]*\)/g, "").replace(/\s*·\s*VialCove/i, "").trim();
+      const out = `${base}${buyerTag}`.trim();
+      return out.length > 15 ? out.slice(0, 14) + "…" : out;
+    };
     const bars2 = sitesCpa.map((s, idx) => {
       const y = 26 + idx * rowH;
-      const val = s.actual_cpa_usd || 0;
+      const val = Number(s.actual_cpa_usd || 0);
       const bw = val > 0 ? Math.max(6, (val / maxCpa) * barMaxW) : 4;
-      const col = val === 0 ? "#cbd5e1" : (s.beat_breakeven ? "#16a34a" : "#dc2626");
+      const col = val === 0 ? "var(--text-faint)" : (s.beat_breakeven ? "var(--signal-ok)" : "var(--signal-err)");
       const evId = registerEvidence(s.evidence_trace);
+      const tipHtml = `
+        <div class="chart-tip-head"><span>${esc(s.label)}</span><span>点击看明细</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">单均成本</span><span class="chart-tip-v">${val ? "$" + val.toFixed(2) : "暂无实付"}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">预警线参考</span><span class="chart-tip-v">$${Number(c.breakeven_us_usd || 0).toFixed(0)}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">花费 / 实付</span><span class="chart-tip-v">$${Number(s.spend_usd || 0).toLocaleString()} · ${s.paid_orders || 0} 单</span></div>
+      `;
       return `
-        <g class="chart-node" data-evid="${evId}">
-          <text x="${lblW - 8}" y="${y + 13}" text-anchor="end" font-size="11" fill="#17212f">${esc(s.label.slice(0, 16))}</text>
-          <rect x="${lblW}" y="${y + 2}" width="${bw.toFixed(1)}" height="16" rx="4" fill="${col}"><title>${esc(s.label)} · 花费 $${s.spend_usd} · ${s.paid_orders}单 · 单均 ${val ? "$" + val : "暂无"} (点击查看依据)</title></rect>
-          <text x="${(lblW + bw + 6).toFixed(1)}" y="${y + 14}" font-size="11" fill="#17212f">${val ? "$" + val : "0单($" + s.spend_usd + ")"}</text>
+        <g class="chart-node" data-evid="${evId}" data-chart-tip="${esc(tipHtml)}">
+          <text x="${lblW - 10}" y="${y + 14}" text-anchor="end" font-size="11.5" fill="var(--text-secondary)">${esc(formatCompactSiteLbl(s.label))}</text>
+          <rect x="${lblW}" y="${y + 4}" width="${barMaxW.toFixed(1)}" height="12" rx="3" fill="var(--chart-bar-track)"/>
+          <rect x="${lblW}" y="${y + 4}" width="${bw.toFixed(1)}" height="12" rx="3" fill="${col}"/>
+          <text x="${(lblW + barMaxW + 8).toFixed(1)}" y="${y + 14}" font-size="11" font-weight="600" fill="${val > 0 && !s.beat_breakeven ? "var(--signal-err)" : "var(--text-primary)"}" class="mono">${val ? "$" + val.toFixed(1) : "0单($" + Math.round(Number(s.spend_usd || 0)) + ")"}</text>
         </g>
       `;
     }).join("");
 
-    // Chart 3: Global 5-Step Funnel Waterfall
+    // Chart 3: Global 5-Step Conversion Funnel with Drop-off Chips
     const fSteps = c.chart3_funnel_waterfall || [];
-    const maxF = Math.max(1, fSteps[0]?.count || 1);
+    const maxF = Math.max(1, Number(fSteps[0]?.count || 1));
     const hasGlobalClicks = Number(fSteps[1]?.count || 0) > 0;
     const funnelHtml = fSteps.map((st, idx) => {
       const cntNum = st.count != null ? Number(st.count) : 0;
       const pctBar = cntNum <= 0 ? 0 : (idx === 0 ? 100 : Math.max(6, Math.min(100, Math.round(Math.log10(cntNum + 1) / Math.log10(maxF + 1) * 100))));
       const warn = cntNum > 0 && st.rate_from_prev_pct != null && ((idx === 2 && st.rate_from_prev_pct < 60) || (idx === 3 && st.rate_from_prev_pct < 5));
-      const rateSuffix = idx > 0
-        ? (st.rate_from_prev_pct != null
-            ? `（上步转化 ${st.rate_from_prev_pct}%）`
-            : (hasGlobalClicks ? "（未绑探针·老站基线）" : "（暂无数据）"))
-        : "";
+      const dropVal = (idx > 0 && st.rate_from_prev_pct != null) ? Math.max(0, 100 - Number(st.rate_from_prev_pct)) : null;
+      const rateChip = idx === 0
+        ? `<span class="funnel-dropoff-chip">基线 100%</span>`
+        : (st.rate_from_prev_pct != null
+            ? `<span class="funnel-dropoff-chip ${warn ? "is-warn" : ""}">转化 ${st.rate_from_prev_pct}% · 流失 −${dropVal.toFixed(1)}%</span>`
+            : `<span class="funnel-dropoff-chip">${hasGlobalClicks ? "未绑探针·老站基线" : "暂无数据"}</span>`);
       return `
-        <div class="funnel-row">
-          <div class="row-between small">
-            <span>${esc(st.stage)}</span>
-            <span class="num"><strong>${cntNum.toLocaleString()}</strong> ${esc(rateSuffix)}</span>
+        <div class="funnel-step-row">
+          <div class="funnel-step-head">
+            <span class="funnel-step-name ${warn ? "is-weak" : ""}">${esc(st.stage)}${warn ? " · 流失卡点" : ""}</span>
+            <span class="funnel-step-metrics">
+              <strong class="mono">${cntNum.toLocaleString()}</strong>
+              ${rateChip}
+            </span>
           </div>
-          <div class="funnel-track"><div class="funnel-fill ${warn ? "warn" : ""}" style="width:${pctBar}%;"></div></div>
+          <div class="funnel-track"><div class="funnel-fill ${warn ? "warn" : (idx === fSteps.length - 1 && cntNum > 0 ? "ok" : "")}" style="width:${pctBar}%;"></div></div>
         </div>
       `;
     }).join("");
 
     // Chart 4 SVG: 4-Quadrant SKU Bubble Chart (Demand Score x Unit Net Profit)
     const skusB = c.chart4_sku_quadrant || [];
-    const maxProf = Math.max(120, ...skusB.map(b => b.unit_net_profit_usd || 0));
-    const w4 = 520, h4 = 210, pL4 = 42, pB4 = 28, pT4 = 16, pR4 = 18;
-    const x4 = d => pL4 + (Math.min(100, Math.max(0, d)) / 100) * (w4 - pL4 - pR4);
-    const y4 = pr => pT4 + (1 - Math.max(0, pr) / maxProf) * (h4 - pT4 - pB4);
-    const bubbles4 = skusB.map(b => {
-      const cx = x4(b.demand_score).toFixed(1);
-      const cy = y4(b.unit_net_profit_usd).toFixed(1);
-      const r = Math.max(7, Math.min(20, 7 + b.paid_qty * 2.2));
-      const fill = b.low_margin_warning ? "#f59e0b" : (b.demand_score >= 60 ? "#2563eb" : "#64748b");
-      const evId = registerEvidence(b.evidence_trace);
+    const profScale = niceTicks(Math.max(120, ...skusB.map(b => Number(b.unit_net_profit_usd || 0))), 4);
+    const maxProf = profScale.max;
+    const w4 = 540, h4 = 220, pL4 = 46, pB4 = 30, pT4 = 16, pR4 = 18;
+    const x4 = d => pL4 + (Math.min(100, Math.max(0, Number(d || 0))) / 100) * (w4 - pL4 - pR4);
+    const y4 = pr => pT4 + (1 - Math.max(0, Number(pr || 0)) / maxProf) * (h4 - pT4 - pB4);
+    const midY4 = y4(maxProf * 0.45);
+    const midX4 = x4(50);
+    const grid4Y = profScale.ticks.map(tk => {
+      const yy = y4(tk).toFixed(1);
       return `
-        <g class="chart-node" data-evid="${evId}">
-          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" fill-opacity="0.72" stroke="#fff" stroke-width="1.5">
-            <title>${esc(b.sku_code)} (${esc(b.name_cn)}) · 需求分 ${b.demand_score} · 单盒净利 $${b.unit_net_profit_usd} (${b.net_margin_pct}%) · 点击查看依据</title>
-          </circle>
-          <text x="${cx}" y="${Number(cy) + 3}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#fff">${esc(b.sku_code)}</text>
+        <line x1="${pL4}" y1="${yy}" x2="${w4 - pR4}" y2="${yy}" stroke="var(--chart-grid)" stroke-dasharray="${tk === 0 ? "" : "2 3"}"/>
+        <text x="${pL4 - 7}" y="${(Number(yy) + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--chart-axis)" class="mono">$${Math.round(tk)}</text>
+      `;
+    }).join("");
+    const grid4X = [0, 25, 50, 75, 100].map(d => `
+      <text x="${x4(d).toFixed(1)}" y="${h4 - 12}" text-anchor="middle" font-size="10" fill="var(--chart-axis)" class="mono">${d}</text>
+    `).join("");
+    const bubbleNodes = skusB.map(b => ({
+      b,
+      cx: x4(b.demand_score),
+      cy: y4(b.unit_net_profit_usd),
+      r: Math.max(10, Math.min(20, 10 + Number(b.paid_qty || 0) * 1.9)),
+    }));
+    // Deterministic gentle collision separation so overlapping low-left SKU labels stay crisp and legible
+    for (let iter = 0; iter < 14; iter++) {
+      for (let i = 0; i < bubbleNodes.length; i++) {
+        for (let j = i + 1; j < bubbleNodes.length; j++) {
+          const a = bubbleNodes[i], cNode = bubbleNodes[j];
+          let dxB = cNode.cx - a.cx;
+          let dyB = cNode.cy - a.cy;
+          let dist = Math.hypot(dxB, dyB);
+          const minDist = a.r + cNode.r + 3;
+          if (dist < minDist) {
+            if (dist < 0.01) { dxB = (j % 2 === 0 ? 1 : -1); dyB = 0.5; dist = Math.hypot(dxB, dyB); }
+            const push = (minDist - dist) * 0.52;
+            const ux = dxB / dist, uy = dyB / dist;
+            a.cx = Math.max(pL4 + a.r, Math.min(w4 - pR4 - a.r, a.cx - ux * push));
+            a.cy = Math.max(pT4 + a.r, Math.min(h4 - pB4 - a.r, a.cy - uy * push));
+            cNode.cx = Math.max(pL4 + cNode.r, Math.min(w4 - pR4 - cNode.r, cNode.cx + ux * push));
+            cNode.cy = Math.max(pT4 + cNode.r, Math.min(h4 - pB4 - cNode.r, cNode.cy + uy * push));
+          }
+        }
+      }
+    }
+    const bubbles4 = bubbleNodes.map(({ b, cx, cy, r }) => {
+      const fill = b.low_margin_warning ? "var(--signal-warn)" : (Number(b.demand_score || 0) >= 60 ? "var(--signal-brand)" : "var(--text-faint)");
+      const evId = registerEvidence(b.evidence_trace);
+      const shortCode = String(b.sku_code || "").length > 6 ? String(b.sku_code).slice(0, 6) : String(b.sku_code || "");
+      const tipHtml = `
+        <div class="chart-tip-head"><span translate="no">${esc(b.sku_code)}</span><span>点击看明细</span></div>
+        <div style="color:#CBD5E1; margin-bottom:4px;">${esc(b.name_cn || "")}</div>
+        <div class="chart-tip-row"><span class="chart-tip-k">市场热度</span><span class="chart-tip-v">${Number(b.demand_score || 0) >= 60 ? "高热" : "常规"}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">单盒净利 / 净利率</span><span class="chart-tip-v">$${Number(b.unit_net_profit_usd || 0).toFixed(1)} (${b.net_margin_pct}%)</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">实付件数</span><span class="chart-tip-v">${b.paid_qty || 0} 盒</span></div>
+      `;
+      return `
+        <g class="chart-node" data-evid="${evId}" data-chart-tip="${esc(tipHtml)}">
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${fill}" fill-opacity="0.82" stroke="var(--bg-panel)" stroke-width="1.6"/>
+          <text x="${cx.toFixed(1)}" y="${(cy + 3).toFixed(1)}" text-anchor="middle" font-size="${r >= 13 ? "9.2" : "8.2"}" font-weight="600" fill="#FFFFFF" class="mono">${esc(shortCode)}</text>
         </g>
       `;
     }).join("");
 
-    // Chart 5: Team Active Creatives Spend vs Output Concentration (Single Horse-Race Engine Verdict)
+    // Chart 5: Ranked Breakdown with 3px Bottom-Edge Share Bars
     const crs5 = c.chart5_creative_concentration || [];
-    const maxSp5 = Math.max(50, ...crs5.map(x => x.spend_usd || 0));
+    const maxSp5 = Math.max(50, ...crs5.map(x => Number(x.spend_usd || 0)));
+    const totalSp5 = Math.max(1, crs5.reduce((acc, x) => acc + Number(x.spend_usd || 0), 0));
     const bars5 = crs5.slice(0, 8).map(it => {
-      const pct = Math.max(5, Math.round((it.spend_usd / maxSp5) * 100));
+      const sp = Number(it.spend_usd || 0);
+      const pct = Math.max(4, Math.round((sp / maxSp5) * 100));
+      const sharePct = (sp * 100 / totalSp5).toFixed(1);
       const evId = registerEvidence(it.evidence_trace);
-      const pill = it.verdict_color === "ok" ? "pill-ok" : (it.verdict_color === "err" ? "pill-err" : "pill-tag");
+      const dotCls = it.verdict_color === "ok" ? "is-ok" : (it.verdict_color === "err" ? "is-err" : "is-tag");
       const cpqiStr = it.cpqi_usd != null ? `CPQI $${it.cpqi_usd}` : "0意向";
       return `
-        <div class="row-between" style="gap:10px; cursor:pointer;" data-evid="${evId}">
-          <div style="min-width:140px;" class="small"><strong>${esc(it.global_cr_id)}</strong> <span class="muted">(${esc(it.buyer_code)})</span></div>
-          <div style="flex:1;" class="funnel-track"><div class="funnel-fill ${it.verdict_color === "err" ? "warn" : ""}" style="width:${pct}%;"></div></div>
-          <div class="small num" style="min-width:255px; text-align:right;">$${it.spend_usd.toFixed(0)} · ${esc(cpqiStr)} · <span class="${pill}">${esc(it.verdict_badge_cn || `${it.paid_orders}单 / ${it.checkout_users}结账`)}</span></div>
+        <div class="rank-row-item" data-evid="${evId}" role="button" tabindex="0">
+          <div style="min-width:0; display:flex; align-items:center; gap:7px;">
+            <strong class="mono small" translate="no" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(it.global_cr_id)}</strong>
+            <span class="pill-muted" translate="no">${esc(it.buyer_code)}</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+            <span class="mono small" style="font-weight:600; color:var(--text-primary);">$${sp.toFixed(0)}</span>
+            <span class="mono small muted">${sharePct}%</span>
+            <span class="mono small muted">${esc(cpqiStr)}</span>
+            <span class="status-dot-tag"><span class="status-dot ${dotCls}"></span>${esc(it.verdict_badge_cn || `${it.paid_orders}单 / ${it.checkout_users}结账`)}</span>
+          </div>
+          <div class="row-share-track"><div class="row-share-fill ${dotCls}" style="width:${pct}%;"></div></div>
         </div>
       `;
     }).join("");
 
+    // Must-Do Top-3 High-Salience Command Strip
     const mustDoHtml = (c.top3_must_do || []).length ? `
-      <div class="proposal-box">
+      <section class="mustdo-strip" aria-label="今日全盘必办事项">
         <div class="row-between">
-          <span class="sub-title">⚡ 今日全盘必办 ${c.top3_must_do.length} 件事（赛马单引擎统一裁决 · 与站会/投手作战台 100% 同源）</span>
+          <div class="chip-row">
+            <span class="status-dot is-warn" aria-hidden="true"></span>
+            <span class="sub-title">今日全盘必办 ${c.top3_must_do.length} 件事（赛马单引擎统一裁决 · 与站会/投手作战台 100% 同源）</span>
+          </div>
           <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-admin-jump="creatives_sku">进入双榜赛马作战台 →</button>
         </div>
         <div class="grid-3">
           ${c.top3_must_do.map(m => {
-            const pCls = m.action_code === "STOP_NOW" ? "pill-err" : (m.action_code === "SCALE_UP" ? "pill-ok" : "pill-warn");
+            const isStop = m.action_code === "STOP_NOW";
+            const isScale = m.action_code === "SCALE_UP";
+            const pCls = isStop ? "pill-err" : (isScale ? "pill-ok" : "pill-warn");
+            const cardCls = isStop ? "is-stop" : (isScale ? "is-scale" : "");
             const jumpTab = m.nav_target === "review_hub" ? "review_rules" : (m.nav_target === "creative_perf" ? "creatives_sku" : (m.target_tab || "creatives_sku"));
             return `
-              <div class="recessed-box small" style="display:flex; flex-direction:column; gap:6px;">
+              <div class="mustdo-card ${cardCls} small">
                 <div class="row-between">
                   <span class="${pCls}">${esc(m.verdict_badge_cn || m.verdict_code)}</span>
-                  <span class="mono muted">${esc(m.buyer_name || "")} · ${esc(m.site_name || "")}${m.ad_account_id ? " · " + esc(m.ad_account_id) : ""}</span>
+                  <span class="mono muted" translate="no">${esc(m.buyer_name || "")} · ${esc(m.site_name || "")}${m.ad_account_id ? " · " + esc(m.ad_account_id) : ""}</span>
                 </div>
-                <div><strong>${esc(m.ad_name || m.global_cr_id)}</strong></div>
-                <div class="muted">${esc(m.reason_cn || "")}</div>
-                <div class="chip-row" style="margin-top:auto;">
+                <div style="color:var(--text-primary); font-weight:600; word-break:break-word;">${esc(m.ad_name || m.global_cr_id)}</div>
+                <div class="muted" style="line-height:1.5;">${esc(m.reason_cn || "")}</div>
+                <div class="chip-row" style="margin-top:auto; padding-top:4px;">
                   <button type="button" class="lumi-btn lumi-btn--small" data-admin-jump="${esc(jumpTab)}">${esc(m.action_label_cn || "去处理 →")}</button>
-                  ${m.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-mark-acct-dead="${esc(m.ad_account_id)}" data-site-id="${esc(m.site_id || "")}">标记该户已封/停用</button>` : ""}
                 </div>
               </div>
             `;
           }).join("")}
         </div>
-      </div>
+      </section>
     ` : "";
     const adminResurrectHtml = renderDeadAccountResurrectionsHtml(c.dead_account_resurrections || [], true);
 
+    const roiNum = Number(roi.true_global_roi || 0);
+    const roiBench = Number(roi.target_roi_benchmark || 4.0);
+    const roiPct = roiNum > 0 ? Math.min(100, (roiNum / (roiBench * 1.25)) * 100) : 0;
+    const roiMarkerPct = Math.min(100, (roiBench / (roiBench * 1.25)) * 100);
+    const roiTone = roiNum >= roiBench ? "ok" : (roiNum >= 2.0 ? "brand" : (roiNum > 0 ? "warn" : "brand"));
+    const netProfitVal = Number(roi.net_desk_profit_usd || 0);
+
     main.innerHTML = `
-      <div class="row-between">
-        <div>
-          <h2 class="section-title">全盘数据总览</h2>
-          <div class="small muted">${esc(c.window_pt)} · 点击图表可看源数据</div>
-        </div>
-        <div class="lumi-segmented-group">
-          ${[7, 14, 30].map(d => `<button type="button" class="lumi-segmented-btn ${STATE.adminChartDays === d ? "is-active" : ""}" data-chart-days="${d}">近 ${d} 天</button>`).join("")}
-        </div>
-      </div>
-
-      ${mustDoHtml}
-      ${adminResurrectHtml}
-
-      <div class="kpi-grid">
-        <div class="summary-card">
-          <div class="kpi-label">全盘站内 + 私域总实收</div>
-          <div class="kpi-num">$${Number(roi.total_paid_usd || 0).toLocaleString()}</div>
-          <div class="kpi-sub">实付 ${roi.paid_orders_cnt || 0} 单（站内 $${roi.store_paid_usd || 0} + 私域 $${roi.wa_paid_usd || 0}）</div>
-        </div>
-        <div class="summary-card">
-          <div class="kpi-label">全盘真实总消耗（含封户/点位）</div>
-          <div class="kpi-num">$${Number(roi.true_full_ad_burn_usd || 0).toLocaleString()}</div>
-          <div class="kpi-sub">活跃导表花费 $${roi.active_csv_spend_usd || 0} · 死户未导出 $${roi.unexported_dead_burn_usd || 0}</div>
-        </div>
-        <div class="summary-card">
-          <div class="kpi-label">真实全盘 ROI（对比参考 4.0x）</div>
-          <div class="kpi-num">${roi.true_global_roi ? roi.true_global_roi + "x" : "计算中"}</div>
-          <div class="kpi-sub">仅活跃户表面 ROI：${roi.partial_active_roi ? roi.partial_active_roi + "x" : "-"}</div>
-        </div>
-        <div class="summary-card">
-          <div class="kpi-label">全盘预估账面净利润</div>
-          <div class="kpi-num" style="color:${(roi.net_desk_profit_usd || 0) >= 0 ? "var(--positive)" : "var(--error)"};">$${Number(roi.net_desk_profit_usd || 0).toLocaleString()}</div>
-          <div class="kpi-sub">美区参考保本线 $${c.breakeven_us_usd} / 单 · 活跃户 ${roi.active_accounts_cnt || 0} 个</div>
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="stage-box">
-          <div class="row-between">
-            <span class="sub-title">图 1：每日广告总花费 vs 实际总营收（按美西 PT 日对齐）</span>
-            <span class="small muted"><span style="color:#15803d;">● 营收</span> &nbsp; <span style="color:#2563eb;">● 花费</span></span>
+      <div class="view-enter" id="admin-overview-root" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="cockpit-head-bar">
+          <div>
+            <h1 class="cockpit-head-title">全盘数据总览</h1>
+            <div class="cockpit-head-meta">
+              <span class="mono">${esc(c.window_pt)}</span>
+              <span class="cockpit-meta-sep">·</span>
+              <span>美区参考预警线 <strong class="mono">$${Number(c.breakeven_us_usd || 0)}</strong> / 单</span>
+              <span class="cockpit-meta-sep">·</span>
+              <span>点击任意柱条 / 气泡 / 素材行即可滑出判断依据抽屉</span>
+            </div>
           </div>
-          <svg class="svg-chart" viewBox="0 0 ${w1} ${h1}">
-            <line x1="${padL}" y1="${h1 - padB}" x2="${w1 - padR}" y2="${h1 - padB}" stroke="#dce4ee"/>
-            <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h1 - padB}" stroke="#dce4ee"/>
-            <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="#5c6a7c">$${Math.round(maxVal)}</text>
-            <text x="${padL - 6}" y="${h1 - padB}" text-anchor="end" font-size="10" fill="#5c6a7c">$0</text>
-            <polyline fill="none" stroke="#15803d" stroke-width="2.2" points="${revLine}"/>
-            <polyline fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 2" points="${spLine}"/>
-            ${dots1}
-            ${xTicks1}
-          </svg>
-        </div>
-
-        <div class="stage-box">
-          <div class="row-between">
-            <span class="sub-title">图 2：各站点 / 投手单均付款成本 vs 保本线（$${c.breakeven_us_usd}）</span>
-            <span class="pill-tag">点击柱条看明细</span>
+          <div class="lumi-segmented-group" role="group" aria-label="统计周期切换">
+            ${[7, 14, 30].map(d => `<button type="button" class="lumi-segmented-btn ${STATE.adminChartDays === d ? "is-active" : ""}" data-chart-days="${d}" aria-pressed="${STATE.adminChartDays === d ? "true" : "false"}">近 ${d} 天</button>`).join("")}
           </div>
-          <svg class="svg-chart" viewBox="0 0 ${w2} ${h2}">
-            <line x1="${beX.toFixed(1)}" y1="14" x2="${beX.toFixed(1)}" y2="${h2 - 14}" stroke="#dc2626" stroke-width="1.4" stroke-dasharray="4 4"/>
-            <text x="${beX.toFixed(1)}" y="11" text-anchor="middle" font-size="10.5" fill="#dc2626">保本线 $${c.breakeven_us_usd}</text>
-            ${bars2}
-          </svg>
         </div>
-      </div>
 
-      <div class="grid-2">
-        <div class="stage-box">
-          <div class="row-between">
-            <span class="sub-title">图 3：全盘五步转化漏斗与流失卡点</span>
-            <span class="small muted">展示 → 点击 → 进站 → 结账/询盘 → 实付</span>
+        ${mustDoHtml}
+        ${adminResurrectHtml}
+
+        <!-- 4 Hero AdTech KPI Target Tiles -->
+        <div class="kpi-grid">
+          <div class="kpi-tile-adtech kpi-stagger">
+            <div class="kpi-tile-head">
+              <span class="kpi-tile-label"><span class="kpi-entity-dot is-money"></span>全盘站内 + 私域总实收</span>
+              <span class="pill-ok">${roi.paid_orders_cnt || 0} 单</span>
+            </div>
+            <div class="kpi-tile-main">
+              <div class="kpi-tile-value">$${Number(roi.total_paid_usd || 0).toLocaleString()}</div>
+              ${revSparkSvg}
+            </div>
+            <div class="kpi-sub">站内 $${Number(roi.store_paid_usd || 0).toLocaleString()} · 私域 $${Number(roi.wa_paid_usd || 0).toLocaleString()}</div>
           </div>
-          <div class="funnel-list">${funnelHtml}</div>
-        </div>
 
-        <div class="stage-box">
-          <div class="row-between">
-            <span class="sub-title">图 4：在售商品「市场需求热度 × 单盒净利」四象限</span>
-            <span class="small muted">横轴=需求分 · 纵轴=净利($) · 橙=低毛利预警</span>
+          <div class="kpi-tile-adtech kpi-stagger">
+            <div class="kpi-tile-head">
+              <span class="kpi-tile-label"><span class="kpi-entity-dot"></span>全盘真实总消耗（含封户/点位）</span>
+              <span class="pill-muted">${roi.active_accounts_cnt || 0} 活户</span>
+            </div>
+            <div class="kpi-tile-main">
+              <div class="kpi-tile-value">$${Number(roi.true_full_ad_burn_usd || 0).toLocaleString()}</div>
+              ${spendSparkSvg}
+            </div>
+            <div class="kpi-sub">活跃导表 $${Number(roi.active_csv_spend_usd || 0).toLocaleString()} · 死户未导出 $${Number(roi.unexported_dead_burn_usd || 0).toLocaleString()}</div>
           </div>
-          <svg class="svg-chart" viewBox="0 0 ${w4} ${h4}">
-            <line x1="${pL4}" y1="${h4 - pB4}" x2="${w4 - pR4}" y2="${h4 - pB4}" stroke="#dce4ee"/>
-            <line x1="${pL4}" y1="${pT4}" x2="${pL4}" y2="${h4 - pB4}" stroke="#dce4ee"/>
-            <line x1="${x4(50)}" y1="${pT4}" x2="${x4(50)}" y2="${h4 - pB4}" stroke="#cbd5e1" stroke-dasharray="3 3"/>
-            <line x1="${pL4}" y1="${y4(maxProf * 0.45)}" x2="${w4 - pR4}" y2="${y4(maxProf * 0.45)}" stroke="#cbd5e1" stroke-dasharray="3 3"/>
-            <text x="${w4 - pR4}" y="${pT4 + 10}" text-anchor="end" font-size="10" fill="#15803d">高需求 × 高净利（必推主力区）</text>
-            <text x="${w4 / 2}" y="${h4 - 6}" text-anchor="middle" font-size="10.5" fill="#5c6a7c">市场需求综合分 (0–100)</text>
-            ${bubbles4}
-          </svg>
-        </div>
-      </div>
 
-      <div class="stage-box">
-        <div class="row-between">
-          <span class="sub-title">图 5：全队在跑素材花费与产出集中度分布（点击任意行看数据依据）</span>
-          <span class="small muted">避免预算过度集中在无结账素材上</span>
+          <div class="kpi-tile-adtech kpi-stagger">
+            <div class="kpi-tile-head">
+              <span class="kpi-tile-label"><span class="kpi-entity-dot ${roiTone === "ok" ? "is-money" : (roiTone === "warn" ? "is-warn" : "")}"></span>真实全盘 ROI（对比参考 4.0x）</span>
+              <span class="${roiNum >= roiBench ? "pill-ok" : "pill-muted"}">目标 ${roiBench.toFixed(1)}x</span>
+            </div>
+            <div class="kpi-tile-value">${roi.true_global_roi ? roi.true_global_roi + "x" : "计算中"}</div>
+            ${buildTickBarHtml(roiPct, roiTone, roiMarkerPct)}
+            <div class="kpi-sub">仅活跃户表面 ROI：${roi.partial_active_roi ? roi.partial_active_roi + "x" : "—"}</div>
+          </div>
+
+          <div class="kpi-tile-adtech kpi-stagger">
+            <div class="kpi-tile-head">
+              <span class="kpi-tile-label"><span class="kpi-entity-dot ${netProfitVal >= 0 ? "is-money" : "is-err"}"></span>全盘预估账面净利润</span>
+              <span class="${netProfitVal >= 0 ? "pill-ok" : "pill-err"}">${netProfitVal >= 0 ? "正毛利" : "亏损警示"}</span>
+            </div>
+            <div class="kpi-tile-value ${netProfitVal >= 0 ? "is-ok" : "is-err"}">$${netProfitVal.toLocaleString()}</div>
+            <div class="kpi-sub">美区参考预警线 $${c.breakeven_us_usd} / 单 · 活跃户 ${roi.active_accounts_cnt || 0} 个</div>
+          </div>
         </div>
-        <div class="cards-grid-2" style="gap:10px 18px;">${bars5 || '<div class="muted small">暂无在跑素材记录</div>'}</div>
+
+        <!-- Dual-Layer Site Budget Cap Governance -->
+        ${(() => {
+          const activeSites = (STATE.wb?.sites || []).filter(s => s.is_active !== 0 && s.is_active !== false);
+          if (!activeSites.length) return "";
+          const maxCap = Math.max(100, ...activeSites.map(s => Number(s.effective_budget_cap_usd ?? s.daily_budget_cap_usd ?? 250)));
+          return `
+            <section class="stage-box" style="gap:10px;">
+              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                <div>
+                  <h2 class="sub-title">💰 子站双层预算上限治理（默认上限 vs 主管核定上限）</h2>
+                  <div class="small muted">修改主管核定上限后立即联动重算该站今日 AI 推荐投法预算（严控总推荐额 ≤ 生效上限）</div>
+                </div>
+                <span class="pill-tag">仅主管可修改</span>
+              </div>
+              <div class="budget-gov-grid">
+                ${activeSites.map(s => {
+                  const defCap = Number(s.default_daily_budget_cap_usd ?? s.daily_budget_cap_usd ?? 250);
+                  const ovCap = s.admin_override_budget_cap_usd != null ? Number(s.admin_override_budget_cap_usd) : null;
+                  const effCap = Number(s.effective_budget_cap_usd ?? (ovCap != null ? ovCap : defCap));
+                  const barPct = Math.min(100, Math.round((effCap / maxCap) * 100));
+                  return `
+                    <div class="budget-gov-card small">
+                      <div class="row-between" style="gap:6px;">
+                        <strong style="color:var(--text-primary);">${esc(s.site_display_name)}</strong>
+                        <span class="mono muted" translate="no">${esc(s.site_id)}</span>
+                      </div>
+                      <div class="chip-row" style="gap:5px;">
+                        <span class="pill-muted">默认预算上限：USD ${defCap}</span>
+                        <span class="${ovCap != null ? "pill-warn" : "pill-ok"}">${ovCap != null ? `主管核定上限：USD ${ovCap}` : `当前生效：USD ${effCap}`}</span>
+                      </div>
+                      ${buildTickBarHtml(barPct, ovCap != null ? "warn" : "ok")}
+                      ${s.budget_override_by ? `<div class="muted" style="font-size:11px;">最近核定：${esc(s.budget_override_by)} · ${esc(String(s.budget_override_updated_at || "").slice(0, 16).replace("T", " "))}</div>` : ""}
+                      <div style="margin-top:auto;">
+                        <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-admin-edit-cap="${esc(s.site_id)}">✏️ 修改预算上限</button>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </section>
+          `;
+        })()}
+
+        <!-- Charts Row 1 -->
+        <div class="grid-2">
+          <section class="stage-box">
+            <div class="row-between">
+              <h2 class="sub-title">图 1：每日广告总花费 vs 实际总营收（按美西 PT 日对齐）</h2>
+              <div class="chart-legend">
+                <button type="button" class="chart-legend-btn" data-legend-target="adm-chart-1" data-legend-series="rev"><span class="chart-legend-swatch" style="background:var(--signal-ok);"></span>实际营收</button>
+                <button type="button" class="chart-legend-btn" data-legend-target="adm-chart-1" data-legend-series="spend"><span class="chart-legend-swatch" style="background:var(--signal-brand);"></span>广告花费</button>
+              </div>
+            </div>
+            <svg id="adm-chart-1" class="svg-chart" viewBox="0 0 ${w1} ${h1}" role="img" aria-label="每日广告总花费与实际总营收趋势图">
+              <defs>
+                <linearGradient id="admRevAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--signal-ok)" stop-opacity="0.22"/>
+                  <stop offset="100%" stop-color="var(--signal-ok)" stop-opacity="0.01"/>
+                </linearGradient>
+              </defs>
+              ${grid1}
+              <g class="chart-series" data-series="rev">
+                ${revArea ? `<polygon points="${revArea}" fill="url(#admRevAreaGrad)"/>` : ""}
+                <polyline fill="none" stroke="var(--signal-ok)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${revLine}"/>
+              </g>
+              <g class="chart-series" data-series="spend">
+                <polyline fill="none" stroke="var(--signal-brand)" stroke-width="2" stroke-dasharray="5 3" stroke-linejoin="round" stroke-linecap="round" points="${spLine}"/>
+              </g>
+              <line id="adm-ch-1" class="chart-crosshair" x1="0" y1="${padT}" x2="0" y2="${h1 - padB}"/>
+              ${dots1}
+              ${xTicks1}
+              ${hitCols1}
+            </svg>
+          </section>
+
+          <section class="stage-box">
+            <div class="row-between">
+              <h2 class="sub-title">图 2：各站点 / 投手单均付款成本 vs 预警线（$${c.breakeven_us_usd}）</h2>
+              <span class="pill-tag">点击柱条看明细</span>
+            </div>
+            <svg class="svg-chart" viewBox="0 0 ${w2} ${h2}" role="img" aria-label="各站点与投手单均付款成本对比预警线">
+              ${grid2}
+              <line x1="${beX.toFixed(1)}" y1="18" x2="${beX.toFixed(1)}" y2="${h2 - 20}" stroke="var(--signal-err)" stroke-width="1.5" stroke-dasharray="4 3"/>
+              <text x="${beX.toFixed(1)}" y="13" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--signal-err)" class="mono">预警线 $${c.breakeven_us_usd}</text>
+              ${bars2}
+            </svg>
+          </section>
+        </div>
+
+        <!-- Charts Row 2 -->
+        <div class="grid-2">
+          <section class="stage-box">
+            <div class="row-between">
+              <h2 class="sub-title">图 3：全盘五步转化漏斗与流失卡点</h2>
+              <span class="small muted">展示 → 点击 → 进站 → 结账/询盘 → 实付</span>
+            </div>
+            <div class="funnel-step-list">${funnelHtml}</div>
+          </section>
+
+          <section class="stage-box">
+            <div class="row-between">
+              <h2 class="sub-title">图 4：在售商品「市场需求热度 × 单盒净利」四象限</h2>
+              <span class="small muted">横轴=市场热度 · 纵轴=净利($) · 橙=低毛利预警</span>
+            </div>
+            <svg class="svg-chart" viewBox="0 0 ${w4} ${h4}" role="img" aria-label="在售商品需求热度与单盒净利四象限气泡图">
+              <rect x="${midX4.toFixed(1)}" y="${pT4}" width="${(w4 - pR4 - midX4).toFixed(1)}" height="${(midY4 - pT4).toFixed(1)}" fill="var(--chart-quad-bg)" rx="4"/>
+              ${grid4Y}
+              <line x1="${pL4}" y1="${pT4}" x2="${pL4}" y2="${h4 - pB4}" stroke="var(--chart-grid)"/>
+              <line x1="${midX4.toFixed(1)}" y1="${pT4}" x2="${midX4.toFixed(1)}" y2="${h4 - pB4}" stroke="var(--border-strong)" stroke-dasharray="3 3"/>
+              <line x1="${pL4}" y1="${midY4.toFixed(1)}" x2="${w4 - pR4}" y2="${midY4.toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="3 3"/>
+              <text x="${w4 - pR4 - 6}" y="${pT4 + 13}" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--signal-ok)">高需求 × 高净利（必推主力区）</text>
+              ${grid4X}
+              <text x="${w4 / 2}" y="${h4 - 1}" text-anchor="middle" font-size="10" fill="var(--chart-axis)">市场需求热度（右越高）</text>
+              ${bubbles4}
+            </svg>
+          </section>
+        </div>
+
+        <!-- Chart 5: Ranked Breakdown with 3px Share Bars -->
+        <section class="stage-box">
+          <div class="row-between">
+            <h2 class="sub-title">图 5：全队在跑素材花费与产出集中度分布（点击任意行看数据依据）</h2>
+            <span class="small muted">底部 3px 占比条直观预警过度集中在零结账素材上的花费</span>
+          </div>
+          <div class="cards-grid-2" style="gap:10px 14px;">${bars5 || '<div class="muted small">暂无在跑素材记录</div>'}</div>
+        </section>
       </div>
     `;
 
     main.querySelectorAll("[data-chart-days]").forEach(btn => {
       btn.addEventListener("click", async () => {
-        STATE.adminChartDays = Number(btn.dataset.chartDays);
-        STATE.adminCharts = await api(`/api/admin/overview-charts?days=${STATE.adminChartDays}`);
-        renderAdminOverview();
+        const nextDays = Number(btn.getAttribute("data-chart-days"));
+        STATE.adminChartDays = nextDays;
+        const reqId = ++STATE._overviewReqSeq;
+        const rootEl = document.getElementById("admin-overview-root");
+        if (rootEl) rootEl.classList.add("is-stale-loading");
+        try {
+          const nextCharts = await api(`/api/admin/overview-charts?days=${nextDays}`);
+          if (STATE._overviewReqSeq !== reqId || STATE.activeTab !== "overview") return;
+          STATE.adminCharts = nextCharts;
+          updateTopbarTelemetry();
+          renderAdminOverview();
+        } catch (err) {
+          if (rootEl) rootEl.classList.remove("is-stale-loading");
+          toast("切换周期失败：" + err.message);
+        }
       });
     });
     main.querySelectorAll("[data-admin-jump]").forEach(btn => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.adminJump));
+      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-admin-jump")));
     });
+    main.querySelectorAll("[data-admin-edit-cap]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const sid = btn.getAttribute("data-admin-edit-cap");
+        const sObj = (STATE.wb?.sites || []).find(x => x.site_id === sid);
+        if (sObj) openAdminBudgetCapModal(sObj, () => renderAdminOverview());
+      });
+    });
+    bindInteractiveChartLayer(main);
     bindMarkAccountDeadButtons(main);
     bindEvidenceClicks(main);
   }
@@ -1151,7 +3296,11 @@
           await refreshWorkbenchData();
           if (STATE.user?.role === "BUYER" || STATE.previewUserId) {
             const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
-            STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange || "7d_pt"}${q}`);
+            const qCustom = (STATE.cockpitRange === "custom" && STATE.cockpitStartDate)
+              ? `&start_date=${encodeURIComponent(STATE.cockpitStartDate)}&end_date=${encodeURIComponent(STATE.cockpitEndDate || STATE.cockpitStartDate)}`
+              : "";
+            STATE.cockpit = await api(`/api/me/cockpit?range=${encodeURIComponent(STATE.cockpitRange || "7d_pt")}${qCustom}${q}`);
+            STATE.cockpitPeriodBoard = STATE.cockpit?.period_board || null;
           }
           if (STATE.user?.role === "ADMIN" && STATE.activeTab === "overview") {
             STATE.adminCharts = await api(`/api/admin/overview-charts?days=${STATE.adminChartDays || 14}`);
@@ -1170,225 +3319,916 @@
   // =========================================================================
   // BUYER TAB 1: 我的个人数据看板（6 区段 + 原型 2 视觉结构）
   // =========================================================================
+  // =========================================================================
+  // V4 SHARED HELPERS: AI Content Feedback (LIKE/DISLIKE), Admin Dual-Layer Budget Cap Modal & Cockpit AI Chat
+  // =========================================================================
+  function renderAiFeedbackBarHtml(targetType, targetRefId, siteId = "") {
+    const tType = String(targetType || "COCKPIT_ADVICE").toUpperCase();
+    const tRef = String(targetRefId || "").trim();
+    if (!tRef) return "";
+    const key = `${tType}::${tRef}`;
+    const saved = (STATE.cockpitFeedbackMap || {})[key] || {};
+    const curRating = String(saved.rating || "").toUpperCase();
+    const commentTxt = String(saved.comment_text || "").trim();
+    return `
+      <div class="ai-feedback-bar" data-fb-wrap="${esc(key)}" data-fb-type="${esc(tType)}" data-fb-ref="${esc(tRef)}" data-fb-site="${esc(siteId || "")}">
+        <button type="button" class="ai-fb-btn ${curRating === "LIKE" ? "is-liked" : ""}" data-ai-fb-btn="LIKE" title="觉得这条 AI 分析/建议有帮助">👍 喜欢</button>
+        <button type="button" class="ai-fb-btn ${curRating === "DISLIKE" ? "is-disliked" : ""}" data-ai-fb-btn="DISLIKE" title="觉得不准或无用（可附简短备注）">👎 不喜欢</button>
+        ${commentTxt ? `<span class="small muted" data-fb-comment-lbl>备注：${esc(_shortText(commentTxt, 24))}</span>` : `<span class="small muted" data-fb-comment-lbl></span>`}
+      </div>
+    `;
+  }
+
+  function bindAiFeedbackEvents(root) {
+    if (!root) return;
+    root.querySelectorAll("[data-fb-wrap]").forEach(wrap => {
+      wrap.querySelectorAll("[data-ai-fb-btn]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const want = btn.dataset.aiFbBtn;
+          const tType = wrap.dataset.fbType;
+          const tRef = wrap.dataset.fbRef;
+          const sid = wrap.dataset.fbSite || "";
+          const key = `${tType}::${tRef}`;
+          const prev = (STATE.cockpitFeedbackMap || {})[key] || {};
+          const nextRating = prev.rating === want ? "NONE" : want;
+          let commentText = "";
+          if (nextRating === "DISLIKE") {
+            const input = window.prompt("可选：简短说明为什么不喜欢这条 AI 输出（直接确定可跳过）", prev.comment_text || "");
+            if (input === null) return;
+            commentText = String(input || "").trim();
+          }
+          try {
+            const res = await api("/api/ai/feedback", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                site_id: sid || null,
+                target_type: tType,
+                target_ref_id: tRef,
+                rating: nextRating,
+                comment_text: commentText,
+              }),
+            });
+            STATE.cockpitFeedbackMap = STATE.cockpitFeedbackMap || {};
+            if (res.rating === "NONE") {
+              delete STATE.cockpitFeedbackMap[key];
+            } else {
+              STATE.cockpitFeedbackMap[key] = { rating: res.rating, comment_text: res.comment_text || "" };
+            }
+            const likeBtn = wrap.querySelector('[data-ai-fb-btn="LIKE"]');
+            const disBtn = wrap.querySelector('[data-ai-fb-btn="DISLIKE"]');
+            const cLbl = wrap.querySelector("[data-fb-comment-lbl]");
+            if (likeBtn) likeBtn.classList.toggle("is-liked", res.rating === "LIKE");
+            if (disBtn) disBtn.classList.toggle("is-disliked", res.rating === "DISLIKE");
+            if (cLbl) cLbl.textContent = res.comment_text ? `备注：${_shortText(res.comment_text, 24)}` : "";
+            toast(res.rating === "LIKE" ? "已记录：喜欢 👍" : (res.rating === "DISLIKE" ? "已记录：不喜欢 👎（用于持续校准 AI 输出）" : "已取消评价"));
+          } catch (err) {
+            toast("反馈提交失败：" + err.message);
+          }
+        });
+      });
+    });
+  }
+
+  function openAdminBudgetCapModal(siteObj, onUpdated = null) {
+    if (!siteObj || STATE.user?.role !== "ADMIN") return;
+    const sid = siteObj.site_id;
+    const defCap = Number(siteObj.default_daily_budget_cap_usd ?? siteObj.daily_budget_cap_usd ?? 250);
+    const ovCap = siteObj.admin_override_budget_cap_usd != null ? Number(siteObj.admin_override_budget_cap_usd) : null;
+    const effCap = Number(siteObj.effective_budget_cap_usd ?? (ovCap != null ? ovCap : defCap));
+
+    openModal(`✏️ 修改子站预算上限 · ${siteObj.site_display_name || sid}`, `
+      <form id="form-admin-budget-cap" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="recessed-box small" style="display:flex; flex-direction:column; gap:4px;">
+          <div><strong>默认预算上限：</strong>USD ${defCap}</div>
+          <div><strong>当前主管核定上限：</strong>${ovCap != null ? `USD ${ovCap}` : "未设置（回退默认上限）"}</div>
+          <div><strong>当前生效上限：</strong><strong style="color:var(--primary);">USD ${effCap}</strong></div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>主管修改的预算上限 (USD，留空即清除覆盖)</label>
+            <input class="input mono" type="number" step="10" min="10" max="50000" name="admin_override_budget_cap_usd" value="${ovCap != null ? ovCap : ""}" placeholder="例如：320">
+          </div>
+          <div class="field">
+            <label>默认预算上限 (USD，一般无需改)</label>
+            <input class="input mono" type="number" step="10" min="10" max="50000" name="default_daily_budget_cap_usd" value="${defCap}">
+          </div>
+        </div>
+        <div class="small muted">保存后将立即失效该站今日缓存方案并按新上限重算今日 AI 推荐预算（硬锁：总推荐额 ≤ 生效上限）。</div>
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <button type="button" id="btn-reset-budget-override" class="lumi-btn lumi-btn--small">恢复默认上限</button>
+          <div class="chip-row">
+            <button type="button" id="btn-cancel-budget-cap" class="lumi-btn lumi-btn--small">取消</button>
+            <button type="submit" class="lumi-btn lumi-btn--accent">保存并立即重算方案</button>
+          </div>
+        </div>
+      </form>
+    `);
+
+    document.getElementById("btn-cancel-budget-cap")?.addEventListener("click", closeModal);
+
+    const submitCap = async (payload) => {
+      try {
+        const res = await api(`/api/admin/sites/${encodeURIComponent(sid)}/budget-cap`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        closeModal();
+        await refreshWorkbenchData();
+        const nextEff = res.site?.effective_budget_cap_usd ?? effCap;
+        toast(`✅ ${sid} 生效预算上限已更新为 USD ${nextEff}，今日投法已联动重算`);
+        if (typeof onUpdated === "function") onUpdated(res);
+      } catch (err) {
+        toast("更新预算上限失败：" + err.message);
+      }
+    };
+
+    document.getElementById("btn-reset-budget-override")?.addEventListener("click", () => {
+      submitCap({ reset_override: true });
+    });
+
+    document.getElementById("form-admin-budget-cap")?.addEventListener("submit", e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const rawOv = String(fd.get("admin_override_budget_cap_usd") || "").trim();
+      const rawDef = String(fd.get("default_daily_budget_cap_usd") || "").trim();
+      const payload = {};
+      if (rawOv) payload.admin_override_budget_cap_usd = Number(rawOv);
+      else payload.reset_override = true;
+      if (rawDef) payload.default_daily_budget_cap_usd = Number(rawDef);
+      submitCap(payload);
+    });
+  }
+
+  function renderMetricTooltipHtml(labelCn, formulaCn, tooltipCn) {
+    return `
+      <span class="metric-tip-wrap" tabindex="0">
+        <span class="metric-tip-icon" aria-label="指标说明">?</span>
+        <span class="metric-tip-pop">
+          <strong>${esc(labelCn)}</strong>
+          ${formulaCn ? `<div class="tip-formula">口径：${esc(formulaCn)}</div>` : ""}
+          <div>${esc(tooltipCn || "")}</div>
+        </span>
+      </span>
+    `;
+  }
+
+  function _detachActiveCockpitStream() {
+    if (STATE.cockpitStreamAbort) {
+      try { STATE.cockpitStreamAbort.abort(); } catch (_) {}
+      STATE.cockpitStreamAbort = null;
+    }
+  }
+
+  function _saveCockpitChatSessId(sid) {
+    try {
+      if (!STATE.user?.user_id) return;
+      const k = `adbrain_cockpit_chat_sess_${STATE.user.user_id}`;
+      if (sid) localStorage.setItem(k, sid);
+      else localStorage.removeItem(k);
+    } catch (_) {}
+  }
+
+  async function attachLiveCockpitChatStream(sessionId) {
+    if (!sessionId) return;
+    _detachActiveCockpitStream();
+    const ac = new AbortController();
+    STATE.cockpitStreamAbort = ac;
+    try {
+      const res = await fetch(`/api/review/sessions/${encodeURIComponent(sessionId)}/stream`, {
+        method: "GET",
+        credentials: "same-origin",
+        signal: ac.signal,
+      });
+      if (!res.ok || !res.body) return;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      let accMd = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const block of parts) {
+          const line = block.trim();
+          if (!line.startsWith("data: ")) continue;
+          let evt = null;
+          try { evt = JSON.parse(line.slice(6)); } catch (_) { continue; }
+          if (!evt) continue;
+          if (evt.type === "snapshot") {
+            accMd = evt.accumulated_md || "";
+            const stEl = document.getElementById("cockpit-live-stage");
+            if (stEl && evt.stage_cn) stEl.textContent = evt.stage_cn;
+            const mdBox = document.getElementById("cockpit-live-md");
+            if (mdBox && accMd) mdBox.innerHTML = renderSimpleMd(accMd);
+          } else if (evt.type === "delta") {
+            accMd += evt.text || "";
+            const mdBox = document.getElementById("cockpit-live-md");
+            const streamEl = document.getElementById("cockpit-ai-chat-stream");
+            if (mdBox) {
+              const stickBottom = _isNearScrollBottom(streamEl);
+              mdBox.innerHTML = renderSimpleMd(accMd);
+              if (streamEl && stickBottom) streamEl.scrollTop = streamEl.scrollHeight;
+            }
+          } else if (evt.type === "done" && evt.session) {
+            STATE.cockpitChatSession = evt.session;
+            _saveCockpitChatSessId(evt.session.session_id);
+          }
+        }
+      }
+      if (STATE.activeTab === "my_cockpit" && STATE.cockpitChatSession?.session_id === sessionId) {
+        const beforeEl = document.getElementById("cockpit-ai-chat-stream");
+        const prevTop = beforeEl ? beforeEl.scrollTop : null;
+        const stickBottom = _isNearScrollBottom(beforeEl);
+        renderBuyerCockpit();
+        const afterEl = document.getElementById("cockpit-ai-chat-stream");
+        if (afterEl) {
+          afterEl.scrollTop = stickBottom ? afterEl.scrollHeight : (prevTop ?? 0);
+        }
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    } finally {
+      if (STATE.cockpitStreamAbort === ac) STATE.cockpitStreamAbort = null;
+    }
+  }
+
+  async function runCockpitEmbeddedChatTurn(question, siteId) {
+    const q = String(question || "").trim();
+    if (!q) return;
+    _detachActiveCockpitStream();
+    const ac = new AbortController();
+    STATE.cockpitStreamAbort = ac;
+    const streamEl = document.getElementById("cockpit-ai-chat-stream");
+    const askInput = document.querySelector('#form-cockpit-chat input[name="question"]');
+    const submitBtn = document.querySelector('#form-cockpit-chat button[type="submit"]');
+
+    // Build compact context prefix from active 14-dim period board so AI directly references live metrics
+    const pb = STATE.cockpit?.period_board || STATE.cockpitPeriodBoard;
+    let contextNote = "";
+    if (pb && pb.summary) {
+      const s = pb.summary;
+      const mMap = {};
+      (pb.metrics_14d || []).forEach(m => { mMap[m.key] = m.value; });
+      contextNote = `[当前个人数据看板上下文：${pb.period_label_cn || ""} (${pb.window_pt || ""}) | 花费=${mMap.amount_spent || "-"}, 购买=${mMap.purchases || "-"}, CPA=${mMap.cost_per_purchase || "-"} (预警线 $${s.warning_line_cpa_usd || 0}), 实付销售额=$${s.gross_sales_usd || 0}, ROI=${s.gross_roi != null ? s.gross_roi + "x" : "—"}, LPV=${mMap.landing_page_views || "-"}, ATC=${mMap.adds_to_cart || "-"}, IC=${mMap.checkouts_initiated || "-"}, CTR(link)=${mMap.unique_outbound_ctr || "-"}, CPM=${mMap.cpm || "-"}, Frequency=${mMap.frequency || "-"}]\n用户问题：`;
+    }
+
+    if (streamEl) {
+      const emptyBox = streamEl.querySelector(".cockpit-chat-empty");
+      if (emptyBox) emptyBox.remove();
+      const uDiv = document.createElement("div");
+      uDiv.className = "msg-user";
+      uDiv.textContent = q;
+      streamEl.appendChild(uDiv);
+
+      const aiDiv = document.createElement("div");
+      aiDiv.className = "msg-ai";
+      aiDiv.innerHTML = `
+        <div class="ai-live-status" style="display:flex; align-items:center; gap:8px;">
+          <span class="ai-orbit-spinner" style="width:16px; height:16px;"></span>
+          <span id="cockpit-live-stage">正在挂载 14 维看板数据与实付订单流式分析中…</span>
+        </div>
+        <div id="cockpit-live-md" style="margin-top:6px;"></div>
+      `;
+      streamEl.appendChild(aiDiv);
+      streamEl.scrollTop = streamEl.scrollHeight;
+    }
+    if (askInput) askInput.value = "";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "分析中…";
+    }
+
+    try {
+      const useSessionId = STATE.cockpitChatSession ? STATE.cockpitChatSession.session_id : null;
+      let chatDays = 7;
+      if (STATE.cockpitRange === "month_pt") {
+        chatDays = 30;
+      } else if (STATE.cockpitRange === "today_pt") {
+        chatDays = 1;
+      } else if (STATE.cockpitRange === "yesterday_pt") {
+        chatDays = 2;
+      } else if (STATE.cockpitRange === "custom" && STATE.cockpitStartDate) {
+        const sMs = Date.parse(STATE.cockpitStartDate);
+        const eMs = Date.parse(STATE.cockpitEndDate || STATE.cockpitStartDate);
+        if (Number.isFinite(sMs) && Number.isFinite(eMs)) {
+          chatDays = Math.max(1, Math.min(90, Math.round(Math.abs(eMs - sMs) / 86400000) + 1));
+        }
+      }
+      const payload = {
+        session_id: useSessionId,
+        question: useSessionId ? q : (contextNote + q),
+        days: chatDays,
+        mode: "fast",
+        ...(siteId ? { site_ids: [siteId] } : {}),
+      };
+      const res = await fetch("/api/review/stream", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: ac.signal,
+      });
+      if (!res.ok || !res.body) throw new Error(`流式对话失败 (${res.status})`);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      let accMd = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const block of parts) {
+          const line = block.trim();
+          if (!line.startsWith("data: ")) continue;
+          let evt = null;
+          try { evt = JSON.parse(line.slice(6)); } catch (_) { continue; }
+          if (!evt) continue;
+          if (evt.type === "session_created" && evt.session) {
+            STATE.cockpitChatSession = evt.session;
+            _saveCockpitChatSessId(evt.session.session_id);
+          } else if (evt.type === "delta") {
+            accMd += evt.text || "";
+            const mdBox = document.getElementById("cockpit-live-md");
+            if (mdBox) {
+              const stickBottom = _isNearScrollBottom(streamEl);
+              mdBox.innerHTML = renderSimpleMd(accMd);
+              if (streamEl && stickBottom) streamEl.scrollTop = streamEl.scrollHeight;
+            }
+          } else if (evt.type === "error") {
+            throw new Error(evt.detail || "AI 对话中断");
+          } else if (evt.type === "done" && evt.session) {
+            STATE.cockpitChatSession = evt.session;
+            _saveCockpitChatSessId(evt.session.session_id);
+          }
+        }
+      }
+      if (STATE.activeTab === "my_cockpit") {
+        const beforeEl = document.getElementById("cockpit-ai-chat-stream");
+        const prevTop = beforeEl ? beforeEl.scrollTop : null;
+        const stickBottom = _isNearScrollBottom(beforeEl);
+        renderBuyerCockpit();
+        const afterEl = document.getElementById("cockpit-ai-chat-stream");
+        if (afterEl) {
+          afterEl.scrollTop = stickBottom ? afterEl.scrollHeight : (prevTop ?? 0);
+        }
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      toast("AI 数据分析失败：" + err.message);
+      if (STATE.activeTab === "my_cockpit") renderBuyerCockpit();
+    } finally {
+      if (STATE.cockpitStreamAbort === ac) STATE.cockpitStreamAbort = null;
+    }
+  }
+
   function renderBuyerCockpit() {
     const main = document.getElementById("app-main");
     const cp = STATE.cockpit;
     if (!cp) return;
-    const h = cp.header;
+    hideChartTooltip();
+    const h = cp.header || {};
     const sitesStr = (h.sites || []).map(s => s.site_display_name).join(" / ") || "暂未绑定站点";
+    const defaultCockpitSid = (h.sites && h.sites[0] && h.sites[0].site_id) || STATE.wb?.selected_site_id || STATE.wb?.sites?.[0]?.site_id || "";
+    const warningLineUsd = Number(h.warning_line_cpa_usd ?? h.breakeven_cpa_usd ?? cp.cpa_trend?.warning_line_cpa_usd ?? cp.cpa_trend?.breakeven_cpa_usd ?? 117);
+    const activeBuyerSites = Array.isArray(h.sites) ? h.sites : [];
+    const totalBuyerCap = activeBuyerSites.reduce((acc, s) => acc + Number(s.effective_budget_cap_usd ?? s.daily_budget_cap_usd ?? 0), 0);
 
-    // SVG Trend Chart (CPA vs Breakeven Line)
-    const pts = cp.cpa_trend.points || [];
-    const be = cp.cpa_trend.breakeven_cpa_usd || 117;
-    const maxY = Math.max(be * 1.35, ...pts.map(p => p.cpa_usd || 0), 140);
-    const w = 360, ht = 142, xL = 34, xR = 344, yT = 18, yB = 114;
-    const yPos = v => yT + (yB - yT) * (1 - Math.min(maxY, v) / maxY);
+    // Interactive SVG Trend Chart (CPA vs 预警线 · niceTicks + Crosshair + Glass Tooltip)
+    const pts = cp.cpa_trend?.points || [];
+    const be = warningLineUsd;
+    const rawMaxY = Math.max(be * 1.32, ...pts.map(p => Number(p.cpa_usd || 0)), 140);
+    const cpaScale = niceTicks(rawMaxY, 3);
+    const maxY = cpaScale.max;
+    const w = 390, ht = 166, xL = 44, xR = 374, yT = 18, yB = 132;
+    const plotW = xR - xL;
+    const plotH = yB - yT;
+    const yPos = v => yT + plotH * (1 - Math.min(maxY, Math.max(0, Number(v || 0))) / maxY);
     const beY = yPos(be).toFixed(1);
-    const dx = pts.length > 1 ? (xR - xL) / (pts.length - 1) : 1;
-    const validPts = pts.map((p, i) => ({ ...p, x: xL + i * dx, y: p.cpa_usd != null ? yPos(p.cpa_usd) : null }));
-    const poly = validPts.filter(p => p.y != null).map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const dx = pts.length > 1 ? plotW / (pts.length - 1) : 0;
+    const validPts = pts.map((p, i) => ({
+      ...p,
+      x: pts.length > 1 ? (xL + i * dx) : (xL + plotW / 2),
+      y: p.cpa_usd != null ? yPos(p.cpa_usd) : null,
+    }));
+    const pricedPts = validPts.filter(p => p.y != null);
+    const poly = pricedPts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const areaPoly = pricedPts.length > 1
+      ? `${pricedPts[0].x.toFixed(1)},${yB} ${poly} ${pricedPts[pricedPts.length - 1].x.toFixed(1)},${yB}`
+      : "";
+    const gridCpa = cpaScale.ticks.map(tk => {
+      const yy = yPos(tk).toFixed(1);
+      return `
+        <line x1="${xL}" y1="${yy}" x2="${xR}" y2="${yy}" stroke="var(--chart-grid)" stroke-dasharray="${tk === 0 ? "" : "2 3"}"/>
+        <text x="${xL - 7}" y="${(Number(yy) + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--chart-axis)" class="mono">$${Math.round(tk)}</text>
+      `;
+    }).join("");
+    const colW = pts.length > 1 ? dx : plotW;
+    const hitColsCpa = validPts.map(p => {
+      const rx = Math.max(xL, p.x - colW / 2);
+      const rw = Math.min(xR, p.x + colW / 2) - rx;
+      const isAbove = p.cpa_usd != null && p.cpa_usd > be;
+      const tipHtml = `
+        <div class="chart-tip-head"><span>${esc(p.date_pt)} 美西 PT</span><span>${p.cpa_usd != null ? (isAbove ? "高于预警线" : "健康") : "无实付单"}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">单均成本</span><span class="chart-tip-v">${p.cpa_usd != null ? "$" + Number(p.cpa_usd).toFixed(2) : "—"}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">预警线参考</span><span class="chart-tip-v">$${Math.round(be)}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">当日花费 / 实付</span><span class="chart-tip-v">$${Number(p.spend_usd || 0).toFixed(2)} · ${p.paid_orders || 0} 单</span></div>
+      `;
+      return `<rect class="chart-hit-col" x="${rx.toFixed(1)}" y="${yT}" width="${Math.max(10, rw).toFixed(1)}" height="${plotH}" data-crosshair-id="buyer-cpa-ch" data-crosshair-x="${p.x.toFixed(1)}" data-chart-tip="${esc(tipHtml)}"/>`;
+    }).join("");
     const dots = validPts.map(p => {
       if (p.y == null) {
-        return `<circle cx="${p.x.toFixed(1)}" cy="${yB - 4}" r="2.5" fill="#cbd5e1"><title>${esc(p.date_pt)} PT · 花费 $${p.spend_usd} · 0 实付单</title></circle>`;
+        return `<circle cx="${p.x.toFixed(1)}" cy="${yB - 4}" r="2.6" fill="var(--text-faint)"/>`;
       }
-      const col = p.status === "above_be" ? "#dc2626" : "#15803d";
-      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${col}"><title>${esc(p.date_pt)} PT · 花费 $${p.spend_usd} · ${p.paid_orders}单 · 单均 $${p.cpa_usd}</title></circle>`;
+      const col = p.status === "above_be" ? "var(--signal-err)" : "var(--signal-ok)";
+      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${col}" stroke="var(--bg-panel)" stroke-width="1.5"/>`;
     }).join("");
     const xLbls = validPts.filter((_, i) => i === 0 || i === validPts.length - 1 || i === Math.floor(validPts.length / 2))
-      .map(p => `<text x="${p.x.toFixed(1)}" y="131" text-anchor="middle" font-size="11" fill="#5c6a7c">${esc(p.label)}${p.cpa_usd != null ? ` ($${Math.round(p.cpa_usd)})` : ""}</text>`).join("");
+      .map(p => `<text x="${p.x.toFixed(1)}" y="150" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(p.label)}${p.cpa_usd != null ? ` ($${Math.round(p.cpa_usd)})` : ""}</text>`).join("");
 
-    // 4-step Funnel Bars
-    const funnelHtml = (cp.four_step_funnel || []).map(f => `
-      <div class="funnel-row">
-        <div class="row-between small">
-          <span style="${f.is_weakest ? "color:var(--error);font-weight:600;" : ""}">${esc(f.title_cn)}${f.is_weakest ? "（这里掉人最多）" : ""}</span>
-          <span class="num" style="${f.is_weakest ? "color:var(--error);" : ""}">${f.count != null ? `${f.count} ${esc(f.unit_cn)}（${esc(f.rate_label_cn)}）` : esc(f.rate_label_cn || "老网站暂未统计")}</span>
+    // 4-Step Stepped Conversion Funnel
+    const funnelHtml = (cp.four_step_funnel || []).map((f, idx) => `
+      <div class="funnel-step-row">
+        <div class="funnel-step-head">
+          <span class="funnel-step-name ${f.is_weakest ? "is-weak" : ""}">${esc(f.title_cn)}${f.is_weakest ? " · 掉人最多" : ""}</span>
+          <span class="funnel-step-metrics">
+            <strong class="mono">${f.count != null ? `${Number(f.count).toLocaleString()} ${esc(f.unit_cn)}` : "—"}</strong>
+            <span class="funnel-dropoff-chip ${f.is_weakest ? "is-warn" : ""}">${esc(f.rate_label_cn || "老网站暂未统计")}</span>
+          </span>
         </div>
-        <div class="funnel-track"><div class="funnel-fill ${f.is_weakest ? "warn" : ""}" style="width:${f.bar_pct}%;"></div></div>
+        <div class="funnel-track"><div class="funnel-fill ${f.is_weakest ? "warn" : (idx === 3 && (f.count || 0) > 0 ? "ok" : "")}" style="width:${f.bar_pct}%;"></div></div>
       </div>
     `).join("");
 
-    // Bottom 4-subtab body
-    let subBody = "";
-    if (STATE.cockpitSubtab === "actions") {
-      const rows = (cp.active_campaign_actions || []).map(a => {
+    // =========================================================================
+    // RED BOX 2: 14 维标准广告指标看板（与顶部时间筛选器完全统一联动）
+    // =========================================================================
+    const pb = STATE.cockpit?.period_board || STATE.cockpitPeriodBoard;
+    const m14 = pb?.metrics_14d || [];
+    const drillRows = pb?.drilldown_rows || pb?.rows || [];
+    const maxDrillSpend = Math.max(1, ...drillRows.map(d => Number(d.spend_usd || 0)));
+    const pbSummary = pb?.summary || {};
+    const periodBoardHtml = pb ? `
+      <div class="row-between small muted" style="margin:2px 0 8px; flex-wrap:wrap; gap:6px;">
+        <span>统计窗口（美西 UTC-8）：<strong class="mono" style="color:var(--text-primary);">${esc(pb.window_pt || "-")}</strong> · 实付销售额 <strong class="mono" style="color:var(--signal-ok);">$${Number(pbSummary.gross_sales_usd || 0).toLocaleString()}</strong> · Gross ROI <strong class="mono" style="color:var(--text-primary);">${pbSummary.gross_roi != null ? pbSummary.gross_roi + "x" : "—"}</strong> · 预警线 <strong class="mono">$${Math.round(Number(pbSummary.warning_line_cpa_usd || warningLineUsd))}</strong></span>
+        <span>悬停指标旁 <strong>?</strong> 查看口径与控盘防坑提示</span>
+      </div>
+      <div class="metrics-14d-grid">
+        ${m14.map(m => {
+          const isCpaOver = Boolean(m.is_over_warning_line);
+          const cardCls = (isCpaOver || m.is_alert) ? "metric-14d-card is-alert" : "metric-14d-card";
+          const valCls = isCpaOver ? "metric-14d-val cpa-alert-red" : "metric-14d-val";
+          const subCls = isCpaOver ? "metric-14d-sub cpa-alert-red" : "metric-14d-sub";
+          return `
+            <div class="${cardCls}" data-metric-key="${esc(m.key)}">
+              <div class="metric-14d-head">
+                <span class="metric-14d-name">${esc(m.label_cn)}</span>
+                ${renderMetricTooltipHtml(m.label_cn, m.formula_cn, m.tooltip_cn)}
+              </div>
+              <div class="${valCls}">${esc(m.value)}</div>
+              <div class="${subCls}">${esc(m.sub_text || "")}</div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+      ${drillRows.length ? `
+        <details style="margin-top:10px;">
+          <summary class="small" style="cursor:pointer; font-weight:600; color:var(--signal-brand);">展开区间广告明细下钻（共 ${drillRows.length} 条 · 仅聚合 DAILY_CANONICAL）▾</summary>
+          <div class="table-wrap" style="margin-top:8px; max-height:360px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>广告 / 账户</th>
+                  <th class="num-col" title="选定区间花费">花费</th>
+                  <th class="num-col" title="面板回传购买数">购买</th>
+                  <th class="num-col" title="单次购买成本（超预警线红色高亮）">CPA</th>
+                  <th class="num-col" title="广告花费回报率">ROAS</th>
+                  <th class="num-col" title="出站点击 / 落地页浏览 (加载率)">出站 / LPV</th>
+                  <th class="num-col" title="加购 / 结账">ATC / IC</th>
+                  <th class="num-col" title="链接点击率 CTR (link) / 出站单价 CPC">CTR / CPC</th>
+                  <th class="num-col" title="千次展示成本 / 频次">CPM / Freq</th>
+                  <th>质量 / 转化排名</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${drillRows.slice(0, 20).map(dr => {
+                  const spVal = Number(dr.spend_usd || 0);
+                  const spPct = Math.max(4, Math.round((spVal / maxDrillSpend) * 100));
+                  return `
+                    <tr>
+                      <td class="small">
+                        <div><strong>${esc(dr.ad_name || dr.campaign_name)}</strong></div>
+                        <div class="muted mono" translate="no">${esc(dr.ad_account_id)} · ${esc(dr.global_cr_id || "未绑码")} · ${esc(dr.country_code)}</div>
+                      </td>
+                      <td class="mono num-col">
+                        <div>$${spVal.toFixed(2)}</div>
+                        <div class="cell-share-bar ${dr.is_over_warning_line ? "is-err" : ""}"><span style="width:${spPct}%;"></span></div>
+                      </td>
+                      <td class="mono num-col">${dr.purchases || 0}</td>
+                      <td class="mono num-col ${dr.is_over_warning_line ? "cpa-alert-red" : ""}">${dr.cpa_usd != null ? "$" + dr.cpa_usd : "—"}</td>
+                      <td class="mono num-col">${dr.purchase_roas != null ? dr.purchase_roas + "x" : "—"}</td>
+                      <td class="mono num-col small">${dr.outbound_clicks || 0} / ${dr.landing_page_views || 0}${dr.lpv_load_pct != null ? ` (${dr.lpv_load_pct}%)` : ""}</td>
+                      <td class="mono num-col small">${dr.adds_to_cart || 0} / ${dr.checkouts_initiated || 0}</td>
+                      <td class="mono num-col small" title="${dr.unique_outbound_ctr_pct != null ? `唯一出站点击率 ${dr.unique_outbound_ctr_pct}%` : ""}">${dr.link_ctr_pct != null ? dr.link_ctr_pct + "%" : (dr.unique_outbound_ctr_pct != null ? dr.unique_outbound_ctr_pct + "%" : "—")} / ${dr.cost_per_outbound_click != null ? "$" + dr.cost_per_outbound_click : "—"}</td>
+                      <td class="mono num-col small">${dr.cpm_usd != null ? "$" + dr.cpm_usd : "—"} / <span class="${(dr.frequency || 0) >= 2.2 ? "cpa-alert-red" : ""}">${dr.frequency != null ? dr.frequency : "—"}</span></td>
+                      <td class="small muted">${esc(dr.quality_ranking)} / ${esc(dr.conversion_rate_ranking)}</td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      ` : `<div class="small muted" style="margin-top:8px;">当前所选看板区间暂无已导入的广告日结明细，上传 Meta CSV 报表后自动填充 14 维明细。</div>`}
+    ` : `<div class="recessed-box small muted">正在加载 14 维广告数据看板…</div>`;
+
+    // =========================================================================
+    // RED BOX 3: 三合一底部工作舱（在跑广告建议 + 日/周/月报 + 内嵌 AI 数据分析对话 + 喜欢/不喜欢反馈）
+    // =========================================================================
+    let box3Body = "";
+    const curBottomTab = STATE.cockpitBottomTab || "actions";
+    if (curBottomTab === "actions") {
+      const actionsList = cp.active_campaign_actions || [];
+      const maxActSpend = Math.max(1, ...actionsList.map(a => Number(a.spend_usd || 0)));
+      const rows = actionsList.map(a => {
         const visitSub = a.clean_visit_rate_pct == null ? "老网站暂未统计" : `打开率 ${a.clean_visit_rate_pct}%`;
+        const refId = `advice_${a.site_id || defaultCockpitSid}_${a.ad_id || a.global_cr_id || a.ad_name}`;
+        const sp = Number(a.spend_usd || 0);
+        const spPct = Math.max(4, Math.round((sp / maxActSpend) * 100));
+        const dotTone = a.pill_style === "err" ? "is-err" : (a.pill_style === "ok" ? "is-ok" : (a.pill_style === "warn" ? "is-warn" : "is-tag"));
         return `
         <tr>
-          <td><input type="checkbox" class="chk-review-ad" value="${esc(a.ad_id)}" ${STATE.selectedAdsForReview.has(a.ad_id) ? "checked" : ""}></td>
-          <td class="mono small">
+          <td><input type="checkbox" class="chk-review-ad" value="${esc(a.ad_id)}" aria-label="选中广告 ${esc(a.ad_name)}" ${STATE.selectedAdsForReview.has(a.ad_id) ? "checked" : ""}></td>
+          <td class="mono small" translate="no">
             <div>${esc(a.ad_account_id || "-")}</div>
-            ${a.ad_account_id && a.ad_account_id !== "-" ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(a.ad_account_id)}" data-site-id="${esc(a.site_id || "")}">标为已封户</button>` : ""}
           </td>
           <td>
             <div><strong>${esc(a.ad_name)}</strong> ${a.is_legacy_plus8 ? '<span class="pill-warn">旧时区户</span>' : ""}</div>
-            <div class="small muted">${esc(a.global_cr_id || "未领专属链接")} · ${esc(a.country_code)} · ${esc(visitSub)}</div>
+            <div class="small muted mono" translate="no">${esc(a.global_cr_id || "未领专属链接")} · ${esc(a.country_code)} · ${esc(visitSub)}</div>
           </td>
-          <td class="mono">$${a.spend_usd.toFixed(1)} / ${a.checkout_users}人 / ${a.paid_orders}单</td>
-          <td><span class="pill-${a.pill_style}">${esc(a.action_label_cn)}</span></td>
-          <td class="small">${esc(a.reason_cn)}</td>
+          <td class="mono num-col">
+            <div>$${sp.toFixed(1)} · ${a.checkout_users}人 · ${a.paid_orders}单</div>
+            <div class="cell-share-bar ${dotTone === "is-err" ? "is-err" : (dotTone === "is-ok" ? "is-ok" : "")}"><span style="width:${spPct}%;"></span></div>
+          </td>
+          <td><span class="status-dot-tag"><span class="status-dot ${dotTone}"></span><span class="pill-${a.pill_style}">${esc(a.action_label_cn)}</span></span></td>
+          <td class="small">
+            <div>${esc(a.reason_cn)}</div>
+            <div style="margin-top:5px;">${renderAiFeedbackBarHtml("COCKPIT_ADVICE", refId, a.site_id || defaultCockpitSid)}</div>
+          </td>
           <td>${evidenceBtnHtml(a.evidence_trace)}</td>
         </tr>
       `;
       }).join("");
       const cockpitResurrectHtml = renderDeadAccountResurrectionsHtml(cp.dead_account_resurrections || [], false);
-      subBody = `
-        <div class="row-between" style="margin-bottom:8px;">
-          <span class="small muted">这里只显示正在跑的广告（已封号的自动隐藏）；勾选后可带去【复盘】提问</span>
-          <button type="button" id="btn-send-selected-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">带选中项去复盘 →</button>
+      box3Body = `
+        <div class="row-between" style="margin-bottom:8px; flex-wrap:wrap; gap:8px;">
+          <span class="small muted">这里只显示正在跑的广告（已封号的自动隐藏）；勾选后可带去【复盘】提问，或点击每条建议下方点赞/点踩反馈</span>
+          <div class="chip-row">
+            ${renderAiFeedbackBarHtml("COCKPIT_ADVICE_BATCH", `batch_${defaultCockpitSid}_${h.window_pt || STATE.cockpitRange}`, defaultCockpitSid)}
+            <button type="button" id="btn-send-selected-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">带选中项去复盘 →</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th style="width:30px;"></th><th>广告账户</th><th>广告名称</th><th>花费 / 结账 / 成交</th><th>建议操作</th><th>原因</th><th>明细</th></tr></thead>
+            <thead><tr><th style="width:30px;"></th><th>广告账户</th><th>广告名称</th><th class="num-col">花费 / 结账 / 成交</th><th>建议操作</th><th>原因与反馈</th><th>明细</th></tr></thead>
             <tbody>${rows || '<tr><td colspan="7" class="muted">当前没有需要处理的在跑广告</td></tr>'}</tbody>
           </table>
         </div>
         ${cockpitResurrectHtml}
       `;
-    } else {
+    } else if (curBottomTab === "reports") {
+      const rKey = STATE.cockpitReportType || "daily";
       const typeMap = { daily: "DAILY", weekly: "WEEKLY", monthly: "MONTHLY" };
-      const rtype = typeMap[STATE.cockpitSubtab] || "DAILY";
-      const list = (cp.periodic_reports || {})[STATE.cockpitSubtab] || [];
+      const rtype = typeMap[rKey] || "DAILY";
+      const list = (cp.periodic_reports || {})[rKey] || [];
       const idx = Math.min(STATE.cockpitReportIdx || 0, Math.max(0, list.length - 1));
       const latest = list[idx];
+      const switcherBar = `
+        <div class="row-between" style="margin-bottom:8px; flex-wrap:wrap; gap:8px;">
+          <div class="chip-row">
+            ${[["daily", "日报"], ["weekly", "周报"], ["monthly", "月报"]].map(([k, lbl]) => `
+              <button type="button" class="lumi-chip ${rKey === k ? "is-active" : ""}" data-cp-rpt-type="${k}">${lbl}</button>
+            `).join("")}
+          </div>
+          <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-gen-rpt="${rtype}">✨ 手动生成最新${rKey === "monthly" ? "月报" : (rKey === "weekly" ? "周报" : "日报")}</button>
+        </div>
+      `;
       if (!latest) {
-        subBody = `
-          <div class="recessed-box small muted">系统正按 UTC-8 结算周期自动归档中，稍后刷新即可查看。</div>
+        box3Body = `
+          ${switcherBar}
+          <div class="recessed-box small muted">暂无已生成的${rKey === "monthly" ? "月报" : (rKey === "weekly" ? "周报" : "日报")}，需要时可点击右上角按钮手动生成。</div>
         `;
       } else {
         const acts = latest.action_commitments || [];
         const actsHtml = acts.length ? `
           <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
-            <div class="small" style="font-weight:600;">待办承诺打卡（死户封停自动豁免，不计入周报扣分）：</div>
+            <div class="small" style="font-weight:600; color:var(--text-primary);">待办承诺打卡（死户封停自动豁免）：</div>
             ${acts.map((a, aIdx) => {
               const isExempt = String(a.resolution_status || "").toUpperCase() === "EXEMPT_ASSET_DEAD";
               if (isExempt) {
                 return `
                   <div class="small muted" style="display:flex; align-items:center; gap:8px;">
-                    <span class="pill-muted">⚪ 已豁免考核</span>
+                    <span class="pill-muted">已豁免</span>
                     <span style="text-decoration:line-through;">${esc(a.text)}</span>
-                    <span class="muted">（${esc(a.exempt_reason || "账户已封停/归档，自动豁免执行考核")}）</span>
+                    <span class="muted">（${esc(a.exempt_reason || "账户已封停/归档")}）</span>
                   </div>
                 `;
               }
               return `
                 <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px;">
                   <input type="checkbox" data-rpt-id="${esc(latest.report_id)}" data-act-idx="${aIdx}" ${a.done ? "checked" : ""}>
-                  <span style="${a.done ? "text-decoration:line-through;color:var(--on-surface-variant);" : ""}">${esc(a.text)}</span>
+                  <span style="${a.done ? "text-decoration:line-through;color:var(--text-muted);" : ""}">${esc(a.text)}</span>
                 </label>
               `;
             }).join("")}
           </div>
         ` : "";
-        const badgeText = rtype === "WEEKLY"
-          ? `待办兑现率 ${latest.fulfillment_rate != null ? Math.round(latest.fulfillment_rate * 100) + "%" : "统计中"}${latest.sql_truth?.delayed_backfill_orders > 0 ? ` · 延迟回填 +${latest.sql_truth.delayed_backfill_orders} 单` : ""}`
-          : (rtype === "MONTHLY" ? (latest.digest?.monthly_grade || "自动月度归档") : "自动日切归档");
         const periodSelHtml = list.length > 1 ? `
-          <select id="sel-rpt-history" class="input" style="width:auto; padding:3px 8px; font-size:12px;">
+          <select id="sel-rpt-history" class="input" style="width:auto; padding:3px 8px; font-size:12px;" aria-label="选择历史报告账期">
             ${list.map((item, i) => `<option value="${i}" ${i === idx ? "selected" : ""}>${esc(item.period_key)}</option>`).join("")}
           </select>
         ` : "";
-        subBody = `
+        box3Body = `
+          ${switcherBar}
           <div class="recessed-box">
-            <div class="row-between">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
               <span class="sub-title">${esc(latest.title_cn)}</span>
               <div class="chip-row">
                 ${periodSelHtml}
-                <span class="pill-ok">${esc(badgeText)}</span>
                 ${evidenceBtnHtml(latest.evidence_trace)}
               </div>
             </div>
             <div style="font-size:13px; line-height:1.65;">${renderSimpleMd(latest.markdown_body)}</div>
             ${actsHtml}
+            <div class="row-between" style="margin-top:10px; padding-top:8px; border-top:1px dashed var(--border-hairline); flex-wrap:wrap; gap:8px;">
+              <span class="small muted">这份简报对你的控盘有帮助吗？</span>
+              ${renderAiFeedbackBarHtml("COCKPIT_REPORT", String(latest.report_id || `${rtype}_${latest.period_key}`), defaultCockpitSid)}
+            </div>
           </div>
         `;
       }
+    } else {
+      const chatMsgs = STATE.cockpitChatSession?.messages || [];
+      box3Body = `
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <div class="small muted">已自动挂载当前站点与上方【${esc(pb?.period_label_cn || "14 维广告看板")}】实时指标，可直接追问异常 CPA / CPM / LPV / ROAS 原因</div>
+            <div class="chip-row">
+              <button type="button" class="lumi-chip" data-cp-quick-q="请结合当前 14 维看板数据，指出最值得优先处理的前 2 个异常指标和具体止损/加预算动作">一键诊断当前 14 维异常</button>
+              <button type="button" class="lumi-chip" data-cp-quick-q="为什么当前有点击/加购但成交偏少？拆解出站点击→LPV→ATC→IC→实付哪一环掉队">拆解转化断层</button>
+              ${STATE.cockpitChatSession ? `<button type="button" id="btn-cp-chat-reset" class="lumi-btn lumi-btn--small">新对话</button>` : ""}
+            </div>
+          </div>
+          <div class="cockpit-chat-stream" id="cockpit-ai-chat-stream">
+            ${chatMsgs.length ? chatMsgs.map((m, idx) => m.sender_role === "USER" ? `
+              <div class="msg-user">${esc(String(m.content_md || "").replace(/^\[当前个人数据看板上下文：[\s\S]*?\]\n用户问题：/, ""))}</div>
+            ` : ((m.msg_status === "STREAMING" || (STATE.cockpitChatSession?.is_running && idx === chatMsgs.length - 1)) ? `
+              <div class="msg-ai">
+                <div class="ai-live-status" style="display:flex; align-items:center; gap:8px;">
+                  <span class="ai-orbit-spinner" style="width:16px; height:16px;"></span>
+                  <span id="cockpit-live-stage">${esc(STATE.cockpitChatSession?.run_stage_cn || "后台持续流式分析中…")}</span>
+                </div>
+                <div id="cockpit-live-md" style="margin-top:6px;">${m.content_md ? renderSimpleMd(m.content_md) : ""}</div>
+              </div>
+            ` : `
+              <div class="msg-ai">
+                <div>${renderSimpleMd(m.content_md)}</div>
+                <div class="row-between" style="margin-top:8px; padding-top:6px; border-top:1px dashed var(--border-hairline); flex-wrap:wrap; gap:6px;">
+                  <div>${evidenceBtnHtml(m.evidence_trace)}</div>
+                  ${renderAiFeedbackBarHtml("COCKPIT_CHAT", `${STATE.cockpitChatSession.session_id}_m${m.msg_id || m.message_id || idx}`, defaultCockpitSid)}
+                </div>
+              </div>
+            `)).join("") : `
+              <div class="cockpit-chat-empty small muted" style="text-align:center; padding:26px 12px;">
+                直接点上方快捷问题，或在下方输入任何数据问题（例如：「美区哪组 CPA 超预警线该先关？」「为什么今天 CPM 突然翻倍？」），AI 将基于上方 14 维看板实时流式拆解。
+              </div>
+            `}
+          </div>
+          <form id="form-cockpit-chat" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <input class="input" style="flex:1; min-width:220px;" name="question" placeholder="输入你想拆解的广告数据问题（自动带入当前 14 维看板上下文）…" required>
+            <button type="submit" class="lumi-btn lumi-btn--accent">发送分析</button>
+          </form>
+        </div>
+      `;
     }
 
+    const startInputVal = STATE.cockpitStartDate || h.start_date_pt || h.start_pt || "";
+    const endInputVal = STATE.cockpitEndDate || h.end_date_pt || h.end_pt || startInputVal;
+
+    // Render 5 Hero AdTech KPI Tiles (honest spend sparkline on multi-day windows, daily budget tick bar on today_pt)
+    const buyerSpendSpark = buildSparklineSvg(pts.map(p => p.spend_usd), "var(--signal-brand)", "buyerSparkSpend");
+    const kpiCardsHtml = (cp.kpis || []).map(k => {
+      const isOverWarn = Boolean(k.is_over_warning_line);
+      const rawV = Number(k.raw_value);
+      let entityDotCls = "";
+      let extraGaugeHtml = "";
+      let rightSparkHtml = "";
+      let valExtraCls = "";
+
+      if (k.key === "spend") {
+        entityDotCls = k.status === "warn" ? "is-warn" : "";
+        if (STATE.cockpitRange === "today_pt" && totalBuyerCap > 0 && Number.isFinite(rawV)) {
+          const pct = Math.min(100, (rawV / totalBuyerCap) * 100);
+          extraGaugeHtml = buildTickBarHtml(pct, k.status === "warn" ? "warn" : "brand", 100);
+        } else if (buyerSpendSpark) {
+          rightSparkHtml = buyerSpendSpark;
+        }
+      } else if (k.key === "paid_orders") {
+        entityDotCls = "is-money";
+      } else if (k.key === "gross_sales") {
+        entityDotCls = "is-money";
+      } else if (k.key === "roi") {
+        entityDotCls = k.status === "ok" ? "is-money" : (k.status === "warn" ? "is-warn" : "is-neutral");
+        if (Number.isFinite(rawV) && rawV > 0) {
+          const pct = Math.min(100, (rawV / 4.0) * 100);
+          extraGaugeHtml = buildTickBarHtml(pct, rawV >= 2.0 ? "ok" : (rawV < 1.0 ? "warn" : "brand"), 50);
+        }
+      } else if (k.key === "avg_cpa") {
+        entityDotCls = isOverWarn ? "is-err" : (k.status === "ok" ? "is-money" : "is-neutral");
+        if (isOverWarn) valExtraCls = "cpa-alert-red";
+        else if (k.status === "ok") valExtraCls = "is-ok";
+        if (Number.isFinite(rawV) && rawV > 0 && warningLineUsd > 0) {
+          const scaleMax = Math.max(warningLineUsd * 1.4, rawV * 1.05);
+          const pct = Math.min(100, (rawV / scaleMax) * 100);
+          const warnMark = Math.min(100, (warningLineUsd / scaleMax) * 100);
+          extraGaugeHtml = buildTickBarHtml(pct, isOverWarn ? "err" : "ok", warnMark);
+        }
+      }
+
+      return `
+        <div class="kpi-tile-adtech kpi-stagger ${isOverWarn ? "is-warning-alert" : ""}" data-kpi-key="${esc(k.key)}">
+          <div class="kpi-tile-head">
+            <span class="kpi-tile-label"><span class="kpi-entity-dot ${entityDotCls}"></span>${esc(k.label)}</span>
+            ${isOverWarn ? `<span class="pill-err">超预警线</span>` : ""}
+          </div>
+          <div class="kpi-tile-main">
+            <div class="kpi-tile-value ${valExtraCls}">${esc(k.value)}</div>
+            ${rightSparkHtml}
+          </div>
+          ${extraGaugeHtml}
+          <div class="kpi-sub ${isOverWarn ? "cpa-alert-red" : ""}">${esc(k.sub_text)}</div>
+        </div>
+      `;
+    }).join("");
+
     main.innerHTML = `
-      <div class="row-between">
-        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-          <div>
-            <h2 class="section-title" style="margin:0;">个人看板 · ${esc(h.display_name)}</h2>
-            <div class="small muted">${esc(sitesStr)} · 每单广告费不超过 $${Math.round(h.breakeven_cpa_usd)} 就赚钱</div>
-          </div>
-          ${STATE.user.show_onboarding_banner && !STATE.previewUserId ? `
-            <button type="button" id="btn-banner-guide" class="lumi-btn lumi-btn--tonal lumi-btn--small">📖 3 分钟新手指南</button>
-          ` : ""}
-        </div>
-        <div class="chip-row">
-          ${[["7d_pt", "近 7 天"], ["today_pt", "今天"], ["month_pt", "本月"]].map(([k, lbl]) => `
-            <button type="button" class="lumi-chip ${STATE.cockpitRange === k ? "is-active" : ""}" data-cp-range="${k}">${lbl}</button>
-          `).join("")}
-        </div>
-      </div>
-
-      <div class="kpi-grid">
-        ${(cp.kpis || []).map(k => `
-          <div class="summary-card">
-            <div class="kpi-label">${esc(k.label)}</div>
-            <div class="kpi-num">${esc(k.value)}</div>
-            <div class="kpi-sub">${esc(k.sub_text)}</div>
-          </div>
-        `).join("")}
-      </div>
-
-      <div class="bento-main-side">
-        <div class="stage-box">
-          <div class="row-between">
-            <div class="chip-row">
-              <button type="button" class="lumi-chip ${STATE.cockpitSubtab === "actions" ? "is-active" : ""}" data-subtab="actions">在跑广告建议 (${(cp.active_campaign_actions || []).length})</button>
-              <button type="button" class="lumi-chip ${STATE.cockpitSubtab === "daily" ? "is-active" : ""}" data-subtab="daily">每日总结</button>
-              <button type="button" class="lumi-chip ${STATE.cockpitSubtab === "weekly" ? "is-active" : ""}" data-subtab="weekly">每周总结</button>
-              <button type="button" class="lumi-chip ${STATE.cockpitSubtab === "monthly" ? "is-active" : ""}" data-subtab="monthly">每月总结</button>
+      <div class="view-enter" id="buyer-cockpit-root" style="display:flex; flex-direction:column; gap:14px;">
+        <!-- RED BOX 1: Command Header, Time-Range + Custom Picker, 5 Core Operating KPIs -->
+        <div class="cockpit-head-bar">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div>
+              <h1 class="cockpit-head-title">个人看板 · ${esc(h.display_name)}</h1>
+              <div class="cockpit-head-meta">
+                <span>${esc(sitesStr)}</span>
+                <span class="cockpit-meta-sep">·</span>
+                <span>单均广告费预警线：<strong class="mono">USD ${Math.round(warningLineUsd)}</strong></span>
+                <span class="cockpit-meta-sep">·</span>
+                <span class="mono">窗口 ${esc(h.window_pt || "")}</span>
+              </div>
             </div>
-            <span class="small muted">每天下午 4 点自动更新昨日数据</span>
+            ${STATE.user.show_onboarding_banner && !STATE.previewUserId ? `
+              <button type="button" id="btn-banner-guide" class="lumi-btn lumi-btn--tonal lumi-btn--small">📖 3 分钟新手指南</button>
+            ` : ""}
           </div>
-          <div>${subBody}</div>
-        </div>
 
-        <div class="bento-stack">
-          <div class="stage-box">
-            <div class="row-between">
-              <span class="sub-title">近 ${pts.length} 天每单广告费 vs 保本线 ($${Math.round(be)})</span>
-              <span class="pill-ok">${cp.cpa_trend.streak_below_breakeven_days > 0 ? `连续 ${cp.cpa_trend.streak_below_breakeven_days} 天盈利` : "按天统计"}</span>
+          <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
+            <div class="lumi-segmented-group" role="group" aria-label="时间范围快速切换">
+              ${[["today_pt", "今天"], ["yesterday_pt", "昨日"], ["7d_pt", "近 7 天"], ["month_pt", "本月"]].map(([k, lbl]) => `
+                <button type="button" class="lumi-segmented-btn ${STATE.cockpitRange === k ? "is-active" : ""}" data-cp-range="${k}" aria-pressed="${STATE.cockpitRange === k ? "true" : "false"}">${lbl}</button>
+              `).join("")}
             </div>
-            <svg class="svg-chart" viewBox="0 0 ${w} ${ht}">
-              <line x1="${xL}" y1="${beY}" x2="${xR}" y2="${beY}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4 4"/>
-              <text x="${xR - 2}" y="${Number(beY) - 5}" text-anchor="end" font-size="11" fill="#dc2626">保本线 $${be}</text>
-              <line x1="${xL}" y1="${yB}" x2="${xR}" y2="${yB}" stroke="#dce4ee"/>
-              ${poly ? `<polyline points="${poly}" fill="none" stroke="#2563eb" stroke-width="2.2"/>` : ""}
-              ${dots}
-              ${xLbls}
-            </svg>
-          </div>
-
-          <div class="stage-box">
-            <span class="sub-title">客户转化四步体检（看哪一步掉人最多）</span>
-            <div class="funnel-list">${funnelHtml}</div>
+            <span class="small muted" style="margin-left:2px;">自定义：</span>
+            <input type="date" id="inp-cp-start" class="input mono" aria-label="起始日期" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(startInputVal)}">
+            <span class="small muted">至</span>
+            <input type="date" id="inp-cp-end" class="input mono" aria-label="结束日期" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(endInputVal)}">
+            <button type="button" id="btn-cp-custom-apply" class="lumi-btn lumi-btn--tonal lumi-btn--small ${STATE.cockpitRange === "custom" ? "is-active" : ""}">查询区间</button>
           </div>
         </div>
+
+        <div class="kpi-grid-5">${kpiCardsHtml}</div>
+
+        <!-- RED BOX 2 (Left) + CPA vs 预警线 Trend & Funnel (Right) -->
+        <div class="bento-main-side">
+          <section class="stage-box" id="buyer-period-board-box">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <h2 class="sub-title">📊 14 维标准广告指标看板</h2>
+              <span class="pill-tag">${esc(pb?.period_label_cn || "已联动顶部时间窗")}</span>
+            </div>
+            <div>${periodBoardHtml}</div>
+          </section>
+
+          <div class="bento-stack">
+            <section class="stage-box">
+              <div class="row-between">
+                <h2 class="sub-title">近 ${pts.length} 天每单广告费 vs 预警线 ($${Math.round(be)})</h2>
+                <span class="pill-ok">${cp.cpa_trend?.streak_below_breakeven_days > 0 ? `连续 ${cp.cpa_trend.streak_below_breakeven_days} 天低于预警线` : "按美西日统计"}</span>
+              </div>
+              <svg class="svg-chart" viewBox="0 0 ${w} ${ht}" role="img" aria-label="每单广告费趋势与预警线对比图">
+                <defs>
+                  <linearGradient id="buyerCpaAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="var(--signal-brand)" stop-opacity="0.20"/>
+                    <stop offset="100%" stop-color="var(--signal-brand)" stop-opacity="0.01"/>
+                  </linearGradient>
+                </defs>
+                ${gridCpa}
+                <line x1="${xL}" y1="${beY}" x2="${xR}" y2="${beY}" stroke="var(--signal-err)" stroke-width="1.35" stroke-dasharray="4 3"/>
+                <text x="${xR - 2}" y="${Number(beY) - 5}" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--signal-err)" class="mono">预警线 USD ${Math.round(be)}</text>
+                ${areaPoly ? `<polygon points="${areaPoly}" fill="url(#buyerCpaAreaGrad)"/>` : ""}
+                ${poly ? `<polyline points="${poly}" fill="none" stroke="var(--signal-brand)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>` : ""}
+                <line id="buyer-cpa-ch" class="chart-crosshair" x1="0" y1="${yT}" x2="0" y2="${yB}"/>
+                ${dots}
+                ${xLbls}
+                ${hitColsCpa}
+              </svg>
+            </section>
+
+            <section class="stage-box">
+              <h2 class="sub-title">客户转化四步体检（看哪一步掉人最多）</h2>
+              <div class="funnel-step-list">${funnelHtml}</div>
+            </section>
+          </div>
+        </div>
+
+        <!-- RED BOX 3: 三合一底部工作舱（在跑广告建议 + 日/周/月报 + 内嵌 AI 数据分析对话） -->
+        <section class="stage-box" id="cockpit-bottom-cabin">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="lumi-segmented-group" role="tablist" aria-label="底部工作舱子页签">
+              <button type="button" class="lumi-segmented-btn ${curBottomTab === "actions" ? "is-active" : ""}" data-bottom-tab="actions">🚦 在跑广告建议 (${(cp.active_campaign_actions || []).length})</button>
+              <button type="button" class="lumi-segmented-btn ${curBottomTab === "reports" ? "is-active" : ""}" data-bottom-tab="reports">📋 日 / 周 / 月报</button>
+              <button type="button" class="lumi-segmented-btn ${curBottomTab === "chat" ? "is-active" : ""}" data-bottom-tab="chat">💬 AI 数据分析对话</button>
+            </div>
+            <span class="small muted">所有 AI 建议、简报与对话均支持 👍喜欢 / 👎不喜欢 反馈校准</span>
+          </div>
+          <div>${box3Body}</div>
+        </section>
       </div>
     `;
 
     const bg = document.getElementById("btn-banner-guide");
     if (bg) bg.addEventListener("click", openOnboardingDrawer);
 
+    const reloadCockpitRange = async () => {
+      const reqId = ++STATE._cockpitReqSeq;
+      const rootEl = document.getElementById("buyer-cockpit-root");
+      if (rootEl) rootEl.classList.add("is-stale-loading");
+      try {
+        const qPrev = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+        const qCustom = (STATE.cockpitRange === "custom" && STATE.cockpitStartDate)
+          ? `&start_date=${encodeURIComponent(STATE.cockpitStartDate)}&end_date=${encodeURIComponent(STATE.cockpitEndDate || STATE.cockpitStartDate)}`
+          : "";
+        const nextCp = await api(`/api/me/cockpit?range=${encodeURIComponent(STATE.cockpitRange)}${qCustom}${qPrev}`);
+        if (STATE._cockpitReqSeq !== reqId || STATE.activeTab !== "my_cockpit") return;
+        STATE.cockpit = nextCp;
+        STATE.cockpitPeriodBoard = nextCp?.period_board || null;
+        if (STATE.cockpit?.feedback_map) {
+          STATE.cockpitFeedbackMap = { ...(STATE.cockpitFeedbackMap || {}), ...STATE.cockpit.feedback_map };
+        }
+        renderBuyerCockpit();
+      } catch (err) {
+        if (rootEl) rootEl.classList.remove("is-stale-loading");
+        toast("切换统计窗口失败：" + err.message);
+      }
+    };
+
     main.querySelectorAll("[data-cp-range]").forEach(btn => {
       btn.addEventListener("click", async () => {
-        STATE.cockpitRange = btn.dataset.cpRange;
-        const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
-        STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
+        STATE.cockpitRange = btn.getAttribute("data-cp-range");
+        STATE.cockpitStartDate = "";
+        STATE.cockpitEndDate = "";
+        await reloadCockpitRange();
+      });
+    });
+
+    document.getElementById("btn-cp-custom-apply")?.addEventListener("click", async () => {
+      const sVal = document.getElementById("inp-cp-start")?.value || "";
+      const eVal = document.getElementById("inp-cp-end")?.value || sVal;
+      if (!sVal) { toast("请先选择起始日期"); return; }
+      STATE.cockpitStartDate = sVal;
+      STATE.cockpitEndDate = eVal || sVal;
+      STATE.cockpitRange = "custom";
+      await reloadCockpitRange();
+    });
+
+    main.querySelectorAll("[data-bottom-tab]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.cockpitBottomTab = btn.getAttribute("data-bottom-tab");
         renderBuyerCockpit();
       });
     });
-    main.querySelectorAll("[data-subtab]").forEach(btn => {
+
+    main.querySelectorAll("[data-cp-rpt-type]").forEach(btn => {
       btn.addEventListener("click", () => {
-        STATE.cockpitSubtab = btn.dataset.subtab;
+        STATE.cockpitReportType = btn.getAttribute("data-cp-rpt-type");
         STATE.cockpitReportIdx = 0;
         renderBuyerCockpit();
       });
     });
+
     const rptHistSel = document.getElementById("sel-rpt-history");
     if (rptHistSel) {
       rptHistSel.addEventListener("change", e => {
@@ -1396,12 +4236,14 @@
         renderBuyerCockpit();
       });
     }
+
     main.querySelectorAll(".chk-review-ad").forEach(chk => {
       chk.addEventListener("change", () => {
         if (chk.checked) STATE.selectedAdsForReview.add(chk.value);
         else STATE.selectedAdsForReview.delete(chk.value);
       });
     });
+
     const sendBtn = document.getElementById("btn-send-selected-review");
     if (sendBtn) {
       sendBtn.addEventListener("click", () => {
@@ -1410,9 +4252,30 @@
         switchTab("my_review_growth");
       });
     }
+
+    main.querySelectorAll("[data-cp-quick-q]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        runCockpitEmbeddedChatTurn(btn.getAttribute("data-cp-quick-q"), defaultCockpitSid);
+      });
+    });
+
+    document.getElementById("btn-cp-chat-reset")?.addEventListener("click", () => {
+      _detachActiveCockpitStream();
+      STATE.cockpitChatSession = null;
+      _saveCockpitChatSessId("");
+      renderBuyerCockpit();
+    });
+
+    document.getElementById("form-cockpit-chat")?.addEventListener("submit", e => {
+      e.preventDefault();
+      const q = String(new FormData(e.target).get("question") || "").trim();
+      if (q) runCockpitEmbeddedChatTurn(q, defaultCockpitSid);
+    });
+
     main.querySelectorAll("[data-gen-rpt]").forEach(btn => {
       btn.addEventListener("click", async () => {
-        const rptName = btn.dataset.genRpt === "MONTHLY" ? "月报" : (btn.dataset.genRpt === "WEEKLY" ? "周报" : "日报");
+        const genType = btn.getAttribute("data-gen-rpt");
+        const rptName = genType === "MONTHLY" ? "月报" : (genType === "WEEKLY" ? "周报" : "日报");
         try {
           await withAiLoading(btn, {
             label: `AI 生成${rptName}中`,
@@ -1426,40 +4289,45 @@
             await callAiAsync("/api/reports/generate", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ user_id: h.user_id, report_type: btn.dataset.genRpt }),
+              body: JSON.stringify({ user_id: h.user_id, report_type: genType }),
             }, `生成${rptName}`);
             toast(`✅ AI ${rptName}已按最新准账后台生成完成`);
-            const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
-            STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
+            const qPrev = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
+            const qCustom = (STATE.cockpitRange === "custom" && STATE.cockpitStartDate)
+              ? `&start_date=${encodeURIComponent(STATE.cockpitStartDate)}&end_date=${encodeURIComponent(STATE.cockpitEndDate || STATE.cockpitStartDate)}`
+              : "";
+            STATE.cockpit = await api(`/api/me/cockpit?range=${encodeURIComponent(STATE.cockpitRange)}${qCustom}${qPrev}`);
+            STATE.cockpitPeriodBoard = STATE.cockpit?.period_board || null;
             if (STATE.activeTab === tabAtStart) renderBuyerCockpit();
           });
         } catch (err) { toast(err.message); }
       });
     });
+
     main.querySelectorAll("[data-rpt-id]").forEach(chk => {
       chk.addEventListener("change", async () => {
         try {
-          await api(`/api/reports/${chk.dataset.rptId}/check-action`, {
+          await api(`/api/reports/${chk.getAttribute("data-rpt-id")}/check-action`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action_index: Number(chk.dataset.actIdx), done: chk.checked }),
+            body: JSON.stringify({ action_index: Number(chk.getAttribute("data-act-idx")), done: chk.checked }),
           });
           toast("待办打卡状态已保存");
-          const q = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
-          STATE.cockpit = await api(`/api/me/cockpit?range=${STATE.cockpitRange}${q}`);
-          renderBuyerCockpit();
+          await reloadCockpitRange();
         } catch (err) { toast(err.message); }
       });
     });
+
     main.querySelectorAll("[data-go-tab]").forEach(btn => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.goTab));
+      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-go-tab")));
     });
     main.querySelectorAll("[data-copy-txt]").forEach(btn => {
-      btn.addEventListener("click", () => copyText(btn.dataset.copyTxt, btn));
+      btn.addEventListener("click", () => copyText(btn.getAttribute("data-copy-txt"), btn));
     });
+    bindInteractiveChartLayer(main);
+    bindAiFeedbackEvents(main);
     bindBattlePlanRegenButtons(main);
     bindMarkAccountDeadButtons(main);
-    const defaultCockpitSid = STATE.wb?.selected_site_id || STATE.wb?.sites?.[0]?.site_id || "";
     bindPrescriptionAndVocEvents(main, defaultCockpitSid, () => renderBuyerCockpit());
     bindEvidenceClicks(main);
   }
@@ -1540,17 +4408,39 @@
     const allAccountsFull = STATE.wb.ad_accounts_all || allAccounts;
     const clock = STATE.wb.clock || {};
     const blueprints = STATE.wb.battle_blueprints_1600 || [];
-    const r = STATE.csvReceipt;
     const selectedUploadSiteId = (STATE.csvUploadSiteId && sites.some(s => s.site_id === STATE.csvUploadSiteId))
       ? STATE.csvUploadSiteId
       : ((sites[0] && sites[0].site_id) || "");
+    const curReceiptSid = STATE.csvReceipt?.upload_joint_diagnosis?.site_id || STATE.csvReceipt?.site_id || "";
+    if (!STATE.csvReceipt || (selectedUploadSiteId && curReceiptSid && curReceiptSid !== selectedUploadSiteId)) {
+      hydratePersistedUploadDiagnosis(selectedUploadSiteId);
+    }
+    const r = STATE.csvReceipt;
     const selSiteObj = sites.find(s => s.site_id === selectedUploadSiteId) || {};
     const defaultAttrMode = String(selSiteObj.site_status || "").toUpperCase() === "RETIRED_LEGACY" ? "LEGACY_UNBOUND" : "BOUND_VERIFIED";
 
+    const operableAccountsAll = allAccountsFull.filter(isOperableAdAccount);
+    const acctNameMap = {};
+    allAccountsFull.forEach(a => {
+      if (a && a.ad_account_id) acctNameMap[a.ad_account_id] = a.account_name || a.ad_account_id;
+    });
+    const displayAcctName = rawId => {
+      const s = String(rawId || "").trim();
+      if (!s) return "-";
+      return s.split(/\s*\/\s*/).map(tok => acctNameMap[tok] || tok).join(" / ");
+    };
+
     const renderAcctOpts = sid => {
-      const list = allAccountsFull.filter(a => a.site_id === sid);
-      return `<option value="">自动按表内/文件名识别${list.length ? `（本站已登记 ${list.length} 个账户）` : ""}</option>` +
-        list.map(a => `<option value="${esc(a.ad_account_id)}" data-operable="${a.account_is_operable === false ? "0" : "1"}">${esc(a.ad_account_id)} · ${esc(a.account_status_cn || a.account_status || "ACTIVE")} (${esc(a.account_timezone || "UTC-8")})</option>`).join("");
+      const list = getOperableAdAccountsForSite(sid);
+      if (!list.length) {
+        return `<option value="">暂无可用在投广告账户 — 请点右上角「+ 手动添加账户」</option>`;
+      }
+      const preferred = STATE.selectedCsvAdAccountId;
+      return `<option value="">请选择具体广告账户（必选）…</option>` +
+        list.map((a, idx) => {
+          const isSel = preferred ? (a.ad_account_id === preferred) : (list.length === 1 && idx === 0);
+          return `<option value="${esc(a.ad_account_id)}" data-operable="1" ${isSel ? "selected" : ""}>${esc(formatAdAccountOptionLabel(a))}</option>`;
+        }).join("");
     };
 
     const renderSiteActionPlan = bp => {
@@ -1580,6 +4470,14 @@
       const prUsd = Number(bp.feeder_pr_abo_usd || 0);
       const rationaleTxt = aiPlan.dual_layer_rationale_cn || bp.structure_decision_reason_cn || "";
 
+      const siteMetaObj = sites.find(s => s.site_id === bp.site_id) || {};
+      const defaultCapUsd = Number(bp.default_daily_budget_cap_usd ?? siteMetaObj.default_daily_budget_cap_usd ?? bp.daily_budget_cap_usd ?? 250);
+      const overrideCapUsd = (bp.admin_override_budget_cap_usd != null)
+        ? Number(bp.admin_override_budget_cap_usd)
+        : (siteMetaObj.admin_override_budget_cap_usd != null ? Number(siteMetaObj.admin_override_budget_cap_usd) : null);
+      const effectiveCapUsd = Number(bp.effective_budget_cap_usd ?? bp.daily_budget_cap_usd ?? (overrideCapUsd != null ? overrideCapUsd : defaultCapUsd));
+      const isAdminUser = STATE.user?.role === "ADMIN";
+
       return `
         <div class="stage-box" style="gap:12px;">
           <div class="row-between" style="flex-wrap:wrap; gap:8px;">
@@ -1587,12 +4485,17 @@
               <h2 class="section-title" style="margin:0;">📊 ${esc(bp.site_display_name)} · 今日预算与建组</h2>
               <span class="${isLiveAiPlan ? "pill-ok" : "pill-tag"}">今日方案</span>
             </div>
-            <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-regen-battle-plan="${esc(bp.site_id)}">🔄 重新生成</button>
+            <div class="chip-row">
+              ${isAdminUser ? `<button type="button" class="lumi-btn lumi-btn--small" data-admin-edit-cap="${esc(bp.site_id)}">✏️ 修改预算上限</button>` : ""}
+              <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-regen-battle-plan="${esc(bp.site_id)}">🔄 重新生成</button>
+            </div>
           </div>
 
           <div class="row-between" style="flex-wrap:wrap; gap:8px;">
             <div class="chip-row small" style="flex-wrap:wrap; gap:6px;">
-              <span class="pill-warn">今日共投 <strong>$${bp.recommended_total_usd}</strong>（上限 $${bp.daily_budget_cap_usd}）</span>
+              <span class="pill-warn">今日共投 <strong>$${bp.recommended_total_usd}</strong>（生效上限 USD ${effectiveCapUsd}）</span>
+              <span class="pill-muted">默认预算上限：USD ${defaultCapUsd}</span>
+              <span class="${overrideCapUsd != null ? "pill-ok" : "pill-tag"}">主管核定上限：${overrideCapUsd != null ? `USD ${overrideCapUsd}` : "未覆盖（沿用默认）"}</span>
               ${mainUsd > 0 ? `<span class="pill-ok">主力广告 <strong>$${mainUsd}</strong></span>` : ""}
               ${protUsd > 0 ? `<span class="pill-muted">观察期广告 <strong>$${protUsd}</strong></span>` : ""}
               ${usUsd > 0 ? `<span class="pill-ok">美国 ${usRowsCnt || bp.new_abo_adsets_to_create || 0} 组共 <strong>$${usUsd}</strong></span>` : ""}
@@ -1668,7 +4571,12 @@
                 </tbody>
               </table>
             </div>
-          ` : ""}
+          ` : `
+            <div class="recessed-box small" style="padding:10px 12px; display:flex; align-items:center; gap:8px;">
+              <span class="pill-ok">✅ 今日无需新建组</span>
+              <span class="muted">当前在跑保护期广告已占满预算（$${protUsd} / 生效上限 USD ${effectiveCapUsd}），专心盯好下方在跑组即可。</span>
+            </div>
+          `}
 
           <!-- Facebook 后台设置防错核对（默认收起） -->
           <details class="recessed-box small" style="padding:8px 12px;">
@@ -1708,10 +4616,7 @@
                     ${pauseList.map(x => `
                       <tr>
                         <td><span class="pill-err">🛑 立即关停</span></td>
-                        <td class="mono small">
-                          <div>${esc(x.ad_account_id || "-")}</div>
-                          ${x.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(x.ad_account_id)}" data-site-id="${esc(bp.site_id)}">标为封户</button>` : ""}
-                        </td>
+                        <td class="mono small">${esc(displayAcctName(x.ad_account_id))}</td>
                         <td><strong>${esc(x.ad_name)}</strong>${x.global_cr_id ? ` <span class="muted mono">(${esc(x.global_cr_id)})</span>` : ""}</td>
                         <td class="mono">$${Number(x.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">花钱不出单，关掉省预算</td>
@@ -1720,10 +4625,7 @@
                     ${scaleList.map(w => `
                       <tr>
                         <td><span class="pill-ok">🚀 表现好·稳跑</span></td>
-                        <td class="mono small">
-                          <div>${esc(w.ad_account_id || "-")}</div>
-                          ${w.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(w.ad_account_id)}" data-site-id="${esc(bp.site_id)}">标为封户</button>` : ""}
-                        </td>
+                        <td class="mono small">${esc(displayAcctName(w.ad_account_id))}</td>
                         <td><strong>${esc(w.global_cr_id)}</strong></td>
                         <td class="mono">$${Number(w.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">${w.paid_orders_cnt > 0 ? `已成交 ${w.paid_orders_cnt} 单（每单 $${w.realized_cpa_usd ?? "-"}）` : `进站意向良好`} · 主力预算 <strong>$${bp.main_cbo_70pct_usd}/天</strong></td>
@@ -1732,19 +4634,16 @@
                     ${overCapList.map(c => `
                       <tr>
                         <td><span class="pill-warn">⚠️ 成本偏贵</span></td>
-                        <td class="mono small">
-                          <div>${esc(c.ad_account_id || "-")}</div>
-                          ${c.ad_account_id ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" style="padding:2px 6px; font-size:11px; margin-top:3px;" data-mark-acct-dead="${esc(c.ad_account_id)}" data-site-id="${esc(bp.site_id)}">标为封户</button>` : ""}
-                        </td>
+                        <td class="mono small">${esc(displayAcctName(c.ad_account_id))}</td>
                         <td><strong>${esc(c.global_cr_id)}</strong></td>
                         <td class="mono">$${Number(c.spend_usd || 0).toFixed(2)}</td>
-                        <td class="small">每单超保本线，先降预算别加钱</td>
+                        <td class="small">每单超预警线，先降预算别加钱</td>
                       </tr>
                     `).join("")}
                     ${holdTechList.map(h => `
                       <tr>
                         <td><span class="pill-warn">⚡ 先查网页</span></td>
-                        <td class="mono small">${esc(h.ad_account_id || "-")}</td>
+                        <td class="mono small">${esc(displayAcctName(h.ad_account_id))}</td>
                         <td><strong>${esc(h.ad_name)}</strong></td>
                         <td class="mono">$${Number(h.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">网页打开率仅 ${h.clean_visit_rate_pct}%，先找技术看测速</td>
@@ -1752,17 +4651,17 @@
                     `).join("")}
                     ${protectedList.map(p => `
                       <tr>
-                        <td><span class="pill-tag">🛡️ 刚上新·别动</span></td>
-                        <td class="mono small">${esc(p.ad_account_id || "-")}</td>
-                        <td><strong>${esc(p.global_cr_id)}</strong></td>
+                        <td><span class="pill-tag">${esc(p.verdict_badge_cn || "🛡️ 刚上新·别动")}</span></td>
+                        <td class="mono small">${esc(displayAcctName(p.ad_account_id))}</td>
+                        <td><strong>${esc(p.global_cr_id)}</strong>${p.daily_budget_usd ? ` <span class="pill-muted mono">日预算 $${Number(p.daily_budget_usd).toFixed(0)}</span>` : ""}</td>
                         <td class="mono">$${Number(p.spend_usd || 0).toFixed(2)}</td>
-                        <td class="small">刚跑不满 2 天，耐心等数据稳定</td>
+                        <td class="small">${Number(p.spend_usd || 0) <= 0 ? "已在跑待起量，48h 内先别改预算" : "刚跑不满 2 天，耐心等数据稳定"}</td>
                       </tr>
                     `).join("")}
                     ${unboundList.slice(0, 5).map(u => `
                       <tr>
                         <td><span class="pill-muted">🔗 补领编号</span></td>
-                        <td class="mono small">${esc(u.ad_account_id || "-")}</td>
+                        <td class="mono small">${esc(displayAcctName(u.ad_account_id))}</td>
                         <td><strong>${esc(u.ad_name)}</strong></td>
                         <td class="mono">$${Number(u.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">广告名缺 C 编号，去【生成投放链接】归位</td>
@@ -1804,18 +4703,31 @@
                 <select class="input" name="site_id" id="sel-task-site-id">${sites.map(s => `<option value="${esc(s.site_id)}" data-site-status="${esc(s.site_status || "ACTIVE")}" ${s.site_id === selectedUploadSiteId ? "selected" : ""}>${esc(s.site_display_name)}${s.site_status === "RETIRED_LEGACY" ? " (老站)" : ""}</option>`).join("")}</select>
               </div>
               <div class="field">
-                <label>选择从 Facebook 导出的表格（CSV / Excel）*</label>
-                <input class="input" type="file" name="file" id="inp-task-csv-file" accept=".csv,.xlsx,.tsv" required>
+                <div class="row-between" style="gap:6px; flex-wrap:wrap;">
+                  <label>选择具体广告账户（必选）*</label>
+                  <div class="chip-row" style="gap:4px;">
+                    <button type="button" id="btn-manual-add-account" class="lumi-btn lumi-btn--accent lumi-btn--small" style="padding:2px 9px; font-size:11.5px;">+ 手动添加账户</button>
+                    <button type="button" id="btn-manage-ad-accounts" class="lumi-btn lumi-btn--tonal lumi-btn--small" style="padding:2px 9px; font-size:11.5px;">管理账户</button>
+                  </div>
+                </div>
+                <select class="input" name="ad_account_id" id="sel-task-ad-account-id" required>${renderAcctOpts(selectedUploadSiteId)}</select>
               </div>
-              <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:38px;">上传并更新今日方案</button>
+              <div class="field">
+                <label>选择从 Facebook 导出的表格（CSV / Excel）*</label>
+                <div class="csv-file-row">
+                  <input class="input" type="file" name="file" id="inp-task-csv-file" accept=".csv,.xlsx,.tsv" required>
+                  <button type="button" id="btn-csv-fields-guide" class="lumi-btn lumi-btn--tonal lumi-btn--small csv-guide-btn" title="查看 Meta 广告后台导出报表所需字段的多语言搜索关键词（中 / 英 / 越南语）">📋 字段搜索词</button>
+                </div>
+              </div>
+              <label class="small" style="display:flex; align-items:center; gap:6px; cursor:pointer; color:var(--on-surface-variant);">
+                <input type="checkbox" name="sync_store_bridge" value="1" checked>
+                同时拉取该站独立站最新订单与访客真值（Meta × 独立站联合分析）
+              </label>
+              <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:38px;">上传并生成联合 AI 研判</button>
 
               <details class="small">
                 <summary style="cursor:pointer; color:var(--on-surface-variant); font-weight:500;">⚙️ 高级选项（默认不用改）</summary>
                 <div class="task-csv-grid" style="margin-top:8px;">
-                  <div class="field">
-                    <label>指定广告户（可选）</label>
-                    <select class="input" name="ad_account_id" id="sel-task-ad-account-id">${renderAcctOpts(selectedUploadSiteId)}</select>
-                  </div>
                   <div class="field">
                     <label>报表类型</label>
                     <select class="input" name="snapshot_kind">
@@ -1840,6 +4752,10 @@
                     </select>
                   </div>
                 </div>
+                <label class="small" style="display:flex; align-items:center; gap:6px; cursor:pointer; margin-top:8px; color:var(--signal-warn);">
+                  <input type="checkbox" name="allow_incomplete_columns" value="1">
+                  临时放行精简/广告组默认表（今日应急先传；后续换广告层全表导入同日会自动覆盖去重）
+                </label>
               </details>
             </form>
 
@@ -1857,7 +4773,7 @@
                     <button type="submit" class="lumi-btn lumi-btn--small">导入离线包</button>
                   </form>
                 </div>
-                ${allAccountsFull.length ? `
+                ${operableAccountsAll.length ? `
                   <div class="recessed-box" style="gap:6px;">
                     <div class="row-between" style="flex-wrap:wrap; gap:6px;">
                       <strong>批量归档已停用/封禁账户</strong>
@@ -1867,7 +4783,7 @@
                       </div>
                     </div>
                     <div class="chip-row">
-                      ${allAccountsFull.map(a => `
+                      ${operableAccountsAll.map(a => `
                         <label class="pill-tag mono" style="cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
                           <input type="checkbox" class="chk-buyer-acct-batch" value="${esc(a.ad_account_id)}">
                           ${esc(a.ad_account_id)} (${esc(a.account_status_cn || a.account_status)})
@@ -1879,12 +4795,20 @@
               </div>
             </details>
 
-            ${r ? `
+            ${r && !r.restored_from_db ? `
               <div class="proposal-box small" style="margin-top:2px; padding:8px 10px;">
-                <div class="row-between">
+                <div class="row-between" style="flex-wrap:wrap; gap:6px;">
                   <strong>✅ 上传成功：导入 ${r.inserted_rows} 条广告数据</strong>
-                  <span class="pill-ok">匹配 ${r.matched_creatives_count} 张图</span>
+                  <div class="chip-row">
+                    <span class="pill-ok">匹配 ${r.matched_creatives_count} 张图</span>
+                    ${r.store_bridge_sync ? `<span class="${r.store_bridge_sync.ok ? "pill-ok" : "pill-warn"}">${r.store_bridge_sync.ok ? `已同步独立站 ${r.store_bridge_sync.orders_ingested || 0} 笔单` : "独立站同步未连通"}</span>` : ""}
+                  </div>
                 </div>
+                ${Array.isArray(r.missing_recommended_columns) && r.missing_recommended_columns.length ? `
+                  <div class="small" style="margin-top:6px; color:var(--signal-warn);">
+                    ⚠️ 本表缺少部分推荐列（不影响已导入数据，建议在 Meta 自定义列预设里补勾）：${esc(r.missing_recommended_columns.join("、"))}
+                  </div>
+                ` : ""}
               </div>
             ` : ""}
           </div>
@@ -1893,18 +4817,15 @@
         </div>
       </div>
 
+      ${r?.upload_joint_diagnosis ? renderPostUploadJointDiagnosisCardHtml(r.upload_joint_diagnosis, r) : ""}
+
       ${renderPrescriptionCardsHtml(selectedUploadSiteId)}
     `;
 
     document.getElementById("sel-task-site-id")?.addEventListener("change", e => {
       STATE.csvUploadSiteId = e.target.value;
-      const acctSel = document.getElementById("sel-task-ad-account-id");
-      if (acctSel) acctSel.innerHTML = renderAcctOpts(e.target.value);
-      const sObj = sites.find(s => s.site_id === e.target.value);
-      const attrSel = document.getElementById("sel-task-attr-mode");
-      if (attrSel && String(sObj?.site_status || "").toUpperCase() === "RETIRED_LEGACY") {
-        attrSel.value = "LEGACY_UNBOUND";
-      }
+      hydratePersistedUploadDiagnosis(e.target.value);
+      renderBuyerTodayTasks();
     });
 
     document.getElementById("sel-task-ad-account-id")?.addEventListener("change", e => {
@@ -1956,6 +4877,31 @@
       } catch (err) { toast(err.message); }
     });
 
+    main.querySelectorAll("[data-admin-edit-cap]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const sid = btn.dataset.adminEditCap;
+        const sObj = sites.find(x => x.site_id === sid);
+        if (sObj) openAdminBudgetCapModal(sObj, () => renderBuyerTodayTasks());
+      });
+    });
+
+    document.getElementById("btn-manual-add-account")?.addEventListener("click", () => {
+      const sid = document.getElementById("sel-task-site-id")?.value || selectedUploadSiteId;
+      openManualAdAccountModal(sid, null, newId => {
+        if (newId) STATE.selectedCsvAdAccountId = newId;
+        renderBuyerTodayTasks();
+      });
+    });
+
+    document.getElementById("btn-manage-ad-accounts")?.addEventListener("click", () => {
+      const sid = document.getElementById("sel-task-site-id")?.value || selectedUploadSiteId;
+      openManageAdAccountsModal(sid, () => renderBuyerTodayTasks());
+    });
+
+    document.getElementById("btn-csv-fields-guide")?.addEventListener("click", () => {
+      openMetaCsvFieldsGuideModal();
+    });
+
     main.querySelectorAll("[data-go-tab]").forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.goTab));
     });
@@ -1969,13 +4915,41 @@
     document.getElementById("form-csv-upload").addEventListener("submit", async e => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const chosenAcct = String(fd.get("ad_account_id") || "").trim();
+      if (!chosenAcct) {
+        toast("请先选择具体的广告账户（必选）后再上传 CSV 报表");
+        document.getElementById("sel-task-ad-account-id")?.focus();
+        return;
+      }
+      const subBtn = e.target.querySelector('button[type="submit"]');
       try {
-        const res = await api("/api/csv/upload", { method: "POST", body: fd });
-        STATE.csvReceipt = res;
-        await refreshWorkbenchData();
-        toast(`导入成功：${res.inserted_rows} 条记录，下方开关与今日上新方案已更新`);
-        renderBuyerTodayTasks();
+        await withAiLoading(subBtn, {
+          label: "导入并对账中",
+          stages: ["正在解析 Meta 报表并联合对账独立站订单与访客真值…"],
+        }, async () => {
+          const res = await api("/api/csv/upload", { method: "POST", body: fd });
+          const uploadedSid = res?.upload_joint_diagnosis?.site_id || String(fd.get("site_id") || "");
+          if (uploadedSid) STATE.csvUploadSiteId = uploadedSid;
+          STATE.csvReceipt = { ...res, site_id: uploadedSid, restored_from_db: false, persisted_updated_at: new Date().toISOString() };
+          STATE.csvAiVerdict = null;
+          STATE.csvAiLoading = true;
+          await refreshWorkbenchData();
+          toast(`导入成功（账户 ${chosenAcct}）：${res.inserted_rows} 条记录，正在生成 Meta × 独立站 AI 联合研判…`);
+          renderBuyerTodayTasks();
+          triggerPostUploadAiVerdict(STATE.csvReceipt);
+        });
       } catch (err) { toast("导入失败：" + err.message); }
+    });
+
+    document.getElementById("btn-csv-ai-rerun")?.addEventListener("click", () => {
+      if (STATE.csvReceipt) triggerPostUploadAiVerdict(STATE.csvReceipt);
+    });
+    document.getElementById("btn-csv-to-review")?.addEventListener("click", async () => {
+      const diag = STATE.csvReceipt?.upload_joint_diagnosis;
+      if (diag) {
+        STATE.pendingReviewQuestion = `请基于刚上传的【${diag.site_display_name}（${diag.date_range_pt}）】Meta 广告数据（花费 $${diag.meta_summary?.spend_usd || 0}、CTR ${diag.meta_summary?.ctr_pct || 0}%）与独立站真值（实付 ${diag.store_summary?.store_paid_orders || 0} 单、CAPI 差值 ${diag.store_summary?.capi_gap_orders || 0}），逐条拆解哪条计划该止损、哪条该保留观察、下一轮素材该怎么改？`;
+      }
+      await switchTab(STATE.user?.role === "ADMIN" ? "review_rules" : "my_review_growth");
     });
 
     document.getElementById("btn-pull-store-bridge")?.addEventListener("click", async () => {
@@ -2008,6 +4982,142 @@
     });
   }
 
+  async function triggerPostUploadAiVerdict(receipt) {
+    const diag = receipt?.upload_joint_diagnosis;
+    if (!diag?.site_id) return;
+    STATE.csvAiLoading = true;
+    const bodyEl = document.getElementById("box-csv-ai-verdict");
+    if (bodyEl) {
+      bodyEl.innerHTML = `<div class="ai-skeleton-card"><div class="ai-skeleton-line w-40"></div><div class="ai-skeleton-line w-95"></div><div class="ai-skeleton-line w-65"></div></div>`;
+    }
+    try {
+      const out = await api("/api/csv/upload-ai-diagnosis", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          site_id: diag.site_id,
+          batch_id: receipt.batch_id || "",
+          settlement_dates_pt: receipt.settlement_dates_pt || [],
+        }),
+      });
+      STATE.csvAiVerdict = out;
+      const nowIso = new Date().toISOString();
+      if (STATE.csvReceipt) STATE.csvReceipt.persisted_updated_at = nowIso;
+      if (!STATE.persistedUploadDiagnoses) STATE.persistedUploadDiagnoses = {};
+      STATE.persistedUploadDiagnoses[diag.site_id] = {
+        ...(STATE.persistedUploadDiagnoses[diag.site_id] || {}),
+        site_id: diag.site_id,
+        batch_id: receipt.batch_id || "",
+        settlement_dates_pt: receipt.settlement_dates_pt || [],
+        upload_joint_diagnosis: diag,
+        ai_verdict: out,
+        updated_at: nowIso,
+      };
+    } catch (err) {
+      STATE.csvAiVerdict = { ok: false, verdict_md: `AI 研判暂时不可用：${err.message}` };
+    } finally {
+      STATE.csvAiLoading = false;
+      const box = document.getElementById("box-csv-ai-verdict");
+      if (box && STATE.csvAiVerdict) {
+        box.innerHTML = `
+          <div class="small" style="line-height:1.68;">${renderSimpleMd(STATE.csvAiVerdict.verdict_md || "")}</div>
+          <div class="small muted" style="margin-top:6px;">${STATE.csvAiVerdict.ai_powered ? `🤖 模型：${esc(STATE.csvAiVerdict.model_used || "LLM")}` : "📐 规则引擎联合研判"} · 已持久化保存</div>
+        `;
+      }
+    }
+  }
+
+  function renderPostUploadJointDiagnosisCardHtml(diag, receiptMeta) {
+    const ms = diag.meta_summary || {};
+    const ss = diag.store_summary || {};
+    const f = diag.overall_fault || {};
+    const rows = diag.ad_diagnostics || [];
+    const tierA = ss.tier_a || {};
+    const tierS = ss.tier_s || {};
+    const tcAlerts = ss.tier_c_tech_alerts || [];
+    const faultCls = f.fault_stage_code === "HEALTHY_SCALING" ? "pill-ok" : (f.fault_stage_code === "CASHIER_DROP_SHIELD" || f.fault_stage_code === "WARMING_OBSERVE" ? "pill-warn" : "pill-err");
+    const aiV = STATE.csvAiVerdict;
+    const savedAt = _fmtShortLocalDateTime(receiptMeta?.persisted_updated_at);
+
+    return `
+      <div class="stage-box" style="margin-top:14px; border:1px solid #93c5fd;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div class="chip-row">
+            <h2 class="section-title" style="margin:0;">📊 本次上传 · Meta × 独立站联合体检与 AI 研判</h2>
+            <span class="pill-tag">${esc(diag.site_display_name)} · ${esc(diag.date_range_pt)}</span>
+            <span class="${faultCls}">${esc(f.fault_stage_cn || "联合体检")}</span>
+            ${savedAt ? `<span class="pill-ok" title="已持久化写入数据库，刷新页面或重新登录后自动恢复">💾 已存档 · ${esc(savedAt)}</span>` : ""}
+          </div>
+          <div class="chip-row">
+            <button type="button" id="btn-csv-ai-rerun" class="lumi-btn lumi-btn--small">🔄 刷新 AI 研判</button>
+            <button type="button" id="btn-csv-to-review" class="lumi-btn lumi-btn--accent lumi-btn--small">带着这批数据去深度复盘 →</button>
+          </div>
+        </div>
+
+        ${diag.attribution_warning_cn ? `<div class="banner-info small">${esc(diag.attribution_warning_cn)}</div>` : ""}
+        ${tcAlerts.length ? tcAlerts.map(a => `<div class="banner-err small">${esc(a.message_cn)}</div>`).join("") : ""}
+
+        <div class="pen8d-kv-grid" style="margin-top:4px;">
+          <div class="pen8d-kv-cell">
+            <div class="k">Meta 前端（${ms.ads_count || 0} 条 · 精确归因 ${ms.bound_verified_count || 0}）</div>
+            <div class="v mono">花费 $${Number(ms.spend_usd || 0).toFixed(2)} · CPM $${Number(ms.cpm_usd || 0).toFixed(1)} · CTR ${Number(ms.ctr_pct || 0).toFixed(2)}%</div>
+          </div>
+          <div class="pen8d-kv-cell">
+            <div class="k">独立站真实访客质量</div>
+            <div class="v mono">${ss.visitors_source_mode !== "EMPTY" ? `真实访客 ${tierS.clean_visit_ratio_pct ?? 0}% · 高端设备 ${tierA.flagship_device_pct ?? 0}%${ss.visitors_total_n ? ` · 共 ${ss.visitors_total_n} 人` : ""}` : "待新探针 ?cr= 产生实流量"}</div>
+          </div>
+          <div class="pen8d-kv-cell">
+            <div class="k">独立站后端成交 & 收银台付款率</div>
+            <div class="v mono">实付 ${ss.store_paid_orders || 0} 单 ($${Number(ss.store_paid_revenue_usd || 0).toFixed(0)}) · 未付 ${ss.store_unpaid_checkouts || 0} 笔${ss.cashier_pay_rate_pct != null ? ` · 付款率 ${ss.cashier_pay_rate_pct}%` : ""}</div>
+          </div>
+          <div class="pen8d-kv-cell">
+            <div class="k">CAPI 回传差值（站内实付 − Meta 面板）</div>
+            <div class="v mono">${(ss.capi_gap_orders || 0) >= 3 ? `<span style="color:var(--error);">漏传 +${ss.capi_gap_orders} 单</span>` : `${(ss.capi_gap_orders || 0) >= 0 ? "+" : ""}${ss.capi_gap_orders || 0} 单（正常）`}</div>
+          </div>
+        </div>
+
+        <div class="recessed-box" style="margin-top:8px; border-left:4px solid #2563eb; background:#f8fbff;">
+          <div class="row-between" style="margin-bottom:6px;">
+            <strong>🤖 AI 联合研判结论（结合 Meta 报表 + 独立站订单与访客明细）</strong>
+            <span class="small muted">单均预警线 $${Number(diag.breakeven_cpa_usd || 100).toFixed(0)}/单</span>
+          </div>
+          <div id="box-csv-ai-verdict">
+            ${STATE.csvAiLoading
+              ? `<div class="ai-skeleton-card"><div class="ai-skeleton-line w-40"></div><div class="ai-skeleton-line w-95"></div><div class="ai-skeleton-line w-65"></div></div>`
+              : (aiV
+                ? `<div class="small" style="line-height:1.68;">${renderSimpleMd(aiV.verdict_md || "")}</div><div class="small muted" style="margin-top:6px;">${aiV.ai_powered ? `🤖 模型：${esc(aiV.model_used || "LLM")}` : "📐 规则引擎联合研判"} · 已持久化保存</div>`
+                : `<div class="small muted">${esc(f.fault_stage_detail_cn || "")}</div>`)}
+          </div>
+        </div>
+
+        ${rows.length ? `
+          <details class="small" open style="margin-top:8px;">
+            <summary style="cursor:pointer; font-weight:600; color:var(--primary);">📋 逐计划 4 段式联合体检明细（前 ${rows.length} 条）</summary>
+            <div class="table-wrap" style="margin-top:6px;">
+              <table class="data-table">
+                <thead><tr><th>计划 / 素材</th><th>Meta 前端</th><th>独立站中后端</th><th>4段故障定位</th><th>下一步动作</th></tr></thead>
+                <tbody>
+                  ${rows.map(rw => `
+                    <tr>
+                      <td>
+                        <div class="small"><strong>${esc(String(rw.ad_name || "-").slice(0, 38))}</strong></div>
+                        <div class="small muted mono">${esc(rw.global_cr_id || "未绑探针")} · ${rw.attribution_mode === "BOUND_VERIFIED" ? "精确归因" : "老站未绑"}</div>
+                      </td>
+                      <td class="mono small">$${Number(rw.spend_usd || 0).toFixed(2)} · CPM $${Number(rw.cpm_usd || 0).toFixed(1)} · CTR ${Number(rw.ctr_pct || 0).toFixed(2)}% · 频次 ${Number(rw.frequency || 0).toFixed(1)}</td>
+                      <td class="mono small">访客 ${rw.clean_visits ?? 0} · 结账 ${rw.checkouts ?? 0} · 实付 <strong>${rw.paid_orders ?? 0}</strong></td>
+                      <td><span class="${rw.fault_stage_code === "HEALTHY_SCALING" ? "pill-ok" : (rw.fault_stage_code === "CASHIER_DROP_SHIELD" || rw.fault_stage_code === "WARMING_OBSERVE" ? "pill-warn" : "pill-err")}">${esc(rw.fault_stage_cn)}</span></td>
+                      <td class="small">${esc(rw.next_action_cn)}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        ` : ""}
+      </div>
+    `;
+  }
+
   // =========================================================================
   // BUYER & ADMIN TAB: 素材解析与改优（并排对标外部素材库真图 · 对错清单 · AI 改图提示词）
   // =========================================================================
@@ -2025,13 +5135,110 @@
   function renderCreativeLab() {
     const main = document.getElementById("app-main");
     const sites = STATE.wb.sites || [];
-    const crs = (STATE.wb.creatives_vault || []).filter(c => {
-      const am = String(c.attribution_mode || "").toUpperCase();
-      const lc = String(c.lifecycle_state || "").toUpperCase();
-      return am !== "LEGACY_UNBOUND" && lc !== "LEGACY_ARCHIVED";
-    });
+    if (STATE.labMode !== "PRE_LAUNCH_DRAFT" && STATE.labMode !== "COMPETITOR_TEARDOWN") {
+      STATE.labMode = "PRE_LAUNCH_DRAFT";
+    }
+    const isTeardown = STATE.labMode === "COMPETITOR_TEARDOWN";
     const res = STATE.labLastResult;
-    const stagedExt = STATE.labStagedExternal;
+    const stagedExt = isTeardown ? STATE.labStagedExternal : null;
+    const favData = STATE.adlibFavorites || { items: [], folders: [], favorites_count: 0, total_vault_count: 0 };
+    const favFolders = favData.folders || [];
+    const allFavItems = favData.items || [];
+    const visibleFavItems = STATE.labFavFolder
+      ? allFavItems.filter(it => (it.folder || "默认收藏") === STATE.labFavFolder)
+      : allFavItems;
+    const activeStagedIntelId = stagedExt?.intel_id ? Number(stagedExt.intel_id) : null;
+
+    const favQuickStripHtml = isTeardown ? `
+      <div class="fav-strip-box">
+        <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span style="font-weight:700; font-size:12.5px;">⭐ 从外部素材收藏夹快速选用</span>
+            <span class="pill-tag">${favData.favorites_count || 0} 张</span>
+          </div>
+          <div class="chip-row" style="gap:5px;">
+            <button type="button" id="btn-lab-open-fav-picker" class="lumi-btn lumi-btn--small">展开筛选收藏夹</button>
+            <button type="button" id="btn-lab-goto-favs" class="lumi-btn lumi-btn--small">管理收藏夹 →</button>
+          </div>
+        </div>
+        ${allFavItems.length ? `
+          <div class="chip-row" style="flex-wrap:wrap; gap:5px;">
+            <button type="button" class="lumi-chip ${!STATE.labFavFolder ? "is-active" : ""}" data-lab-fav-folder="">全部 (${allFavItems.length})</button>
+            ${favFolders.filter(f => f.cnt > 0 || f.name === STATE.labFavFolder).map(f => `
+              <button type="button" class="lumi-chip ${STATE.labFavFolder === f.name ? "is-active" : ""}" data-lab-fav-folder="${esc(f.name)}">📁 ${esc(f.name)} (${f.cnt})</button>
+            `).join("")}
+          </div>
+          ${visibleFavItems.length ? `
+            <div class="fav-strip-scroll">
+              ${visibleFavItems.slice(0, 16).map(it => {
+                const isSel = activeStagedIntelId && activeStagedIntelId === Number(it.id);
+                const tip = [it.page_name, it.folder ? `收藏夹：${it.folder}` : "", it.note ? `备注：${it.note}` : "", it.headline || ""].filter(Boolean).join(" · ");
+                return `
+                  <button type="button" class="fav-mini-card ${isSel ? "is-selected" : ""}" data-lab-pick-fav="${it.id}" title="${esc(tip)}">
+                    <div class="fav-mini-thumb">
+                      ${it.media_url ? `<img src="${esc(it.media_url)}" loading="lazy" alt="">` : `<span class="small muted">纯文案</span>`}
+                      <span class="fav-mini-badge">${isSel ? "✓ 已选用" : `${it.max_running_days || 1}天`}</span>
+                    </div>
+                    <div class="fav-mini-meta">
+                      <div class="fav-mini-title">${esc(it.page_name || "同行素材")}</div>
+                      <div class="fav-mini-sub">${esc(it.note || it.folder || "默认收藏")}</div>
+                    </div>
+                  </button>
+                `;
+              }).join("")}
+            </div>
+          ` : `<div class="small muted">该收藏夹暂无素材，点上方切换其他分类或去外部素材库添加。</div>`}
+        ` : `
+          <div class="small muted">收藏夹还是空的：可在【外部素材库】点 <strong>⭐ 收藏</strong> 把心仪同行图收进来，以后在这里点一下缩略图就能直接拆解改图。</div>
+        `}
+      </div>
+    ` : "";
+
+    const selIdsSet = STATE.labSelectedIntelIds instanceof Set ? STATE.labSelectedIntelIds : new Set();
+    const selFolder = STATE.labSelectedFolder || "";
+    const manualPeerItems = selFolder
+      ? allFavItems.filter(it => (it.folder || "默认收藏") === selFolder)
+      : allFavItems;
+    const manualPeerSelectorHtml = `
+      <div class="lab-manual-peer-box">
+        <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+          <div>
+            <strong style="font-size:12.5px;">🎯 手动选择比对基准（可选 · 已关停自动同行匹配）</strong>
+            <div class="small muted">不选则仅做本站独立质检；指定收藏夹或勾选收藏素材后，AI 才针对所选样本做深度构图与文案比对</div>
+          </div>
+          <div class="chip-row">
+            ${(selFolder || selIdsSet.size > 0) ? `<button type="button" id="btn-lab-clear-peers" class="lumi-btn lumi-btn--small">清空选择</button>` : ""}
+            <span class="pill-tag">${selIdsSet.size > 0 ? `已勾 ${selIdsSet.size} 张` : (selFolder ? `整夹：${esc(selFolder)}` : "未选择")}</span>
+          </div>
+        </div>
+        <div class="field" style="margin:0;">
+          <label class="small">方式 1：指定整个收藏夹（可选）</label>
+          <select class="input" id="sel-lab-peer-folder" name="selected_folder_name">
+            <option value="">不指定整个收藏夹（仅独立质检，或下方手选单张）</option>
+            ${favFolders.map(f => `<option value="${esc(f.name)}" ${selFolder === f.name ? "selected" : ""}>📁 ${esc(f.name)} (${f.cnt} 张)</option>`).join("")}
+          </select>
+        </div>
+        ${manualPeerItems.length ? `
+          <div class="small muted">方式 2：勾选单张或多张收藏素材（点击卡片切换勾选）：</div>
+          <div class="lab-peer-check-grid">
+            ${manualPeerItems.slice(0, 18).map(it => {
+              const checked = selIdsSet.has(String(it.id));
+              return `
+                <label class="lab-peer-check-item ${checked ? "is-checked" : ""}" data-lab-peer-card="${it.id}">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+                    <input type="checkbox" class="chk-lab-peer-id" value="${it.id}" ${checked ? "checked" : ""}>
+                    <span class="small muted">${it.max_running_days || 1}天</span>
+                  </div>
+                  ${it.media_url ? `<img src="${esc(it.media_url)}" loading="lazy" style="width:100%; height:64px; object-fit:cover; border-radius:5px;">` : `<div class="small muted" style="height:64px; display:flex; align-items:center; justify-content:center; background:#f1f5f9; border-radius:5px;">纯文案</div>`}
+                  <div class="small" style="font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(it.page_name || "")}">${esc(it.page_name || "同行收藏")}</div>
+                  <div class="muted" style="font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">📁 ${esc(it.folder || "默认收藏")}</div>
+                </label>
+              `;
+            }).join("")}
+          </div>
+        ` : `<div class="small muted">暂无星标收藏素材，可先去【外部素材库】点 ⭐ 收藏后再回来勾选比对。</div>`}
+      </div>
+    `;
 
     main.innerHTML = `
       <div class="row-between" style="gap:10px;">
@@ -2040,7 +5247,6 @@
           <div class="lumi-segmented-group" style="margin:0;">
             ${[
               ["PRE_LAUNCH_DRAFT", "审新图 & 领改图词"],
-              ["LIVE_CREATIVE_DIAGNOSIS", "帮在跑的图找毛病"],
               ["COMPETITOR_TEARDOWN", "拆解同行好图"],
             ].map(([k, lbl]) => `<button type="button" class="lumi-segmented-btn ${STATE.labMode === k ? "is-active" : ""}" data-lab-mode="${k}">${lbl}</button>`).join("")}
           </div>
@@ -2050,12 +5256,19 @@
 
       <div class="bento-side-main">
         <form id="form-creative-lab" class="stage-box">
+          ${favQuickStripHtml}
+
           ${stagedExt ? `
             <div class="proposal-box" style="display:flex; gap:10px; align-items:center;">
               ${stagedExt.has_image ? `<img src="${esc(stagedExt.image_data_uri)}" style="width:68px; height:68px; object-fit:cover; border-radius:8px; border:1px solid #cbd5e1;">` : ""}
               <div style="flex:1; min-width:0;">
-                <div class="small"><strong>已从【📚 外部素材库】载入公开同行广告：</strong>${esc(stagedExt.page_name || "-")} <span class="mono muted">#${esc(stagedExt.ad_archive_id || "")}</span></div>
-                <div class="small muted" style="margin-top:2px;">${esc(stagedExt.epistemic_note_cn || "用于拆解视觉构图与转化钩子，请勿原图直接照搬投放。")}</div>
+                <div class="small">
+                  <strong>已载入同行参考素材：</strong>${esc(stagedExt.page_name || "-")}
+                  ${stagedExt.favorite_folder ? `<span class="fav-folder-pill" style="margin-left:4px;">📁 ${esc(stagedExt.favorite_folder)}</span>` : ""}
+                  <span class="mono muted">#${esc(stagedExt.ad_archive_id || "")}</span>
+                </div>
+                ${stagedExt.favorite_note ? `<div class="small" style="margin-top:2px; color:#92400e;">📝 备注：${esc(stagedExt.favorite_note)}</div>` : ""}
+                <div class="small muted" style="margin-top:2px;">${esc(stagedExt.epistemic_note_cn || "用于拆解视觉构图与卖点，请按我方站点优势二创原创素材。")}</div>
               </div>
               <button type="button" id="btn-clear-staged-ext" class="lumi-btn lumi-btn--small">清除</button>
             </div>
@@ -2063,9 +5276,9 @@
 
           <div class="form-grid">
             <div class="field">
-              <label>投放站点（用于核对站内在售 SKU 与价格）</label>
-              <select class="input" name="site_id">
-                ${sites.map(s => `<option value="${esc(s.site_id)}">${esc(s.site_display_name)}</option>`).join("")}
+              <label>投放站点（用于核对站内在售 SKU、价格及本站收藏基准）</label>
+              <select class="input" name="site_id" id="sel-lab-site-id">
+                ${sites.map(s => `<option value="${esc(s.site_id)}" ${(STATE.labSiteId || sites[0]?.site_id) === s.site_id ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
               </select>
             </div>
             <div class="field">
@@ -2077,18 +5290,9 @@
             </div>
           </div>
 
-          ${STATE.labMode === "LIVE_CREATIVE_DIAGNOSIS" ? `
-            <div class="field">
-              <label>选择库内在投素材</label>
-              <select class="input" name="source_cr_id" required>
-                ${crs.map(c => `<option value="${esc(c.global_cr_id)}">${esc(c.global_cr_id)} · ${esc(c.lifecycle_state)}</option>`).join("")}
-              </select>
-            </div>
-          ` : ""}
-
           <div class="field">
-            <label>${STATE.labMode === "LIVE_CREATIVE_DIAGNOSIS" ? "上传新改对比图（可选，不传则读取该素材原图）" : (stagedExt?.has_image ? "更换本地图片（可选，留空直接使用上方外部素材库原图）" : (STATE.labMode === "COMPETITOR_TEARDOWN" ? "上传同行广告原图 / 截图" : "上传待审图片"))}</label>
-            <input class="input" type="file" name="file" accept="image/*" ${(STATE.labMode !== "LIVE_CREATIVE_DIAGNOSIS" && !stagedExt?.has_image) ? "required" : ""}>
+            <label>${stagedExt?.has_image ? "更换本地图片（可选，留空直接使用上方收藏原图）" : (STATE.labMode === "COMPETITOR_TEARDOWN" ? "上传同行广告原图 / 截图" : "上传待审图片")}</label>
+            <input class="input" type="file" name="file" accept="image/*" ${!stagedExt?.has_image ? "required" : ""}>
           </div>
           <div class="field">
             <label>草稿主文案（可选，留空则自动生成 3 套现成文案）</label>
@@ -2098,21 +5302,30 @@
             <div class="field"><label>卡片标题 Headline（可选）</label><input class="input" name="headline_text" placeholder="可选" value="${esc(stagedExt?.headline_text || "")}"></div>
             <div class="field"><label>副标题 Description（可选）</label><input class="input" name="description_text" placeholder="可选" value="${esc(stagedExt?.description_text || "")}"></div>
           </div>
-          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">开始比对同行素材并生成改图方案</button>
+          <div class="field">
+            <label>文案商业进攻尺度（3 套文体显著分化 + 合规红线兜底）</label>
+            <select class="input" name="copy_intensity" id="sel-lab-copy-intensity">
+              <option value="STANDARD" ${STATE.labCopyIntensity === "STANDARD" ? "selected" : ""}>标准商业尺度（稳健直卖）</option>
+              <option value="AGGRESSIVE" ${(STATE.labCopyIntensity || "AGGRESSIVE") === "AGGRESSIVE" ? "selected" : ""}>进攻高转化尺度（推荐 · 暴击比价 + 现货逼单 + 行话极简）</option>
+              <option value="BLITZ" ${STATE.labCopyIntensity === "BLITZ" ? "selected" : ""}>暴击高尺度（最强价格撕裂与硬核批发钩子）</option>
+            </select>
+          </div>
+          ${manualPeerSelectorHtml}
+          <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">开始解析素材并生成改图与多风格文案</button>
         </form>
 
         <div class="stage-box">
           <div class="row-between">
             <span class="sub-title">诊断结论与改图方案</span>
-            ${res ? evidenceBtnHtml(res.evidence_trace, "数据依据") : '<span class="small muted">上传图片后在此查看对错标注与 AI 改图指令</span>'}
+            ${res ? evidenceBtnHtml(res.evidence_trace, "数据依据") : '<span class="small muted">上传图片后在此查看对错标注、AI 改图提示词与 3 套多风格文案</span>'}
           </div>
           ${res ? renderLabResultPanel(res) : `
             <div class="recessed-box small muted" style="line-height:1.7;">
-              <div><strong>上传图片后，这里只给你 4 样最实在的结果：</strong></div>
+              <div><strong>上传图片后，这里给你 4 样最实在的结果：</strong></div>
               <div>1. 🟢 <strong>这张图做对了什么</strong>（哪些元素要保留）</div>
-              <div>2. 🔴 <strong>这张图错在哪里 & 怎么改</strong>（核对站内真实 SKU、价格与同行经验）</div>
-              <div>3. 🖼️ <strong>同行长寿真图与原文案并排比对</strong>（直接对照外部素材库长寿真图怎么拍、怎么写）</div>
-              <div>4. 🪄 <strong>一键复制 AI 改图提示词 + 3 套投放文案</strong>（发给 ChatGPT/Gemini/MJ 改完原创图后，一键带去领追踪链接）</div>
+              <div>2. 🔴 <strong>这张图错在哪里 & 怎么改</strong>（核对站内真实 SKU、价格与本站实盘数据）</div>
+              <div>3. 🪄 <strong>AI 改图提示词（纯文本一键复制）</strong>（可复制到外部工具出图，站内不自动生图）</div>
+              <div>4. 🔥 <strong>3 套结构迥异、高商业进攻尺度的投放文案</strong>（暴击比价撕裂体 / 现货紧迫质检体 / 高穿透行话极简体；如左侧手动勾选了收藏样本，才额外展开同行比对）</div>
             </div>
           `}
         </div>
@@ -2151,6 +5364,67 @@
       renderCreativeLab();
     });
 
+    main.querySelectorAll("[data-lab-fav-folder]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.labFavFolder = btn.getAttribute("data-lab-fav-folder") || "";
+        renderCreativeLab();
+      });
+    });
+
+    main.querySelectorAll("[data-lab-pick-fav]").forEach(card => {
+      card.addEventListener("click", async () => {
+        const intelId = Number(card.getAttribute("data-lab-pick-fav"));
+        if (!intelId) return;
+        card.style.opacity = "0.65";
+        await stageFavoriteToCreativeLab(intelId, { stayOnLab: true });
+      });
+    });
+
+    document.getElementById("btn-lab-open-fav-picker")?.addEventListener("click", () => {
+      openLabFavoritePickerModal(false);
+    });
+
+    document.getElementById("btn-lab-goto-favs")?.addEventListener("click", async () => {
+      STATE.adlibSubview = "vault";
+      STATE.adlibFavShowAllVault = false;
+      await switchTab("adlib");
+    });
+
+    document.getElementById("sel-lab-site-id")?.addEventListener("change", async e => {
+      const nextSid = String(e.target.value || "");
+      STATE.labSiteId = nextSid;
+      STATE.labFavFolder = "";
+      STATE.labSelectedFolder = "";
+      STATE.labSelectedIntelIds = new Set();
+      await loadAdlibFavorites({ siteId: nextSid, includeUnstarred: false, limit: 150 });
+      renderCreativeLab();
+    });
+
+    document.getElementById("sel-lab-peer-folder")?.addEventListener("change", e => {
+      STATE.labSelectedFolder = e.target.value || "";
+      renderCreativeLab();
+    });
+
+    document.getElementById("sel-lab-copy-intensity")?.addEventListener("change", e => {
+      STATE.labCopyIntensity = e.target.value || "AGGRESSIVE";
+    });
+
+    document.getElementById("btn-lab-clear-peers")?.addEventListener("click", () => {
+      STATE.labSelectedFolder = "";
+      STATE.labSelectedIntelIds = new Set();
+      renderCreativeLab();
+    });
+
+    main.querySelectorAll(".chk-lab-peer-id").forEach(chk => {
+      chk.addEventListener("change", () => {
+        if (!(STATE.labSelectedIntelIds instanceof Set)) STATE.labSelectedIntelIds = new Set();
+        const v = String(chk.value);
+        if (chk.checked) STATE.labSelectedIntelIds.add(v);
+        else STATE.labSelectedIntelIds.delete(v);
+        chk.closest(".lab-peer-check-item")?.classList.toggle("is-checked", chk.checked);
+      });
+    });
+
     main.querySelectorAll("[data-lab-mode]").forEach(btn => {
       btn.addEventListener("click", () => {
         STATE.labMode = btn.dataset.labMode;
@@ -2163,32 +5437,76 @@
       const formTarget = e.target;
       const fd = new FormData(formTarget);
       fd.set("scene_mode", STATE.labMode);
+      fd.set("copy_intensity", STATE.labCopyIntensity || "AGGRESSIVE");
+      fd.set("selected_folder_name", STATE.labSelectedFolder || "");
+      const pickedIds = Array.from(STATE.labSelectedIntelIds || []);
+      fd.set("selected_intel_ids_json", JSON.stringify(pickedIds));
+      const activeExt = STATE.labMode === "COMPETITOR_TEARDOWN" ? STATE.labStagedExternal : null;
+      if (activeExt?.cross_site_brief) {
+        fd.set("external_cross_context_json", JSON.stringify(activeExt.cross_site_brief));
+      }
       const pickedFile = fd.get("file");
-      if ((!pickedFile || !pickedFile.size) && STATE.labStagedExternal?.has_image) {
-        const blob = dataUriToBlob(STATE.labStagedExternal.image_data_uri);
-        if (blob) fd.set("file", blob, STATE.labStagedExternal.filename || "ext_ref.jpg");
+      if ((!pickedFile || !pickedFile.size) && activeExt?.has_image) {
+        const blob = dataUriToBlob(activeExt.image_data_uri);
+        if (blob) fd.set("file", blob, activeExt.filename || "ext_ref.jpg");
       }
       const subBtn = formTarget.querySelector('button[type="submit"]');
+      const origTxt = subBtn ? subBtn.textContent : "";
+      if (subBtn) {
+        subBtn.disabled = true;
+        subBtn.textContent = "正在派发到后台任务队列…";
+      }
       try {
-        await withAiLoading(subBtn, {
-          label: "AI 审图拆解中",
-          bannerHost: formTarget,
-          stages: [
-            "正在提取上传图片 pHash 与视觉构图特征…",
-            "正在检索外部同行长寿真图进行同品类对照…",
-            "Gemini 多模态正在后台拆解优劣元素并撰写改图指令…",
-          ],
-          subHint: "后台异步审图中，可随时切换其他页面操作，完成后自动提醒",
-        }, async () => {
-          const data = await callAiAsync("/api/creative-lab/analyze", { method: "POST", body: fd }, "多模态审图拆解");
-          STATE.labLastResult = data;
-          const h = await api("/api/creative-lab/history");
-          STATE.labHistory = h.history || [];
-          toast("✅ 审图解析完成：已标出对错元素、同行真图比对与 AI 改图指令");
-          if (STATE.activeTab === "creative_lab") renderCreativeLab();
-        });
+        const dispatched = await dispatchAiTaskToQueue(
+          "/api/creative-lab/analyze",
+          { method: "POST", body: fd },
+          "素材解析与改优",
+          {
+            onDone: async (data) => {
+              STATE.labLastResult = data;
+              try {
+                const h = await api("/api/creative-lab/history");
+                STATE.labHistory = h.history || [];
+              } catch (_) {}
+              if (STATE.activeTab === "creative_lab") {
+                toast("✅ 审图任务已完成，结果已自动展示在右侧");
+                renderCreativeLab();
+                return true;
+              }
+              return false;
+            },
+            onFail: (err) => {
+              toast("后台审图任务失败：" + err.message);
+            },
+          },
+        );
+        if (dispatched.immediate) {
+          toast("✅ 审图解析完成");
+        } else {
+          toast("📥 已派发至后台任务队列，可继续上传下一张或切页干活（跑完自动弹窗提醒）");
+          let hint = formTarget.querySelector("[data-lab-dispatched-hint]");
+          if (!hint) {
+            hint = document.createElement("div");
+            hint.setAttribute("data-lab-dispatched-hint", "1");
+            hint.className = "proposal-box small";
+            hint.style.marginTop = "8px";
+            formTarget.appendChild(hint);
+          }
+          hint.innerHTML = `
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <span>⏳ <strong>${esc(dispatched.job?.title_cn || "审图任务")}</strong> 已在后台并行执行，可直接传下一张图或去别处操作。</span>
+              <button type="button" class="lumi-btn lumi-btn--small" data-jump-tq-inline>📋 查看任务队列 →</button>
+            </div>
+          `;
+          hint.querySelector("[data-jump-tq-inline]")?.addEventListener("click", () => switchTab("task_queue"));
+        }
       } catch (err) {
-        toast("解析失败：" + err.message);
+        toast("派发失败：" + err.message);
+      } finally {
+        if (subBtn) {
+          subBtn.disabled = false;
+          subBtn.textContent = origTxt || "开始比对同行素材并生成改图方案";
+        }
       }
     });
 
@@ -2277,21 +5595,78 @@
     const goodList = r.keep_good_points || [];
     const fixList = r.must_fix_points || [];
     const peers = r.peer_benchmarks || [];
+    const odf = r.own_data_feedback || null;
+    const ownFeedbackHtml = odf ? (() => {
+      const sp = odf.slot_posterior || {};
+      const sb = odf.site_baseline || {};
+      const vs = odf.visitor_sa_summary || {};
+      const f4 = odf.fault_4stage || null;
+      const l2a = odf.l2a_objective_features || {};
+      const ow = odf.own_winners || [];
+      const op = odf.own_pitfalls || [];
+      const extBrief = odf.external_cross_brief || null;
+      return `
+        <div class="recessed-box" style="border:1px solid #cbd5e1; background:#f8faff; gap:8px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <strong>📊 对照本站真实情况</strong>
+            <div class="chip-row">
+              <span class="pill-tag">方向：${esc(odf.inferred_gene_slot?.hook_tag || "-")} × ${esc(odf.inferred_gene_slot?.selling_point_tag || "-")}</span>
+              <span class="${(sp.settled_runs_n || 0) >= 1 ? "pill-ok" : "pill-tag"}">${(sp.settled_runs_n || 0) >= 1 ? `自家跑过 ${sp.settled_runs_n} 轮` : "自家未测新方向"}</span>
+              ${f4 ? `<span class="${f4.fault_stage_code === "HEALTHY_SCALING" ? "pill-ok" : "pill-warn"}">${esc(f4.fault_stage_cn)}</span>` : ""}
+            </div>
+          </div>
+          <div class="pen8d-kv-grid">
+            ${vs.total_n > 0 ? `
+              <div class="pen8d-kv-cell">
+                <div class="k">进站访客质量</div>
+                <div class="v small">高端机 ${vs.flagship_device_pct}% · 住宅网 ${vs.residential_network_pct}% · 深浏览 ${vs.deep_browse_pct}%</div>
+              </div>
+            ` : ""}
+            <div class="pen8d-kv-cell">
+              <div class="k">本站参考均值</div>
+              <div class="v small">站均点击率 ${sb.site_avg_ctr_pct != null ? sb.site_avg_ctr_pct + "%" : "-"} · 结账支付率 ${sb.site_cashier_pay_rate_pct != null ? sb.site_cashier_pay_rate_pct + "%" : "-"}${sb.live_frequency != null ? ` · 频次 ${sb.live_frequency}${sb.fatigue_warning ? " ⚠️注意防审美疲劳" : ""}` : ""}</div>
+            </div>
+            <div class="pen8d-kv-cell">
+              <div class="k">画面关键信息检查</div>
+              <div class="v small">${l2a.is_square_1to1 ? "1:1正方图" : (l2a.aspect_ratio ? `比例${l2a.aspect_ratio}` : "未传图")} · COA检测:${l2a.has_coa_token ? "✅" : "❌"} · 10支规格:${l2a.has_kit_spec_token ? "✅" : "❌"} · 价格信息:${l2a.has_price_anchor ? "✅" : "❌"}</div>
+            </div>
+          </div>
+          ${extBrief ? `
+            <div class="small" style="padding:6px 8px; border-radius:6px; background:#eff6ff; border:1px solid #bfdbfe;">
+              <strong>⚔️ 已融合竞品 8 维对撞：</strong>${esc(extBrief.pricing_verdict_cn || "")} · ${esc(extBrief.compatibility_badge_cn || "")} · ${esc(extBrief.gene_badge_cn || "")}
+            </div>
+          ` : ""}
+          ${(ow.length || op.length) ? `
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:8px;">
+              ${ow.length ? `<div class="mem-item small"><strong style="color:var(--positive);">🏆 自家验证赢家对照 (${ow.length})</strong>${ow.map(x => `<div style="margin-top:3px;">• <strong>${esc(x.title_cn)}</strong>：${esc(x.lesson_summary_cn)}</div>`).join("")}</div>` : ""}
+              ${op.length ? `<div class="mem-item small"><strong style="color:var(--error);">⚠️ 自家实盘避坑对照 (${op.length})</strong>${op.map(x => `<div style="margin-top:3px;">• <strong>${esc(x.title_cn)}</strong>：${esc(x.lesson_summary_cn)}</div>`).join("")}</div>` : ""}
+            </div>
+          ` : ""}
+        </div>
+      `;
+    })() : "";
 
-    const copiesHtml = (r.copy_prescriptions || []).map((c, idx) => `
+    const copiesHtml = (r.copy_prescriptions || []).map((c, idx) => {
+      const styleBadge = c.style_badge || `差异化视角 ${idx + 1}`;
+      const styleCls = idx === 0 ? "is-shock" : (idx === 1 ? "is-urgency" : "is-sniper");
+      return `
       <div class="mem-item">
-        <div class="row-between">
-          <strong>${esc(c.angle || `推荐文案 ${idx + 1}`)}</strong>
+        <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span class="copy-style-pill ${styleCls}">${esc(styleBadge)}</span>
+            <strong>${esc(c.angle || `推荐文案 ${idx + 1}`)}</strong>
+          </div>
           <div class="chip-row">
             <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(`Primary: ${c.primary_text}\nHeadline: ${c.headline_text}\nDescription: ${c.description_text}`)}">一键复制文案</button>
             <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-pick-copy-idx="${idx}">用这套文案去生成投放链接 →</button>
           </div>
         </div>
-        <div class="small" style="white-space:pre-wrap; line-height:1.55; margin-top:4px;"><strong>四段式主文案：</strong>\n${esc(c.primary_text)}</div>
-        <div class="small" style="margin-top:4px;"><strong>标题：</strong>${esc(c.headline_text)}</div>
+        <div class="small" style="white-space:pre-wrap; line-height:1.55; margin-top:6px;">${esc(c.primary_text)}</div>
+        <div class="small" style="margin-top:5px;"><strong>标题：</strong>${esc(c.headline_text)}</div>
         <div class="small muted"><strong>副标题：</strong>${esc(c.description_text)}</div>
       </div>
-    `).join("");
+    `;
+    }).join("");
 
     const td20 = r.twenty_dim_teardown || {};
     const tdEntries = Object.entries(td20);
@@ -2334,6 +5709,7 @@
 
       ${warnHtml}
       ${dupHtml}
+      ${ownFeedbackHtml}
 
       <!-- 2. 对的元素 vs 错的元素（一目了然） -->
       <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:10px;">
@@ -2354,11 +5730,11 @@
       ${twentyDimHtml}
       ${strategyMdHtml}
 
-      <!-- 3. 同行长寿真图与原文案并排比对 -->
+      <!-- 3. 手动指定收藏样本比对（图 4 红框：仅当手动选择收藏夹/单张收藏图时展示） -->
       ${peers.length ? `
         <div class="recessed-box" style="border:1px solid #93c5fd; gap:8px;">
           <div class="row-between">
-            <strong>🖼️ 同行长寿真图比对</strong>
+            <strong>🖼️ 已选收藏样本深度比对（${peers.length} 张 · 手动指定）</strong>
             <span class="pill-tag">点击放大看原文案</span>
           </div>
           <div style="display:grid; grid-template-columns: minmax(115px, 145px) 1fr; gap:12px; align-items:start;">
@@ -2379,22 +5755,37 @@
             </div>
           </div>
         </div>
-      ` : ""}
+      ` : `
+        <div class="recessed-box small muted" style="padding:8px 12px;">
+          ℹ️ 未选择外部收藏样本，本次仅基于本站真实货盘与实盘数据做独立质检（如需同行比对，可在左侧【手动选择比对基准】勾选收藏夹或单张收藏素材后重新分析）。
+        </div>
+      `}
 
-      <!-- 4. 一键复制 AI 改图指令 -->
+      <!-- 4. AI 改图提示词（纯文本，可一键复制外用；站内已彻底下线 AI 生图） -->
       ${r.ai_image_edit_prompt ? `
-        <div class="row-between" style="padding:10px 12px; border-radius:8px; border:1px dashed #6366f1; background:rgba(99,102,241,0.04); flex-wrap:wrap; gap:8px;">
-          <div class="small">
-            <strong>🪄 AI 改图提示词已就绪</strong>
-            <span class="muted">（复制发给 ChatGPT / Gemini 重绘原创图）</span>
+        <div style="padding:10px 12px; border-radius:8px; border:1px dashed #6366f1; background:rgba(99,102,241,0.04); display:flex; flex-direction:column; gap:8px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="small">
+              <strong>🪄 AI 改图提示词已就绪</strong>
+              <span class="muted">（纯文本指令，可一键复制到外部绘图/改图工具使用）</span>
+            </div>
+            <div class="chip-row">
+              <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-copy-txt="${esc(r.ai_image_edit_prompt)}">📋 复制改图提示词</button>
+            </div>
           </div>
-          <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-copy-txt="${esc(r.ai_image_edit_prompt)}">📋 复制改图提示词</button>
+          <details class="small">
+            <summary style="cursor:pointer; color:var(--text-muted);">展开查看改图提示词全文</summary>
+            <div class="recessed-box mono small" style="margin-top:6px; white-space:pre-wrap; line-height:1.55;">${esc(r.ai_image_edit_prompt)}</div>
+          </details>
         </div>
       ` : ""}
 
-      <!-- 5. 3 套现成投放文案 -->
+      <!-- 5. 3 套多风格高商业进攻尺度投放文案（图 6 红框） -->
       <div style="display:flex; flex-direction:column; gap:8px;">
-        <div class="sub-title">📝 3 套可直接投放的广告文案（点选任意一套直接带去领链接）</div>
+        <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+          <div class="sub-title">🔥 3 套差异化高商业尺度广告文案（点选任意一套直接带去领链接）</div>
+          <span class="pill-tag">暴击比价 / 现货逼单 / 行话极简</span>
+        </div>
         ${copiesHtml}
       </div>
       <div style="margin-top:4px;">
@@ -2542,6 +5933,8 @@
     });
     const localWilds = (STATE.wb.leaderboard?.wild_ads || []).filter(w => !activeSiteId || w.site_id === activeSiteId);
     const siteAlerts = activeSiteRow.bridge_alerts || {};
+    const ignoredUnregAds = Array.isArray(siteAlerts.ignored_unreg_ads) ? siteAlerts.ignored_unreg_ads : [];
+    const ignoredUnregIdSet = new Set(ignoredUnregAds.map(x => String(x.ad_id || "")));
     const remoteUnreg = (siteAlerts.unregistered_ads || []).map(u => ({
       source: "独立站实时捕获",
       site_id: activeSiteId,
@@ -2550,7 +5943,14 @@
       clicks: u.clicks || 0,
       visitors: u.visitors || 0,
       first_seen_ms: u.first_seen_ms || null,
-      spend_usd: null,
+      last_seen_ms: u.last_seen_ms || u.first_seen_ms || null,
+      seen_span_sec: u.seen_span_sec || 0,
+      spend_usd: u.spend_usd != null ? u.spend_usd : null,
+      in_meta_csv: Boolean(u.in_meta_csv),
+      csv_spend_usd: u.csv_spend_usd || 0,
+      triage_level: u.triage_level || ((Number(u.visitors || 0) > 0 || Number(u.clicks || 0) > 0 || Number(u.spend_usd || 0) > 0) ? "ACTION_REQUIRED" : "SUSPECTED_NOISE"),
+      triage_badge_cn: u.triage_badge_cn || "",
+      triage_reason_cn: u.triage_reason_cn || "",
     }));
     const remoteMissing = (siteAlerts.missing_param_ads || []).map(m => ({
       source: "疑似漏填链接参数",
@@ -2559,8 +5959,15 @@
       ad_name: m.ad_name || "(有点击无进站参数)",
       clicks: m.clicks || 0,
       visitors: m.visitors || 0,
-      first_seen_ms: null,
-      spend_usd: null,
+      first_seen_ms: m.first_seen_ms || null,
+      last_seen_ms: m.last_seen_ms || null,
+      seen_span_sec: m.seen_span_sec || 0,
+      spend_usd: m.spend_usd != null ? m.spend_usd : null,
+      in_meta_csv: Boolean(m.in_meta_csv),
+      csv_spend_usd: m.csv_spend_usd || 0,
+      triage_level: m.triage_level || "ACTION_REQUIRED",
+      triage_badge_cn: m.triage_badge_cn || "⚠️ 真实漏参·待归位",
+      triage_reason_cn: m.triage_reason_cn || "有点击但未识别 ?cr= 参数，建议核对链接并归位",
     }));
     const seenAdKeys = new Set();
     const mergedUnregAds = [];
@@ -2572,28 +5979,218 @@
       clicks: w.link_clicks || 0,
       visitors: 0,
       first_seen_ms: null,
+      last_seen_ms: null,
+      seen_span_sec: 0,
       spend_usd: w.spend_usd,
+      in_meta_csv: true,
+      csv_spend_usd: Number(w.spend_usd || 0),
+      triage_level: "ACTION_REQUIRED",
+      triage_badge_cn: "⚠️ 真实漏参·待归位",
+      triage_reason_cn: `已在 Meta 报表产生花费 $${Number(w.spend_usd || 0).toFixed(2)}，但未关联到专属素材编号，请立刻归位或补传`,
     }))].forEach(item => {
-      const key = `${item.site_id}::${item.ad_id || item.ad_name}`;
-      if (!seenAdKeys.has(key) && (item.ad_id || item.ad_name)) {
+      const aidClean = String(item.ad_id || "").trim();
+      if (aidClean && ignoredUnregIdSet.has(aidClean)) return;
+      const key = `${item.site_id}::${aidClean || item.ad_name}`;
+      if (!seenAdKeys.has(key) && (aidClean || item.ad_name)) {
         seenAdKeys.add(key);
         mergedUnregAds.push(item);
       }
     });
+    const actionableUnregAds = mergedUnregAds.filter(x => x.triage_level === "ACTION_REQUIRED");
+    const noiseUnregAds = mergedUnregAds.filter(x => x.triage_level !== "ACTION_REQUIRED");
+
+    const formatLinkCreatedBjt = isoStr => {
+      if (!isoStr) return { dateStr: "", dateTimeStr: "未知时间", ts: 0 };
+      const ms = Date.parse(isoStr);
+      if (!Number.isFinite(ms)) {
+        const raw = String(isoStr);
+        return { dateStr: raw.slice(0, 10), dateTimeStr: raw.slice(0, 16).replace("T", " "), ts: 0 };
+      }
+      const bjt = new Date(ms + 8 * 3600 * 1000);
+      const y = bjt.getUTCFullYear();
+      const m = String(bjt.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(bjt.getUTCDate()).padStart(2, "0");
+      const hh = String(bjt.getUTCHours()).padStart(2, "0");
+      const mm = String(bjt.getUTCMinutes()).padStart(2, "0");
+      return { dateStr: `${y}-${m}-${d}`, dateTimeStr: `${y}-${m}-${d} ${hh}:${mm}`, ts: ms };
+    };
+    const formatLinkCountryPill = cc => {
+      const up = String(cc || "US").toUpperCase();
+      if (up === "US") return "🇺🇸 美国 (US)";
+      if (up === "PR") return "🇵🇷 波多黎各 (PR)";
+      return up;
+    };
+    const enrichedSiteCreatives = siteCreatives.map(c => ({
+      ...c,
+      _createdMeta: formatLinkCreatedBjt(c.created_at),
+      _country: String(c.target_country || "US").toUpperCase(),
+      _filename: String(c.upload_filename || "").trim(),
+      _archived: Boolean(c.links_vault_archived),
+    }));
+    const activeLinkCreatives = enrichedSiteCreatives.filter(c => !c._archived);
+    const archivedLinkCreatives = enrichedSiteCreatives.filter(c => c._archived);
+    if (STATE.issueLinksShowArchived && !archivedLinkCreatives.length) {
+      STATE.issueLinksShowArchived = false;
+    }
+    const currentViewPool = STATE.issueLinksShowArchived ? archivedLinkCreatives : activeLinkCreatives;
+    const linkCountrySet = new Set(["US", "PR"]);
+    currentViewPool.forEach(c => {
+      if (c._country) linkCountrySet.add(c._country);
+    });
+    const shiftBjtDateStr = offsetDays => {
+      const bjtNow = new Date(Date.now() + 8 * 3600 * 1000 + offsetDays * 86400 * 1000);
+      const y = bjtNow.getUTCFullYear();
+      const m = String(bjtNow.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(bjtNow.getUTCDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    };
+    const resolvePresetDates = preset => {
+      const today = shiftBjtDateStr(0);
+      if (preset === "TODAY") return { from: today, to: today };
+      if (preset === "YESTERDAY") {
+        const yest = shiftBjtDateStr(-1);
+        return { from: yest, to: yest };
+      }
+      if (preset === "LAST_3D") return { from: shiftBjtDateStr(-2), to: today };
+      if (preset === "LAST_7D") return { from: shiftBjtDateStr(-6), to: today };
+      if (preset === "LAST_30D") return { from: shiftBjtDateStr(-29), to: today };
+      return { from: "", to: "" };
+    };
+    const hasActiveLinkFilters = () => Boolean(
+      String(STATE.issueLinksQuery || "").trim()
+      || String(STATE.issueLinksCountry || "").trim()
+      || String(STATE.issueLinksDateFrom || "").trim()
+      || String(STATE.issueLinksDateTo || "").trim()
+    );
+    const getFilteredSortedCreatives = () => {
+      const q = String(STATE.issueLinksQuery || "").trim().toLowerCase();
+      const ccF = String(STATE.issueLinksCountry || "").trim().toUpperCase();
+      const dtFrom = String(STATE.issueLinksDateFrom || "").trim();
+      const dtTo = String(STATE.issueLinksDateTo || "").trim();
+      const sortKey = STATE.issueLinksSort === "created_asc" ? "created_asc" : "created_desc";
+      return currentViewPool
+        .filter(c => {
+          if (ccF && c._country !== ccF) return false;
+          const dStr = c._createdMeta.dateStr || "";
+          if (dtFrom && (!dStr || dStr < dtFrom)) return false;
+          if (dtTo && (!dStr || dStr > dtTo)) return false;
+          if (q) {
+            const hay = `${c._filename} ${c.store_cr_code || ""} ${c.landing_value || ""} ${c.store_remark || ""} ${c.hook_tag || ""} ${c.selling_point_tag || ""} ${c.suggested_ad_name || ""}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const diff = (a._createdMeta.ts || 0) - (b._createdMeta.ts || 0);
+          if (diff !== 0) return sortKey === "created_asc" ? diff : -diff;
+          const codeCmp = String(a.store_cr_code || "").localeCompare(String(b.store_cr_code || ""));
+          return sortKey === "created_asc" ? codeCmp : -codeCmp;
+        });
+    };
+    const _fileKey = f => (f && f.name) ? `${f.name}::${f.size || 0}::${f.lastModified || 0}` : "";
+    const _setPendingIssueFile = file => {
+      if (STATE.issuePendingFileUrl) {
+        try { URL.revokeObjectURL(STATE.issuePendingFileUrl); } catch (_) {}
+      }
+      if (file && file.size > 0) {
+        STATE.issuePendingFile = file;
+        try {
+          STATE.issuePendingFileUrl = URL.createObjectURL(file);
+        } catch (_) {
+          STATE.issuePendingFileUrl = "";
+        }
+      } else {
+        STATE.issuePendingFile = null;
+        STATE.issuePendingFileUrl = "";
+        STATE.issuePrecheckFileKey = "";
+      }
+    };
+
+    const renderLinkCardItemHtml = c => {
+      const tagsStr = [c.hook_tag, c.format_tag, c.selling_point_tag, c.lang_tag].filter(Boolean).join(" · ");
+      const curLpHint = c.landing_type === "HOME" ? "首页" : `${c.landing_type === "PRODUCT" ? "商品页" : "专辑页"}：${c.landing_value || "/"}`;
+      const baseTrack = c.tracking_url || "";
+      const curLpUrlGuess = baseTrack.includes("?") ? baseTrack.split("?")[0] : "";
+      const fnameShow = c._filename || "未记录文件名";
+      const compCopies = Array.isArray(c.companion_copies) ? c.companion_copies : [];
+      const hasCompanionCopy = compCopies.length > 0 || Boolean(c.saved_copy);
+      return `
+        <div class="recessed-box" style="display:flex; flex-direction:column; gap:6px; ${c.url_needs_meta_sync ? "border-color:#f59e0b; background:rgba(245,158,11,0.08);" : (c._archived ? "opacity:0.86;" : "")}">
+          <div class="row-between" style="gap:8px; flex-wrap:wrap; align-items:flex-start;">
+            <div style="display:flex; gap:10px; align-items:flex-start; min-width:0; flex:1 1 240px;">
+              ${c.preview_url ? `<img class="thumb-sm" src="${esc(c.preview_url)}" alt="${esc(c.store_cr_code)}" onerror="this.style.display='none'">` : ""}
+              <div style="min-width:0; flex:1;">
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px;">
+                  <strong class="mono" style="font-size:15px;">${esc(c.store_cr_code)}</strong>
+                  <span class="pill-tag small" style="padding:1px 7px;">${esc(formatLinkCountryPill(c._country))}</span>
+                  <span class="pill-tag small mono" style="padding:1px 7px;" title="创建时间（北京时间）">📅 ${esc(c._createdMeta.dateTimeStr)}</span>
+                  ${c._archived ? `<span class="pill-warn small" style="padding:1px 7px;">已归档</span>` : ""}
+                  ${c.lp_ver ? `<span class="hr-capsule mono">lp_ver: ${esc(c.lp_ver)}</span>` : ""}
+                </div>
+                <div class="small" style="margin-top:4px; display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                  <span title="上传文件名：${esc(fnameShow)}" style="font-weight:600; word-break:break-all;">📄 ${esc(fnameShow)}</span>
+                  ${tagsStr ? `<span class="muted">· ${esc(tagsStr)}</span>` : ""}
+                  ${c.store_remark ? `<span class="muted">· 备注：${esc(c.store_remark)}</span>` : ""}
+                </div>
+                <div class="small muted" style="margin-top:2px;">
+                  落地页：<strong>${esc(curLpHint)}</strong>
+                  · 进站访客 <strong class="mono">${c.store_visitors_cnt ?? 0}</strong>（有效 <span class="mono">${c.store_valid_visitors_cnt ?? 0}</span>）
+                  · 成交 <strong class="mono">${c.store_orders_cnt ?? 0}</strong> 单
+                </div>
+              </div>
+            </div>
+            <div class="chip-row small" style="flex-shrink:0;">
+              ${c.url_needs_meta_sync ? `<button type="button" class="lumi-btn lumi-btn--small" data-ack-sync="${esc(c.global_cr_id)}">✅ 已在 Meta 替换新链接</button>` : ""}
+              ${hasCompanionCopy
+                ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-view-copy-gid="${esc(c.global_cr_id)}" title="查看并一键复制预检或生成的配套广告文案">📝 查看配套文案${compCopies.length ? ` (${compCopies.length})` : ""}</button>`
+                : `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-gen-copy-site="${esc(c.site_id)}" data-gen-copy-code="${esc(c.store_cr_code)}" data-gen-copy-gid="${esc(c.global_cr_id)}" title="未做预检时可按当前图片一键生成 3 套高转化配套文案">✨ 生成配套文案</button>`}
+              ${c.suggested_ad_name ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(c.suggested_ad_name)}">复制广告名</button>` : ""}
+              <details class="small" style="position:relative;">
+                <summary class="lumi-btn lumi-btn--tonal lumi-btn--small" style="list-style:none; cursor:pointer;">换落地页</summary>
+                <div class="stage-box" style="margin-top:6px; min-width:300px; max-width:360px; z-index:20; box-shadow:0 8px 24px rgba(15,23,42,0.28);">
+                  <div class="field">
+                    <label>选择新落地页</label>
+                    <select class="input small" data-upd-lp-url="${esc(c.global_cr_id)}">
+                      ${buildGroupedLandingSelectOptions(landingPages, curLpUrlGuess, "")}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>落地页版本名 lp_ver（留空即去掉版本）</label>
+                    <input class="input mono small" data-upd-lp-ver="${esc(c.global_cr_id)}" value="${esc(c.lp_ver || "")}" placeholder="版本名（可不填），如 cat_best">
+                  </div>
+                  <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-save-lp-site="${esc(c.site_id)}" data-save-lp-code="${esc(c.store_cr_code)}" data-save-lp-gid="${esc(c.global_cr_id)}">保存并生成新链接</button>
+                </div>
+              </details>
+              ${c._archived
+                ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-archive-link-site="${esc(c.site_id)}" data-archive-link-code="${esc(c.store_cr_code)}" data-archive-next="0" title="恢复显示到当前素材链接列表">恢复显示</button>`
+                : `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-archive-link-site="${esc(c.site_id)}" data-archive-link-code="${esc(c.store_cr_code)}" data-archive-next="1" title="仅从此列表隐藏不占视线，数据、归因与同步全部照常保留">📦 归档</button>`}
+              <button type="button" class="lumi-btn lumi-btn--small" style="color:var(--error); border-color:var(--tint-err-border);" data-delete-link-site="${esc(c.site_id)}" data-delete-link-code="${esc(c.store_cr_code)}" title="调用独立站桥接口删除：未使用则永久删除作废，已有数据则自动安全归档保留全部数据">🗑️ 删除</button>
+            </div>
+          </div>
+          ${c.url_needs_meta_sync ? `<div class="small" style="color:#f59e0b; font-weight:600;">⚠️ 该素材刚更换过落地页或版本号，请复制下方最新链接到 Meta 广告里替换旧链接！</div>` : ""}
+          ${baseTrack ? `
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input class="input mono small" style="flex:1; min-width:0;" readonly value="${esc(baseTrack)}" onclick="this.select()">
+              <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" style="flex-shrink:0;" data-copy-txt="${esc(baseTrack)}">复制链接</button>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    };
+    const initFilteredLinks = getFilteredSortedCreatives();
 
     main.innerHTML = `
       <div class="banner-info" style="padding:10px 14px;">
         <div class="small">
           <strong>🔗 生成专属投放链接</strong>
-          <span class="muted"> · 一张图对应一条专属链接，方便系统自动统计每张图赚不赚钱</span>
+          <span class="muted"> · 一张图对应一条专属链接；发号前可随时点「🔍 预检」只读核验合规、撞图与文案（零发号副作用）</span>
         </div>
         <button type="button" id="btn-issue-sync-store" class="lumi-btn lumi-btn--tonal lumi-btn--small">🔄 刷新本店素材</button>
       </div>
 
-      ${renderPrescriptionCardsHtml(activeSiteId, { compact: true })}
-
       <div class="split-grid">
-        <form id="form-pre-audit" class="stage-box">
+        <div style="display:flex; flex-direction:column; gap:14px; min-width:0;">
+          <form id="form-pre-audit" class="stage-box">
           <div class="row-between" style="flex-wrap:wrap; gap:6px;">
             <span class="sub-title">上传素材 & 领追踪链接</span>
             <span class="small mono muted">${esc(activeSiteRow.current_brand_name || "VialCove")} · ${esc(curOpts.domain || activeSiteRow.active_clean_domain || "")}</span>
@@ -2637,17 +6234,25 @@
               </select>
             </div>
             <div class="field">
-              <label>素材类型</label>
-              <div class="chip-row" style="padding-top:4px;">
-                <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
-                  <input type="radio" name="media_kind_ui" value="IMAGE" ${!isVideoKind ? "checked" : ""}> <strong>图文素材</strong><span class="muted">（单图、轮播）</span>
-                </label>
-                <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
-                  <input type="radio" name="media_kind_ui" value="VIDEO" ${isVideoKind ? "checked" : ""}> <strong>视频素材</strong><span class="muted">（传封面图即可）</span>
-                </label>
-              </div>
-              <input type="hidden" name="media_type" id="hid-issue-media-type" value="${isVideoKind ? "VIDEO" : "STATIC_IMAGE"}">
+              <label>目标市场 *</label>
+              <select class="input" name="target_country" id="sel-issue-country">
+                <option value="US" ${pre.target_country !== "PR" ? "selected" : ""}>美国 (US)</option>
+                <option value="PR" ${pre.target_country === "PR" ? "selected" : ""}>波多黎各 (PR)</option>
+              </select>
             </div>
+          </div>
+
+          <div class="field">
+            <label>素材类型</label>
+            <div class="chip-row" style="padding-top:2px;">
+              <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                <input type="radio" name="media_kind_ui" value="IMAGE" ${!isVideoKind ? "checked" : ""}> <strong>图文素材</strong><span class="muted">（单图、轮播）</span>
+              </label>
+              <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                <input type="radio" name="media_kind_ui" value="VIDEO" ${isVideoKind ? "checked" : ""}> <strong>视频素材</strong><span class="muted">（传封面图即可）</span>
+              </label>
+            </div>
+            <input type="hidden" name="media_type" id="hid-issue-media-type" value="${isVideoKind ? "VIDEO" : "STATIC_IMAGE"}">
           </div>
 
           ${pre.lab_analysis_id ? `
@@ -2666,9 +6271,24 @@
             </div>
           ` : ""}
 
+          ${(!pre.lab_analysis_id && STATE.issuePendingFile) ? `
+            <div class="proposal-box small" id="pending-issue-file-box" style="background:var(--positive-container); border-color:#86efac; padding:8px 10px;">
+              <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                <div style="display:flex; gap:10px; align-items:center; min-width:0;">
+                  ${STATE.issuePendingFileUrl ? `<img class="thumb-sm" src="${esc(STATE.issuePendingFileUrl)}" alt="已选素材">` : ""}
+                  <div style="min-width:0;">
+                    <strong style="color:var(--positive); word-break:break-all;">✅ 已暂存待上传素材：${esc(STATE.issuePendingFile.name)}</strong>
+                    <div class="muted">预检后无需重新上传，直接点下方「上传并生成专属链接」即可；如需换图可直接重选文件。</div>
+                  </div>
+                </div>
+                <button type="button" id="btn-clear-pending-file" class="lumi-btn lumi-btn--small">清除重选</button>
+              </div>
+            </div>
+          ` : ""}
+
           <div class="field">
-            <label id="lbl-issue-file">${pre.lab_analysis_id ? "替换图片（可选）" : (isVideoKind ? "视频封面图 *" : "素材图片 *")}</label>
-            <input class="input" type="file" name="file" accept=".jpg,.jpeg,.png,.gif,.webp,image/*" ${pre.lab_analysis_id ? "" : "required"}>
+            <label id="lbl-issue-file">${(pre.lab_analysis_id || STATE.issuePendingFile) ? "替换图片（可选）" : (isVideoKind ? "视频封面图 *" : "素材图片 *")}</label>
+            <input class="input" id="inp-issue-file" type="file" name="file" accept=".jpg,.jpeg,.png,.gif,.webp,image/*" ${(pre.lab_analysis_id || STATE.issuePendingFile) ? "" : "required"}>
           </div>
 
           <div class="form-grid">
@@ -2696,95 +6316,155 @@
             </select>
           </div>
 
+          <input type="hidden" name="primary_text" value="${esc(pre.primary_text || "")}">
+          <input type="hidden" name="headline_text" value="${esc(pre.headline_text || "")}">
+          <input type="hidden" name="description_text" value="${esc(pre.description_text || "")}">
           <input type="hidden" name="auto_issue" id="hid-auto-issue" value="1">
-          <button type="submit" id="btn-submit-direct-issue" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:38px;">上传并生成专属链接</button>
-
-          <details class="recessed-box" ${copyExpanded ? "open" : ""}>
-            <summary class="small" style="cursor:pointer; font-weight:600; color:var(--on-surface-variant);">⚙️ 更多选填项（形式 / 备注 / 广告词预检 · 默认不用改）</summary>
-            <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
-              <div class="form-grid">
-                <div class="field">
-                  <label>素材形式</label>
-                  <select class="input" name="format_tag" id="sel-issue-fmt" required>
-                    ${fmtOpts.map(o => `<option value="${esc(o.value)}" ${(curFmt === o.value || curFmt === o.label) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
-                  </select>
-                </div>
-                <div class="field">
-                  <label>文案语言</label>
-                  <select class="input" name="lang_tag">
-                    <option value="" ${curLang === "" ? "selected" : ""}>默认</option>
-                    ${langOpts.map(o => `<option value="${esc(o.value)}" ${(curLang === o.value || curLang === o.label) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
-                  </select>
-                </div>
-                <div class="field">
-                  <label>备注（可选）</label>
-                  <input class="input" name="store_remark" maxlength="500" placeholder="例如：黑五主图" value="${esc(pre.store_remark || "")}">
-                </div>
-                <div class="field">
-                  <label>落地页版本名（可选）</label>
-                  <input class="input mono" name="lp_ver" maxlength="32" pattern="[A-Za-z0-9_.-]{1,32}" placeholder="可不填" value="${esc(pre.lp_ver || "")}">
-                </div>
-              </div>
-              <div class="form-grid">
-                <div class="field">
-                  <label>目标市场</label>
-                  <select class="input" name="target_country">
-                    <option value="US" ${pre.target_country !== "PR" ? "selected" : ""}>美国 (US)</option>
-                    <option value="PR" ${pre.target_country === "PR" ? "selected" : ""}>波多黎各 (PR)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>按钮文字 (CTA)</label>
-                  <select class="input" name="call_to_action" id="sel-issue-cta">
-                    <option value="SHOP_NOW" ${(!pre.call_to_action || pre.call_to_action === "SHOP_NOW") ? "selected" : ""}>去逛逛 (Shop Now)</option>
-                    <option value="LEARN_MORE" ${pre.call_to_action === "LEARN_MORE" ? "selected" : ""}>了解更多 (Learn More)</option>
-                    <option value="ORDER_NOW" ${pre.call_to_action === "ORDER_NOW" ? "selected" : ""}>立即下单 (Order Now)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>Facebook 广告格式</label>
-                  <select class="input" name="post_format">
-                    <option value="SINGLE_IMAGE_VIDEO" ${(!pre.post_format || pre.post_format === "SINGLE_IMAGE_VIDEO" || pre.post_format === "LINK_CARD") ? "selected" : ""}>单图片或视频</option>
-                    <option value="CAROUSEL" ${pre.post_format === "CAROUSEL" ? "selected" : ""}>轮播</option>
-                    <option value="EXISTING_POST" ${pre.post_format === "EXISTING_POST" ? "selected" : ""}>现有帖子</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>公共主页名称</label>
-                  <input class="input" name="page_name_used" value="${esc(pre.page_name_used || "Official Lab Supply")}">
-                </div>
-              </div>
-              <div class="form-grid">
-                <div class="field"><label>产品线</label><select class="input" name="l1_product_line">${prodLines.map(x => `<option value="${esc(x)}" ${pre.l1_product_line === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
-                <div class="field"><label>报价形式</label><select class="input" name="l1_offer_structure">${offerStructs.map(x => `<option value="${esc(x)}" ${pre.l1_offer_structure === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
-                <div class="field"><label>面向客户</label><select class="input" name="l1_target_tier">${targetTiers.map(x => `<option value="${esc(x)}" ${pre.l1_target_tier === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
-                <div class="field"><label>创意分组编号</label><input class="input mono" name="concept_id" placeholder="可不填" value="${esc(pre.concept_id || "")}"></div>
-              </div>
-              <div class="field"><label>广告正文（选填）</label><textarea class="input" name="primary_text" placeholder="选填：填入后同步查违禁词">${esc(pre.primary_text || "")}</textarea></div>
-              <div class="form-grid">
-                <div class="field"><label>标题（选填）</label><input class="input" name="headline_text" value="${esc(pre.headline_text || "")}"></div>
-                <div class="field"><label>副标题（选填）</label><input class="input" name="description_text" value="${esc(pre.description_text || "")}"></div>
-              </div>
-              <button type="button" id="btn-submit-audit-only" class="lumi-btn lumi-btn--tonal lumi-btn--small" style="align-self:flex-start;">仅检查图片和广告词（暂不生链）</button>
-            </div>
-          </details>
+          <input type="hidden" name="force_issue" id="hid-force-issue" value="1">
+          <input type="hidden" name="format_tag" id="sel-issue-fmt" value="${esc(curFmt || (isVideoKind ? "vid" : "img"))}">
+          <input type="hidden" name="lang_tag" id="sel-issue-lang" value="${esc(curLang || (pre.target_country === "PR" ? "es" : "en"))}">
+          <input type="hidden" name="store_remark" value="${esc(pre.store_remark || "")}">
+          <input type="hidden" name="lp_ver" value="${esc(pre.lp_ver || "")}">
+          <input type="hidden" name="call_to_action" value="${esc(pre.call_to_action || "SHOP_NOW")}">
+          <input type="hidden" name="post_format" value="${esc(pre.post_format || "SINGLE_IMAGE_VIDEO")}">
+          <input type="hidden" name="page_name_used" value="${esc(pre.page_name_used || "Official Lab Supply")}">
+          <input type="hidden" name="l1_product_line" value="${esc(pre.l1_product_line || "")}">
+          <input type="hidden" name="l1_offer_structure" value="${esc(pre.l1_offer_structure || "")}">
+          <input type="hidden" name="l1_target_tier" value="${esc(pre.l1_target_tier || "")}">
+          <input type="hidden" name="concept_id" value="${esc(pre.concept_id || "")}">
+          <div style="display:grid; grid-template-columns: minmax(110px, 0.42fr) 1fr; gap:8px;">
+            <button type="button" id="btn-issue-precheck" class="lumi-btn lumi-btn--tonal" style="justify-content:center; height:38px;">🔍 预检</button>
+            <button type="submit" id="btn-submit-direct-issue" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:38px;">上传并生成专属链接</button>
+          </div>
         </form>
 
-        <div class="stage-box">
-          <span class="sub-title">生成的专属链接 & 粘贴步骤</span>
+        <div class="stage-box" id="my-creative-links-box">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <div>
+              <span class="sub-title" id="my-creative-links-count">${STATE.issueLinksShowArchived ? `已归档素材链接（${initFilteredLinks.length}）` : `我的素材链接（${initFilteredLinks.length}${initFilteredLinks.length !== currentViewPool.length ? ` / 共 ${currentViewPool.length}` : ""}）`}</span>
+              <div class="small muted">${STATE.issueLinksShowArchived ? "这些链接仅从此列表隐藏，所有订单、访客、赛马与同步数据照常运行，可随时点「恢复显示」。" : "复制链接粘到 Facebook 广告「网址」一栏；点「归档」仅从本列表隐藏不占视线，其余数据与同步全部照常。"}</div>
+            </div>
+            <div class="chip-row small">
+              ${STATE.issueLinksShowArchived
+                ? `<button type="button" id="btn-toggle-archived-links" class="lumi-btn lumi-btn--accent lumi-btn--small">← 返回当前链接 (${activeLinkCreatives.length})</button>`
+                : (archivedLinkCreatives.length ? `<button type="button" id="btn-toggle-archived-links" class="lumi-btn lumi-btn--tonal lumi-btn--small">📦 已归档 (${archivedLinkCreatives.length})</button>` : "")}
+              <span class="pill-ok">${esc(activeSiteRow.site_display_name || activeSiteId)}</span>
+            </div>
+          </div>
 
-          ${curOpts.bridge_error_cn ? `<div class="banner-err small"><strong>⚠️ 独立站接口拉取异常：</strong>${esc(curOpts.bridge_error_cn)}（线上站严禁本地伪造假编号，请排查网络后重试）</div>` : ""}
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+              <input class="input small" id="inp-links-search" style="flex:1 1 160px; min-width:130px; padding:5px 9px;" placeholder="🔍 搜文件名 / 编号 / 落地页" value="${esc(STATE.issueLinksQuery || "")}">
+              <select class="input small" id="sel-links-country" style="flex:0 1 auto; width:auto; min-width:110px; padding:5px 8px;" title="按投放国家筛选">
+                <option value="" ${!STATE.issueLinksCountry ? "selected" : ""}>全部国家</option>
+                ${Array.from(linkCountrySet).map(cc => `<option value="${esc(cc)}" ${STATE.issueLinksCountry === cc ? "selected" : ""}>${esc(formatLinkCountryPill(cc))}</option>`).join("")}
+              </select>
+              <select class="input small" id="sel-links-sort" style="flex:0 1 auto; width:auto; min-width:128px; padding:5px 8px;" title="按创建时间排序">
+                <option value="created_desc" ${STATE.issueLinksSort !== "created_asc" ? "selected" : ""}>时间：最新在前</option>
+                <option value="created_asc" ${STATE.issueLinksSort === "created_asc" ? "selected" : ""}>时间：最早在前</option>
+              </select>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+              <select class="input small" id="sel-links-time-preset" style="flex:0 1 auto; width:auto; min-width:108px; padding:5px 8px;" title="按创建时间快捷筛选">
+                <option value="ALL" ${STATE.issueLinksTimePreset === "ALL" ? "selected" : ""}>📅 全部时间</option>
+                <option value="TODAY" ${STATE.issueLinksTimePreset === "TODAY" ? "selected" : ""}>今天</option>
+                <option value="YESTERDAY" ${STATE.issueLinksTimePreset === "YESTERDAY" ? "selected" : ""}>昨天</option>
+                <option value="LAST_3D" ${STATE.issueLinksTimePreset === "LAST_3D" ? "selected" : ""}>近 3 天</option>
+                <option value="LAST_7D" ${STATE.issueLinksTimePreset === "LAST_7D" ? "selected" : ""}>近 7 天</option>
+                <option value="LAST_30D" ${STATE.issueLinksTimePreset === "LAST_30D" ? "selected" : ""}>近 30 天</option>
+                <option value="CUSTOM" ${STATE.issueLinksTimePreset === "CUSTOM" ? "selected" : ""}>自定义日期</option>
+              </select>
+              <input type="date" class="input small mono" id="inp-links-date-from" style="flex:0 1 132px; min-width:122px; padding:4px 7px;" title="开始日期（北京时间）" value="${esc(STATE.issueLinksDateFrom || "")}">
+              <span class="small muted">至</span>
+              <input type="date" class="input small mono" id="inp-links-date-to" style="flex:0 1 132px; min-width:122px; padding:4px 7px;" title="结束日期（北京时间）" value="${esc(STATE.issueLinksDateTo || "")}">
+              <button type="button" id="btn-links-reset-filters" class="lumi-btn lumi-btn--small" style="${hasActiveLinkFilters() ? "" : "display:none;"}">清空筛选</button>
+            </div>
+          </div>
+
+          <div id="my-creative-links-list" style="display:flex; flex-direction:column; gap:8px;">
+            ${initFilteredLinks.length
+              ? initFilteredLinks.map(renderLinkCardItemHtml).join("")
+              : `<div class="recessed-box small muted">${currentViewPool.length ? "当前筛选条件下没有匹配的素材链接，可清空筛选条件查看全部。" : (STATE.issueLinksShowArchived ? "暂无已归档链接。" : (archivedLinkCreatives.length ? `当前活跃列表为空（另有 ${archivedLinkCreatives.length} 条已归档，可点右上角「已归档」查看）。` : "当前店铺暂无已生成链接的素材记录（可在上方上传首张素材生成链接）。"))}</div>`}
+          </div>
+        </div>
+        </div>
+
+        <div class="stage-box" id="issue-ai-analysis-panel">
+          <span class="sub-title">AI 预检结果 & 生成的专属链接</span>
+
+          ${curOpts.bridge_error_cn ? `
+            <div class="banner-err small row-between" style="gap:8px; flex-wrap:wrap;">
+              <div><strong>⚠️ 独立站连接波动：</strong>${esc(curOpts.bridge_error_cn)}（跨境网络偶发抖动，点右侧重试即可恢复，线上站不会本地伪造编号）</div>
+              <button type="button" id="btn-retry-bridge-opts" class="lumi-btn lumi-btn--small" style="flex-shrink:0;">🔄 重试连接</button>
+            </div>
+          ` : ""}
+
+          ${STATE.issuePrecheckResult ? (() => {
+            const pc = STATE.issuePrecheckResult;
+            const vCls = pc.verdict === "BLOCK" ? "banner-warn" : (pc.verdict === "WARN" ? "banner-warn" : "proposal-box");
+            const vBadge = pc.verdict === "BLOCK" ? "⚠️ 风险提醒（不拦上传）" : (pc.verdict === "WARN" ? "⚠️ 预警" : "✅ 通过");
+            const lpChk = pc.landing_match_check || {};
+            const sugs = pc.copy_suggestions || [];
+            return `
+              <div style="display:flex; flex-direction:column; gap:10px; border:1px solid var(--outline-variant); border-radius:10px; padding:12px; background:var(--surface-container-low);">
+                <div class="${vCls} small" style="margin:0;">
+                  <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                    <strong>${vBadge} · ${esc(pc.verdict_label_cn || "预检完成")}</strong>
+                    <span class="pill-tag">只读预检 · 零 Cxxxx 消耗</span>
+                  </div>
+                </div>
+                ${(pc.hard_gate_violations || []).map(v => `
+                  <div class="banner-warn small"><strong>⚠️ 风险提醒 [${esc(v.code)}]</strong> ${esc(v.match || "")}：${esc(v.reason || "")}</div>
+                `).join("")}
+                ${(pc.soft_warnings || []).map(w => `
+                  <div class="banner-info small"><strong>💡 优化提醒 [${esc(w.code)}]</strong> ${esc(w.match || "")}：${esc(w.reason || "")}</div>
+                `).join("")}
+                ${(pc.visual_qa_points || []).length ? `
+                  <div class="recessed-box small" style="gap:4px;">
+                    <strong>🔎 视觉 / 合规 / 防撞图核验：</strong>
+                    ${pc.visual_qa_points.map(pt => `<div>• ${esc(pt)}</div>`).join("")}
+                    ${(lpChk.notes || []).map(n => `<div>• 落地页核验：${esc(n)}</div>`).join("")}
+                  </div>
+                ` : ""}
+                ${sugs.length ? `
+                  <div style="display:flex; flex-direction:column; gap:6px;">
+                    <div class="small"><strong>📝 AI 配套文案建议（看图定制 · 全盘跨站防撞句，签发链接后自动保存到下方卡片）：</strong></div>
+                    ${pc.visual_anchor_cn ? `<div class="small muted">🎯 画面锚点：${esc(pc.visual_anchor_cn)}</div>` : ""}
+                    ${sugs.map((sg, sIdx) => {
+                      const sCls = sIdx === 0 ? "is-shock" : (sIdx === 1 ? "is-urgency" : "is-sniper");
+                      return `
+                      <div class="mem-item small" style="padding:8px 10px;">
+                        <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                            ${sg.style_badge ? `<span class="copy-style-pill ${sCls}">${esc(sg.style_badge)}</span>` : ""}
+                            <strong>${esc(sg.angle || `建议文案 ${sIdx + 1}`)}</strong>
+                          </div>
+                          <div class="chip-row">
+                            <button type="button" class="lumi-btn lumi-btn--small" data-copy-txt="${esc(`Primary: ${sg.primary_text || ""}\nHeadline: ${sg.headline_text || ""}\nDescription: ${sg.description_text || ""}`)}">📋 复制</button>
+                          </div>
+                        </div>
+                        <div style="white-space:pre-wrap; margin-top:4px; line-height:1.5;">${esc(sg.primary_text || "")}</div>
+                        <div style="margin-top:3px;"><strong>标题：</strong>${esc(sg.headline_text || "")}</div>
+                        <div class="muted"><strong>副标题：</strong>${esc(sg.description_text || "")}</div>
+                      </div>
+                    `;
+                    }).join("")}
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          })() : ""}
 
           ${audit ? `
-            <div class="${audit.verdict === "HARD_GATE_BLOCK" ? "banner-err" : "proposal-box"} small">
-              <div><strong>${esc(audit.gate_summary)}</strong></div>
+            <div class="${audit.verdict === "HARD_GATE_BLOCK" ? "banner-warn" : "proposal-box"} small">
+              <div><strong>${esc(issued && audit.verdict === "HARD_GATE_BLOCK" ? "已按要求放行生成专属链接（下方风险提醒仅供参考）" : audit.gate_summary)}</strong></div>
             </div>
-            ${(audit.hard_gate_violations || []).map(v => `<div class="banner-err small"><strong>⛔ 违规必改拦截 [${esc(v.code)}]</strong> ${esc(v.match)}：${esc(v.reason)}</div>`).join("")}
-            ${(!issued && (audit.can_issue_link || audit.can_explore_bypass) && audit.verdict !== "HARD_GATE_BLOCK") ? `
+            ${(audit.hard_gate_violations || []).map(v => `<div class="banner-warn small"><strong>⚠️ 风险提醒 [${esc(v.code)}]</strong> ${esc(v.match)}：${esc(v.reason)}</div>`).join("")}
+            ${!issued ? `
               <form id="form-confirm-link" class="recessed-box">
-                <div class="small muted">预审已完成，确认下方选项即可正式向独立站申请 <code>Cxxxx</code> 编号：</div>
+                <div class="small muted">${audit.verdict === "HARD_GATE_BLOCK" ? "以上仅为风险提醒，系统不做硬限制；确认要投可直接点下方按钮签发 <code>Cxxxx</code> 编号：" : "预审已完成，确认下方选项即可正式向独立站申请 <code>Cxxxx</code> 编号："}</div>
                 ${audit.can_explore_bypass ? `<label class="small"><input type="checkbox" name="use_exploration_bypass" checked> 消耗 1 个本周新创意试错名额放行（剩余 ${audit.remaining_explore_quota} 个）</label>` : ""}
-                <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">确认向独立站签发专属追踪链接</button>
+                <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center;">${audit.verdict === "HARD_GATE_BLOCK" ? "忽略风险提醒，继续生成专属追踪链接" : "确认向独立站签发专属追踪链接"}</button>
               </form>
             ` : ""}
           ` : ""}
@@ -2817,127 +6497,170 @@
                   ${issuedDesc ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(issuedDesc)}">📋 复制副标题</button>` : ""}
                 </div>
               ` : ""}
-              <div class="recessed-box small" style="background:#fff; display:flex; flex-direction:column; gap:4px;">
+              <div class="recessed-box small" style="background:var(--surface-container-low); display:flex; flex-direction:column; gap:4px;">
                 <div style="font-weight:700;">📌 Facebook 后台 3 步核对：</div>
                 <div>1. <strong>广告系列</strong>：目标选「销量」→ 关掉「赋能型广告系列预算」</div>
                 <div>2. <strong>广告组</strong>：转化发生的位置选「网站」→ 成效目标选「购物」→ 点「切换到原始受众选项」设年龄 <strong>${esc(activeRules.ageRange)}</strong> → <strong style="${activeRules.hasCloak ? "color:var(--error);" : ""}">${esc(activeRules.placementInlineCn)}</strong></div>
                 <div>3. <strong>广告</strong>：取消「多广告主广告」→ 按钮选「<strong>${esc(issuedCta)}</strong>」→ <strong style="color:var(--error);">关掉「进阶赋能型创意」</strong> → 「网址参数」留空</div>
               </div>
             </div>
-          ` : (!audit ? `<div class="recessed-box small muted">在左侧选好图片、钩子、卖点和落地页，点击「上传并生成专属链接」即可拿到专属网址。</div>` : "")}
+          ` : (!audit && !STATE.issuePrecheckResult ? `<div class="recessed-box small muted">在左侧选好图片、钩子、卖点与落地页后，可先点「🔍 预检」查风险并获取 3 套配套文案建议（绝不提前消耗 C 编号），确认无误再点「上传并生成专属链接」。</div>` : "")}
         </div>
       </div>
 
-      <div class="stage-box">
-        <div class="row-between">
-          <div>
-            <span class="sub-title">我的素材链接（${siteCreatives.length}）</span>
-            <div class="small muted">复制链接粘到 Facebook 广告「网址」一栏。同一个素材的所有广告都用这一条；点击「换落地页」保存后，请把新链接重新粘回 Meta 替换旧链接。</div>
-          </div>
-          <span class="pill-ok">${esc(activeSiteRow.site_display_name || activeSiteId)}</span>
-        </div>
-        ${siteCreatives.length ? `
-          <div class="cards-grid-2">
-            ${siteCreatives.map(c => {
-              const tagsStr = [c.hook_tag, c.format_tag, c.selling_point_tag, c.lang_tag].filter(Boolean).join(" · ");
-              const curLpHint = c.landing_type === "HOME" ? "首页" : `${c.landing_type === "PRODUCT" ? "商品页" : "专辑页"}：${c.landing_value || "/"}`;
-              const baseTrack = c.tracking_url || "";
-              const curLpUrlGuess = baseTrack.includes("?") ? baseTrack.split("?")[0] : "";
-              return `
-                <div class="recessed-box" style="display:flex; flex-direction:column; gap:6px; ${c.url_needs_meta_sync ? "border-color:#f59e0b; background:#fffbeb;" : ""}">
-                  <div class="row-between" style="gap:10px; flex-wrap:wrap;">
-                    <div style="display:flex; gap:10px; align-items:center;">
-                      ${c.preview_url ? `<img class="thumb-sm" src="${esc(c.preview_url)}" alt="${esc(c.store_cr_code)}" onerror="this.style.display='none'">` : ""}
-                      <div>
-                        <div>
-                          <strong class="mono" style="font-size:15px;">${esc(c.store_cr_code)}</strong>
-                          <span class="small muted" style="margin-left:6px;">${esc(tagsStr)}</span>
-                          ${c.lp_ver ? `<span class="hr-capsule mono">lp_ver: ${esc(c.lp_ver)}</span>` : ""}
-                          ${c.store_remark ? `<span class="small muted">· 备注：${esc(c.store_remark)}</span>` : ""}
-                        </div>
-                        <div class="small muted">
-                          落地页：<strong>${esc(curLpHint)}</strong>
-                          · 进站访客 <strong class="mono">${c.store_visitors_cnt ?? 0}</strong>（有效 <span class="mono">${c.store_valid_visitors_cnt ?? 0}</span>）
-                          · 成交 <strong class="mono">${c.store_orders_cnt ?? 0}</strong> 单
-                        </div>
-                      </div>
-                    </div>
-                    <div class="chip-row small">
-                      ${c.url_needs_meta_sync ? `<button type="button" class="lumi-btn lumi-btn--small" data-ack-sync="${esc(c.global_cr_id)}">✅ 已在 Meta 替换新链接</button>` : ""}
-                      ${c.suggested_ad_name ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(c.suggested_ad_name)}">复制广告名</button>` : ""}
-                      <details class="small" style="position:relative;">
-                        <summary class="lumi-btn lumi-btn--tonal lumi-btn--small" style="list-style:none; cursor:pointer;">换落地页</summary>
-                        <div class="stage-box" style="margin-top:6px; min-width:340px; z-index:20; box-shadow:0 8px 24px rgba(15,23,42,0.14);">
-                          <div class="field">
-                            <label>选择新落地页</label>
-                            <select class="input small" data-upd-lp-url="${esc(c.global_cr_id)}">
-                              ${buildGroupedLandingSelectOptions(landingPages, curLpUrlGuess, "")}
-                            </select>
-                          </div>
-                          <div class="field">
-                            <label>落地页版本名 lp_ver（留空即去掉版本）</label>
-                            <input class="input mono small" data-upd-lp-ver="${esc(c.global_cr_id)}" value="${esc(c.lp_ver || "")}" placeholder="版本名（可不填），如 cat_best">
-                          </div>
-                          <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-save-lp-site="${esc(c.site_id)}" data-save-lp-code="${esc(c.store_cr_code)}" data-save-lp-gid="${esc(c.global_cr_id)}">保存并生成新链接</button>
-                        </div>
-                      </details>
-                    </div>
-                  </div>
-                  ${c.url_needs_meta_sync ? `<div class="small" style="color:#b45309; font-weight:600;">⚠️ 该素材刚更换过落地页或版本号，请复制下方最新链接到 Meta 广告里替换旧链接！</div>` : ""}
-                  ${baseTrack ? `
-                    <div style="display:flex; gap:8px; align-items:center;">
-                      <input class="input mono small" style="flex:1;" readonly value="${esc(baseTrack)}" onclick="this.select()">
-                      <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-copy-txt="${esc(baseTrack)}">复制链接</button>
-                    </div>
-                  ` : ""}
-                </div>
-              `;
-            }).join("")}
-          </div>
-        ` : `<div class="recessed-box small muted">当前店铺暂无已生成链接的素材记录（可点击右上角「同步本店最新素材」或在上方上传首张素材生成链接）。</div>`}
-      </div>
-
-      ${mergedUnregAds.length ? `
-        <div class="stage-box">
-          <div class="row-between">
-            <div>
-              <span class="sub-title" style="color:var(--error);">未登记 / 漏参广告归位池（共 ${mergedUnregAds.length} 条）</span>
-              <div class="small muted">这些广告带来了访客或花费，但链接里没有 <code>Cxxxx</code> 素材编号（统计时算“未登记”）。可直接「归到已有素材」，或点「补传素材」生成新编号并自动找回之前的数据。</div>
+      ${(actionableUnregAds.length || noiseUnregAds.length || ignoredUnregAds.length) ? `
+        <div class="stage-box" style="gap:12px;">
+          ${actionableUnregAds.length ? `
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <span class="sub-title" style="color:var(--error);">⚠️ 真实漏参广告·待归位（共 ${actionableUnregAds.length} 条）</span>
+                <div class="small muted">这些广告已产生真实访客或 Meta 花费，但网址漏填了 <code>?cr=Cxxxx</code> 素材编号。直接点「归到这个素材」或「补传素材」即可把历史流量和订单认领回来。</div>
+              </div>
             </div>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>捕获来源</th><th>广告编号 (ad_id)</th><th>广告名称</th><th>点击 / 进站</th><th>处理（归到已有素材 或 补传新素材）</th></tr></thead>
-              <tbody>
-                ${mergedUnregAds.map(w => {
-                  const isNumericAd = /^\d{6,25}$/.test(String(w.ad_id || ""));
-                  const firstSeenTxt = w.first_seen_ms ? new Date(Number(w.first_seen_ms)).toISOString().slice(0, 16).replace("T", " ") : "";
-                  return `
-                    <tr>
-                      <td class="small"><span class="pill-warn">${esc(w.source)}</span>${firstSeenTxt ? `<div class="muted mono" style="margin-top:2px;">首次: ${esc(firstSeenTxt)}</div>` : ""}</td>
-                      <td class="mono small">${esc(w.ad_id || "-")}</td>
-                      <td>${esc(w.ad_name || "-")}</td>
-                      <td class="mono small">点击 ${w.clicks || 0} · 访客 ${w.visitors || 0}${w.spend_usd != null ? ` · $${Number(w.spend_usd).toFixed(2)}` : ""}</td>
-                      <td>
-                        <div class="chip-row">
-                          ${siteCreatives.length ? `
-                            <select class="input small" style="width:auto;">
-                              ${siteCreatives.map(c => `<option value="${esc(c.store_cr_code)}">${esc(c.store_cr_code)} (${esc(c.hook_tag || "")})</option>`).join("")}
-                            </select>
-                            <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-reclaim-site="${esc(w.site_id)}" data-reclaim-ad="${esc(w.ad_id || "")}" data-reclaim-name="${esc(w.ad_name || "")}">归到这个素材</button>
-                          ` : `<span class="small muted">暂无已有素材，请点右侧补传→</span>`}
-                          ${isNumericAd ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-backfill-upload-ad="${esc(w.ad_id)}" data-backfill-site="${esc(w.site_id)}">补传素材</button>` : ""}
-                        </div>
-                      </td>
-                    </tr>
-                  `;
-                }).join("")}
-              </tbody>
-            </table>
-          </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>判别与来源</th><th>广告编号 / 名称</th><th>数据信号</th><th>建议动作</th></tr></thead>
+                <tbody>
+                  ${actionableUnregAds.map(w => {
+                    const isNumericAd = /^\d{6,25}$/.test(String(w.ad_id || ""));
+                    const seenBjt = w.first_seen_ms ? formatLinkCreatedBjt(new Date(Number(w.first_seen_ms)).toISOString()).dateTimeStr : "";
+                    return `
+                      <tr>
+                        <td class="small">
+                          <span class="pill-err">${esc(w.triage_badge_cn || "⚠️ 真实漏参·待归位")}</span>
+                          <div class="muted" style="margin-top:3px;">${esc(w.source)}${seenBjt ? ` · 首次 ${esc(seenBjt)}` : ""}</div>
+                        </td>
+                        <td>
+                          <div class="mono small"><strong>${esc(w.ad_id || "-")}</strong></div>
+                          <div class="small">${esc(w.ad_name || "-")}</div>
+                          ${w.triage_reason_cn ? `<div class="small muted" style="margin-top:2px; max-width:340px;">${esc(w.triage_reason_cn)}</div>` : ""}
+                        </td>
+                        <td class="mono small">
+                          点击 ${w.clicks || 0} · 访客 ${w.visitors || 0}${w.spend_usd != null && Number(w.spend_usd) > 0 ? ` · $${Number(w.spend_usd).toFixed(2)}` : ""}
+                          <div class="muted">${w.in_meta_csv ? "✅ 已出现在 Meta CSV 报表" : "暂未在 Meta CSV 报表出现"}</div>
+                        </td>
+                        <td>
+                          <div class="chip-row">
+                            ${siteCreatives.length ? `
+                              <select class="input small" style="width:auto;">
+                                ${siteCreatives.map(c => `<option value="${esc(c.store_cr_code)}">${esc(c.store_cr_code)} (${esc(c.hook_tag || "")})</option>`).join("")}
+                              </select>
+                              <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-reclaim-site="${esc(w.site_id)}" data-reclaim-ad="${esc(w.ad_id || "")}" data-reclaim-name="${esc(w.ad_name || "")}">归到这个素材</button>
+                            ` : `<span class="small muted">暂无已有素材，请补传→</span>`}
+                            ${isNumericAd ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-backfill-upload-ad="${esc(w.ad_id)}" data-backfill-site="${esc(w.site_id)}">补传素材</button>` : ""}
+                            ${w.ad_id ? `<button type="button" class="lumi-btn lumi-btn--small" data-ignore-unreg-site="${esc(w.site_id)}" data-ignore-unreg-ad="${esc(w.ad_id)}" data-ignore-unreg-name="${esc(w.ad_name || "")}" title="确认不是在投广告时可忽略隐藏">忽略</button>` : ""}
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : `
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <div>
+                <span class="sub-title" style="color:var(--positive);">✅ 当前无真实漏参在投广告</span>
+                <div class="small muted">你的在投素材链接归因正常，下方仅收起疑似爬虫探测或已忽略的历史噪音记录。</div>
+              </div>
+            </div>
+          `}
+
+          ${noiseUnregAds.length ? `
+            <details class="recessed-box small" style="padding:10px 12px;">
+              <summary style="cursor:pointer; font-weight:600; color:var(--text-secondary);">
+                🤖 疑似审核爬虫 / 0 流量探测记录（共 ${noiseUnregAds.length} 条 · 默认折叠，无需绑定，建议点「忽略噪音」）
+              </summary>
+              <div class="small muted" style="margin:6px 0 8px;">以下记录均为 0 花费、0 有效访客且未出现在 Meta 报表的一次性访问（常见于 Meta 审核机器人/反斗篷扫描用随机假 ID 探测页面），切勿误绑到真实素材。</div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>自动判别</th><th>捕获编号 / 名称</th><th>诊断依据</th><th>处理</th></tr></thead>
+                  <tbody>
+                    ${noiseUnregAds.map(w => {
+                      const seenBjt = w.first_seen_ms ? formatLinkCreatedBjt(new Date(Number(w.first_seen_ms)).toISOString()).dateTimeStr : "";
+                      return `
+                        <tr>
+                          <td class="small">
+                            <span class="pill-muted">${esc(w.triage_badge_cn || "🤖 疑似爬虫噪音")}</span>
+                            ${seenBjt ? `<div class="muted mono" style="margin-top:2px;">北京时间 ${esc(seenBjt)}</div>` : ""}
+                          </td>
+                          <td>
+                            <div class="mono small">${esc(w.ad_id || "-")}</div>
+                            <div class="small muted">${esc(w.ad_name || "-")}</div>
+                          </td>
+                          <td class="small muted" style="max-width:340px;">
+                            <div>点击 ${w.clicks || 0} · 访客 ${w.visitors || 0} · 花费 $0 · 未在 Meta CSV 出现</div>
+                            <div style="margin-top:2px;">${esc(w.triage_reason_cn || "一次性空探测，建议直接忽略")}</div>
+                          </td>
+                          <td>
+                            <div class="chip-row">
+                              <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-ignore-unreg-site="${esc(w.site_id)}" data-ignore-unreg-ad="${esc(w.ad_id || "")}" data-ignore-unreg-name="${esc(w.ad_name || "")}">🙈 忽略噪音</button>
+                              ${siteCreatives.length ? `
+                                <details class="small" style="display:inline-block;">
+                                  <summary style="cursor:pointer; color:var(--text-muted); font-size:11.5px;">仍要手动归位</summary>
+                                  <div class="chip-row" style="margin-top:4px;">
+                                    <select class="input small" style="width:auto;">
+                                      ${siteCreatives.map(c => `<option value="${esc(c.store_cr_code)}">${esc(c.store_cr_code)} (${esc(c.hook_tag || "")})</option>`).join("")}
+                                    </select>
+                                    <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-reclaim-site="${esc(w.site_id)}" data-reclaim-ad="${esc(w.ad_id || "")}" data-reclaim-name="${esc(w.ad_name || "")}">归到这个素材</button>
+                                  </div>
+                                </details>
+                              ` : ""}
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    }).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          ` : ""}
+
+          ${ignoredUnregAds.length ? `
+            <details class="small" style="padding:2px 4px;">
+              <summary style="cursor:pointer; color:var(--text-muted);">已忽略的噪音记录（${ignoredUnregAds.length} 条 · 可随时恢复）</summary>
+              <div class="table-wrap" style="margin-top:6px;">
+                <table class="data-table">
+                  <thead><tr><th>已忽略广告编号</th><th>原名称</th><th>忽略时间</th><th>操作</th></tr></thead>
+                  <tbody>
+                    ${ignoredUnregAds.map(ig => `
+                      <tr>
+                        <td class="mono small">${esc(ig.ad_id)}</td>
+                        <td class="small muted">${esc(ig.ad_name || "-")}</td>
+                        <td class="mono small muted">${esc(formatLinkCreatedBjt(ig.ignored_at).dateTimeStr || "-")}</td>
+                        <td><button type="button" class="lumi-btn lumi-btn--small" data-restore-unreg-site="${esc(activeSiteId)}" data-restore-unreg-ad="${esc(ig.ad_id)}">↩️ 恢复</button></td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          ` : ""}
         </div>
       ` : ""}
     `;
+
+    // Retry store bridge options inline when a transient cross-border hiccup occurs
+    document.getElementById("btn-retry-bridge-opts")?.addEventListener("click", async e => {
+      if (!activeSiteId) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "重连中…";
+      try {
+        const fresh = await api(`/api/store/${encodeURIComponent(activeSiteId)}/link-options`);
+        STATE.siteOptionsCache[activeSiteId] = fresh;
+        if (STATE.wb && STATE.wb.selected_site_id === activeSiteId) {
+          STATE.wb.store_link_options = fresh;
+        }
+        toast("✅ 独立站连接已恢复");
+        renderIssueLinkPage();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "🔄 重试连接";
+        toast("重连失败：" + err.message);
+      }
+    });
 
     // Site switcher -> load store options & re-render
     document.getElementById("sel-issue-site-id")?.addEventListener("change", async e => {
@@ -2968,6 +6691,18 @@
         toast("同步完成：已刷新本店素材链接与未登记广告池");
         renderIssueLinkPage();
       } catch (err) { toast("同步失败：" + err.message); }
+    });
+
+    // Auto-sync default copy language when switching US / PR market
+    document.getElementById("sel-issue-country")?.addEventListener("change", e => {
+      const cc = e.target.value;
+      const langSel = document.getElementById("sel-issue-lang");
+      if (langSel) {
+        const hit = cc === "PR"
+          ? langOpts.find(o => String(o.value).toLowerCase() === "es" || String(o.label).includes("西"))
+          : langOpts.find(o => String(o.value).toLowerCase() === "en" || String(o.label).includes("英"));
+        if (hit) langSel.value = hit.value;
+      }
     });
 
     // Image vs Video radio toggle (matches `pc-buyer-ads` behavior: switching to Video auto-selects `视频` format)
@@ -3036,6 +6771,103 @@
     const autoInp = document.getElementById("hid-auto-issue");
     let activeAuditBtn = document.getElementById("btn-submit-direct-issue");
 
+    // Preserve selected file across precheck / form re-renders so users NEVER need to re-upload after precheck
+    document.getElementById("inp-issue-file")?.addEventListener("change", e => {
+      const f = e.target.files?.[0];
+      if (!f || f.size <= 0) return;
+      const newKey = _fileKey(f);
+      if (newKey !== _fileKey(STATE.issuePendingFile)) {
+        STATE.issuePrecheckResult = null;
+        STATE.issuePrecheckFileKey = "";
+        STATE.linkDraftAudit = null;
+        STATE.linkIssuedResult = null;
+      }
+      _setPendingIssueFile(f);
+      e.target.removeAttribute("required");
+      const lbl = document.getElementById("lbl-issue-file");
+      if (lbl) lbl.textContent = `已选素材：${f.name}（可重选替换）`;
+    });
+
+    document.getElementById("btn-clear-pending-file")?.addEventListener("click", () => {
+      _setPendingIssueFile(null);
+      STATE.issuePrecheckResult = null;
+      STATE.linkDraftAudit = null;
+      STATE.linkIssuedResult = null;
+      renderIssueLinkPage();
+    });
+
+    // Inline strictly READ-ONLY Pre-Check (`POST /api/creatives/precheck` — zero Cxxxx issuance side effects!)
+    document.getElementById("btn-issue-precheck")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      if (!formEl) return;
+      const fdRaw = new FormData(formEl);
+      const lpUrl = String(fdRaw.get("landing_url") || "").trim();
+      let lType = "CATEGORY";
+      let lVal = lpUrl;
+      if (lpUrl.includes("/product/")) {
+        lType = "PRODUCT";
+        lVal = lpUrl.split("/product/")[1].split("?")[0].replace(/^\/+|\/+$/g, "");
+      } else if (lpUrl.includes("/product-category/")) {
+        lType = "CATEGORY";
+        lVal = lpUrl.split("/product-category/")[1].split("?")[0].replace(/^\/+|\/+$/g, "");
+      } else if (lpUrl && lpUrl.replace(/\/+$/, "").split("/").length <= 3) {
+        lType = "HOME";
+        lVal = "/";
+      }
+      const fd = new FormData();
+      fd.set("site_id", String(fdRaw.get("site_id") || activeSiteId));
+      fd.set("target_country", String(fdRaw.get("target_country") || "US"));
+      fd.set("media_type", String(fdRaw.get("media_type") || "STATIC_IMAGE"));
+      fd.set("hook_tag", String(fdRaw.get("hook_tag") || ""));
+      fd.set("selling_point_tag", String(fdRaw.get("selling_point_tag") || ""));
+      fd.set("landing_type", lType);
+      fd.set("landing_value", lVal);
+      fd.set("primary_text", String(fdRaw.get("primary_text") || ""));
+      fd.set("headline_text", String(fdRaw.get("headline_text") || ""));
+      fd.set("description_text", String(fdRaw.get("description_text") || ""));
+      const labId = String(fdRaw.get("lab_analysis_id") || "").trim();
+      if (labId) fd.set("lab_analysis_id", labId);
+      const rawFileObj = fdRaw.get("file");
+      const activeFile = (rawFileObj && rawFileObj.size > 0) ? rawFileObj : STATE.issuePendingFile;
+      if (activeFile && activeFile.size > 0) {
+        if (_fileKey(activeFile) !== _fileKey(STATE.issuePendingFile)) {
+          _setPendingIssueFile(activeFile);
+        }
+        fd.set("file", activeFile, activeFile.name || "creative.png");
+      }
+
+      STATE.linkPrefill = {
+        ...(STATE.linkPrefill || {}),
+        site_id: String(fdRaw.get("site_id") || activeSiteId),
+        target_country: String(fdRaw.get("target_country") || "US"),
+        hook_tag: String(fdRaw.get("hook_tag") || ""),
+        selling_point_tag: String(fdRaw.get("selling_point_tag") || ""),
+        landing_url: lpUrl,
+        primary_text: String(fdRaw.get("primary_text") || ""),
+        headline_text: String(fdRaw.get("headline_text") || ""),
+        description_text: String(fdRaw.get("description_text") || ""),
+      };
+
+      try {
+        await withAiLoading(btn, {
+          label: "AI 预检中",
+          bannerHost: formEl,
+          stages: [
+            "正在只读核验合规红线、品牌规则与跨站防撞图（零 Cxxxx 发号）…",
+            "正在核验落地页承接匹配度并生成优化文案建议…",
+          ],
+        }, async () => {
+          const pcRes = await api("/api/creatives/precheck", { method: "POST", body: fd });
+          STATE.issuePrecheckResult = pcRes;
+          STATE.issuePrecheckFileKey = activeFile ? _fileKey(activeFile) : (labId ? `lab::${labId}` : "");
+          toast(pcRes.verdict === "BLOCK" ? "⚠️ 预检发现风险提醒（不做硬拦截，已保留所选素材，可直接点「上传并生成专属链接」）" : "✅ 预检完成（已保留所选素材与配套文案，直接点「上传并生成专属链接」即可）");
+          if (STATE.activeTab === "issue_link") renderIssueLinkPage();
+        });
+      } catch (err) {
+        toast("预检失败：" + err.message);
+      }
+    });
+
     document.getElementById("btn-submit-audit-only")?.addEventListener("click", e => {
       activeAuditBtn = e.currentTarget;
       if (autoInp) autoInp.value = "0";
@@ -3050,6 +6882,37 @@
       e.preventDefault();
       const fd = new FormData(e.target);
       const wantAuto = String(fd.get("auto_issue") || "1") === "1";
+      const rawFileObj = fd.get("file");
+      const activeFile = (rawFileObj && rawFileObj.size > 0) ? rawFileObj : STATE.issuePendingFile;
+      const labId = String(fd.get("lab_analysis_id") || "").trim();
+      if ((!activeFile || activeFile.size === 0) && !labId) {
+        toast("请先选择素材图片");
+        document.getElementById("inp-issue-file")?.focus();
+        return;
+      }
+      if (activeFile && activeFile.size > 0) {
+        if (_fileKey(activeFile) !== _fileKey(STATE.issuePendingFile)) {
+          _setPendingIssueFile(activeFile);
+        }
+        fd.set("file", activeFile, activeFile.name || "creative.png");
+      }
+      // Persist precheck companion copy suggestions & fast-track MD5 proof so prechecked uploads skip duplicate LLM wait
+      const curFileKey = activeFile ? _fileKey(activeFile) : (labId ? `lab::${labId}` : "");
+      const matchesPrecheck = Boolean(
+        STATE.issuePrecheckResult
+        && (!STATE.issuePrecheckFileKey || STATE.issuePrecheckFileKey === curFileKey)
+      );
+      const pcSugs = STATE.issuePrecheckResult?.copy_suggestions;
+      if (matchesPrecheck && Array.isArray(pcSugs) && pcSugs.length) {
+        fd.set("precheck_copy_suggestions_json", JSON.stringify(pcSugs));
+      }
+      if (matchesPrecheck && STATE.issuePrecheckResult?.file_md5) {
+        fd.set("precheck_verified_md5", String(STATE.issuePrecheckResult.file_md5));
+        fd.set("precheck_hard_violations_json", JSON.stringify(STATE.issuePrecheckResult.hard_gate_violations || []));
+        if (STATE.issuePrecheckResult.visual_anchor_cn) {
+          fd.set("precheck_visual_anchor_cn", String(STATE.issuePrecheckResult.visual_anchor_cn));
+        }
+      }
       STATE.linkPrefill = {
         ...(STATE.linkPrefill || {}),
         site_id: String(fd.get("site_id") || activeSiteId),
@@ -3076,24 +6939,33 @@
       const triggerBtn = activeAuditBtn || formEl.querySelector('button[type="submit"]');
       try {
         await withAiLoading(triggerBtn, {
-          label: wantAuto ? "AI 预审并签发链接中" : "AI 合规预审中",
+          label: matchesPrecheck && wantAuto ? "极速签发专属链接中" : (wantAuto ? "AI 预审并签发链接中" : "AI 合规预审中"),
           bannerHost: formEl,
-          stages: [
-            "正在核验跨站加框/镜像/贴标防关联多维哈希门禁…",
-            "AI 合规与打分引擎正在扫描禁词、假折扣与站内真实满减…",
-            wantAuto ? "体检通过，正在向独立站签发专属 ?cr=Cxxxx 追踪链接…" : "正在输出图文合规诊断与改优建议…",
-          ],
+          stages: matchesPrecheck
+            ? [
+                "已复用预检 AI 结论，跳过重复大模型推理…",
+                "正在核验本地防撞图指纹并向独立站极速签发 ?cr=Cxxxx 追踪链接…",
+              ]
+            : [
+                "正在核验跨站加框/镜像/贴标防关联多维哈希门禁…",
+                "AI 合规与打分引擎正在扫描禁词、假折扣与站内真实满减…",
+                wantAuto ? "体检通过，正在向独立站签发专属 ?cr=Cxxxx 追踪链接…" : "正在输出图文合规诊断与改优建议…",
+              ],
         }, async () => {
           const res = await callAiAsync("/api/creatives/pre-audit", { method: "POST", body: fd }, "图文预审与签发链接");
           STATE.linkDraftAudit = res;
           if (res.issued_result) {
             STATE.linkIssuedResult = res.issued_result;
+            _setPendingIssueFile(null);
+            STATE.issuePrecheckResult = null;
             if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
             await refreshWorkbenchData();
-            toast(`✅ 已生成独立站投放链接：${res.issued_result.store_cr_code}`);
+            toast(res.issued_result.forced_override
+              ? `✅ 已生成独立站投放链接：${res.issued_result.store_cr_code}（配套文案已保存，右侧风险提醒仅供参考）`
+              : `✅ 已生成独立站投放链接：${res.issued_result.store_cr_code}（配套文案已保存至下方链接卡片）`);
           } else {
             STATE.linkIssuedResult = null;
-            if (res.verdict === "HARD_GATE_BLOCK") toast("触发封号/撞图红线拦截，请修改后重试");
+            if (res.verdict === "HARD_GATE_BLOCK") toast("发现风险提醒（不做硬拦截），可点右侧按钮继续生成链接");
           }
           if (autoInp) autoInp.value = "1";
           if (STATE.activeTab === "issue_link") renderIssueLinkPage();
@@ -3123,6 +6995,7 @@
               body: JSON.stringify({
                 draft_cr_id: STATE.linkDraftAudit.draft_cr_id,
                 use_exploration_bypass: Boolean(fd.get("use_exploration_bypass")),
+                force_issue: true,
                 overrides: {
                   hook_tag: p.hook_tag || undefined,
                   format_tag: p.format_tag || undefined,
@@ -3145,61 +7018,343 @@
       });
     }
 
-    main.querySelectorAll("[data-copy-txt]").forEach(btn => btn.addEventListener("click", () => copyText(btn.dataset.copyTxt)));
-
-    // Inline `换落地页` (`PATCH /api/creatives/{site_id}/{cr_code}/landing`)
-    main.querySelectorAll("[data-save-lp-code]").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const sid = btn.dataset.saveLpSite;
-        const code = btn.dataset.saveLpCode;
-        const gid = btn.dataset.saveLpGid;
-        const urlSel = main.querySelector(`[data-upd-lp-url="${CSS.escape(gid)}"]`);
-        const verInp = main.querySelector(`[data-upd-lp-ver="${CSS.escape(gid)}"]`);
-        const newLpUrl = urlSel ? urlSel.value.trim() : "";
-        const newLpVer = verInp ? verInp.value.trim() : "";
-        if (!newLpUrl) { toast("请选择目标落地页"); return; }
-        let lType = "CATEGORY";
-        let lVal = "bestselling";
-        if (newLpUrl.includes("/product/")) {
-          lType = "PRODUCT";
-          lVal = newLpUrl.split("/product/")[1].split("?")[0].replace(/^\/+|\/+$/g, "");
-        } else if (newLpUrl.includes("/product-category/")) {
-          lType = "CATEGORY";
-          lVal = newLpUrl.split("/product-category/")[1].split("?")[0].replace(/^\/+|\/+$/g, "");
-        } else if (newLpUrl.replace(/\/+$/, "").split("/").length <= 3) {
-          lType = "HOME";
-          lVal = "";
-        }
-        toast(`正在修改 ${code} 的落地页…`);
+    const openCompanionCopyModal = creativeObj => {
+      if (!creativeObj) return;
+      const copies = Array.isArray(creativeObj.companion_copies) ? creativeObj.companion_copies : [];
+      const savedCopy = creativeObj.saved_copy || null;
+      const fnameShow = creativeObj._filename || creativeObj.upload_filename || "未记录文件名";
+      const vAnchor = String(creativeObj.companion_visual_anchor || "").trim();
+      const lastHint = String(creativeObj.companion_direction_hint || "").trim();
+      const renderCopyBlock = (title, obj, highlight = false, idx = -1) => {
+        const pt = String(obj?.primary_text || "").trim();
+        const hl = String(obj?.headline_text || "").trim();
+        const ds = String(obj?.description_text || "").trim();
+        const badge = String(obj?.style_badge || "").trim();
+        const cls = idx === 0 ? "is-shock" : (idx === 1 ? "is-urgency" : "is-sniper");
+        const fullTxt = [pt ? `Primary Text:\n${pt}` : "", hl ? `Headline: ${hl}` : "", ds ? `Description: ${ds}` : ""].filter(Boolean).join("\n\n");
+        return `
+          <div class="${highlight ? "proposal-box" : "mem-item"} small" style="padding:10px 12px; display:flex; flex-direction:column; gap:6px;">
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                ${badge ? `<span class="copy-style-pill ${cls}">${esc(badge)}</span>` : ""}
+                <strong>${esc(title)}</strong>
+              </div>
+              <div class="chip-row">
+                ${pt ? `<button type="button" class="lumi-btn lumi-btn--small" data-modal-copy="${esc(pt)}">复制正文</button>` : ""}
+                ${hl ? `<button type="button" class="lumi-btn lumi-btn--small" data-modal-copy="${esc(hl)}">复制标题</button>` : ""}
+                ${ds ? `<button type="button" class="lumi-btn lumi-btn--small" data-modal-copy="${esc(ds)}">复制副标题</button>` : ""}
+                ${fullTxt ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-modal-copy="${esc(fullTxt)}">📋 复制整套</button>` : ""}
+              </div>
+            </div>
+            ${pt ? `<div style="white-space:pre-wrap; line-height:1.55;">${esc(pt)}</div>` : ""}
+            ${hl ? `<div><strong>标题 Headline：</strong>${esc(hl)}</div>` : ""}
+            ${ds ? `<div class="muted"><strong>副标题 Description：</strong>${esc(ds)}</div>` : ""}
+          </div>
+        `;
+      };
+      openModal(`📝 ${creativeObj.store_cr_code} 配套投放文案`, `
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div style="display:flex; gap:10px; align-items:center;">
+              ${creativeObj.preview_url ? `<img class="thumb-sm" src="${esc(creativeObj.preview_url)}" alt="${esc(creativeObj.store_cr_code)}" onerror="this.style.display='none'">` : ""}
+              <div class="small">
+                <div><strong class="mono">${esc(creativeObj.store_cr_code)}</strong> · <span>📄 ${esc(fnameShow)}</span> · <span class="pill-tag">${esc(formatLinkCountryPill(creativeObj.target_country || "US"))}</span></div>
+                <div class="muted" style="margin-top:2px;">已开启全盘跨站防重复记忆：每次重生成自动避开旧版与全站近期开头，换全新视角。</div>
+                ${vAnchor ? `<div style="margin-top:3px; color:var(--primary);">🎯 <strong>看图锚点：</strong>${esc(vAnchor)}</div>` : ""}
+              </div>
+            </div>
+            <button type="button" id="btn-modal-regen-copy" class="lumi-btn lumi-btn--tonal lumi-btn--small">🔄 重新生成 3 套文案</button>
+          </div>
+          <div class="recessed-box small" style="padding:8px 10px; display:flex; flex-direction:column; gap:6px;">
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <input type="text" id="modal-regen-direction" class="input small" style="flex:1; min-width:220px;" value="${esc(lastHint)}" maxlength="160" placeholder="方向微调（选填，留空自动换全新视角；如：突出黑五买赠 / 偏向诊所批发 / 全用 3 行短句）">
+            </div>
+            <div class="chip-row" style="gap:5px; flex-wrap:wrap;">
+              <span class="muted" style="font-size:11px;">快捷微调：</span>
+              <button type="button" class="lumi-btn lumi-btn--small" data-hint-chip="3套都控制为高穿透极短句，3-5行内直接打核心卖点">⚡ 极短爆点</button>
+              <button type="button" class="lumi-btn lumi-btn--small" data-hint-chip="重点围绕 >=99% HPLC 批次COA与实验室质检透明建立信任">🔬 侧重COA质检</button>
+              <button type="button" class="lumi-btn lumi-btn--small" data-hint-chip="重点面向小B/诊所/复购批发客，突出单支试单+10支整盒阶梯价">📦 批发阶梯价</button>
+              <button type="button" class="lumi-btn lumi-btn--small" data-hint-chip="紧扣画面里的促销活动/节日折扣机制，制造透明让利紧迫感">🎯 强促销活动</button>
+            </div>
+          </div>
+          ${savedCopy ? renderCopyBlock("⭐ 发号时已填/选用的投放文案", savedCopy, true, -1) : ""}
+          ${copies.length
+            ? copies.map((sg, i) => renderCopyBlock(sg.angle || `配套文案 ${i + 1}`, sg, false, i)).join("")
+            : `<div class="recessed-box small muted">暂无 AI 生成的 3 套风格文案，可点击上方「🔄 重新生成 3 套文案」立即生成。</div>`}
+        </div>
+      `);
+      const modalBody = document.getElementById("modal-body");
+      modalBody?.querySelectorAll("[data-modal-copy]").forEach(b => {
+        b.addEventListener("click", () => copyText(b.dataset.modalCopy, b));
+      });
+      const hintInput = document.getElementById("modal-regen-direction");
+      modalBody?.querySelectorAll("[data-hint-chip]").forEach(ch => {
+        ch.addEventListener("click", () => {
+          if (hintInput) {
+            hintInput.value = ch.dataset.hintChip || "";
+            hintInput.focus();
+          }
+        });
+      });
+      document.getElementById("btn-modal-regen-copy")?.addEventListener("click", async e => {
+        const rb = e.currentTarget;
+        const dirHint = String(hintInput?.value || "").trim();
+        rb.disabled = true;
+        rb.textContent = "AI 定制生成中…";
         try {
-          const r = await api(`/api/creatives/${encodeURIComponent(sid)}/${encodeURIComponent(code)}/landing`, {
-            method: "PATCH",
+          await api(`/api/creatives/${encodeURIComponent(creativeObj.site_id)}/${encodeURIComponent(creativeObj.store_cr_code)}/generate-copy`, {
+            method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              landing_type: lType,
-              landing_value: lVal,
-              landing_url: newLpUrl,
-              lp_ver: newLpVer,
-            }),
+            body: JSON.stringify({ allow_llm: true, direction_hint: dirHint }),
           });
           await refreshWorkbenchData();
-          toast(`${code} 落地页已更新，请复制新链接到 Meta 替换旧链接！`);
-          if (r.tracking_url) copyText(r.tracking_url);
-          renderIssueLinkPage();
-        } catch (err) { toast("更换落地页失败：" + err.message); }
+          const fresh = (STATE.wb?.creatives_vault || []).find(x => x.global_cr_id === creativeObj.global_cr_id);
+          toast(`✅ 已为 ${creativeObj.store_cr_code} 重新生成 3 套差异化配套文案`);
+          if (STATE.activeTab === "issue_link") renderIssueLinkPage();
+          if (fresh) openCompanionCopyModal(fresh);
+        } catch (err) {
+          rb.disabled = false;
+          rb.textContent = "🔄 重新生成 3 套文案";
+          toast("生成配套文案失败：" + err.message);
+        }
       });
+    };
+
+    const bindLinksListEvents = hostEl => {
+      if (!hostEl) return;
+      hostEl.querySelectorAll("[data-copy-txt]").forEach(btn => btn.addEventListener("click", () => copyText(btn.dataset.copyTxt, btn)));
+
+      // View saved companion copy modal (`📝 查看配套文案`)
+      hostEl.querySelectorAll("[data-view-copy-gid]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const gid = btn.dataset.viewCopyGid;
+          const found = enrichedSiteCreatives.find(x => x.global_cr_id === gid)
+            || (STATE.wb?.creatives_vault || []).find(x => x.global_cr_id === gid);
+          if (found) openCompanionCopyModal(found);
+        });
+      });
+
+      // On-demand companion copy generation (`✨ 生成配套文案`) when link was issued without precheck
+      hostEl.querySelectorAll("[data-gen-copy-code]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sid = btn.dataset.genCopySite;
+          const code = btn.dataset.genCopyCode;
+          const gid = btn.dataset.genCopyGid;
+          const oldTxt = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = "生成文案中…";
+          try {
+            await api(`/api/creatives/${encodeURIComponent(sid)}/${encodeURIComponent(code)}/generate-copy`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ allow_llm: true }),
+            });
+            await refreshWorkbenchData();
+            const fresh = (STATE.wb?.creatives_vault || []).find(x => x.global_cr_id === gid);
+            toast(`✅ 已为 ${code} 生成并保存 3 套配套文案`);
+            if (STATE.activeTab === "issue_link") renderIssueLinkPage();
+            if (fresh) openCompanionCopyModal(fresh);
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = oldTxt;
+            toast("生成配套文案失败：" + err.message);
+          }
+        });
+      });
+
+      // Inline `换落地页` (`PATCH /api/creatives/{site_id}/{cr_code}/landing`)
+      hostEl.querySelectorAll("[data-save-lp-code]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sid = btn.dataset.saveLpSite;
+          const code = btn.dataset.saveLpCode;
+          const gid = btn.dataset.saveLpGid;
+          const urlSel = hostEl.querySelector(`[data-upd-lp-url="${CSS.escape(gid)}"]`);
+          const verInp = hostEl.querySelector(`[data-upd-lp-ver="${CSS.escape(gid)}"]`);
+          const newLpUrl = urlSel ? urlSel.value.trim() : "";
+          const newLpVer = verInp ? verInp.value.trim() : "";
+          if (!newLpUrl) { toast("请选择目标落地页"); return; }
+          let lType = "CATEGORY";
+          let lVal = "bestselling";
+          if (newLpUrl.includes("/product/")) {
+            lType = "PRODUCT";
+            lVal = newLpUrl.split("/product/")[1].split("?")[0].replace(/^\/+|\/+$/g, "");
+          } else if (newLpUrl.includes("/product-category/")) {
+            lType = "CATEGORY";
+            lVal = newLpUrl.split("/product-category/")[1].split("?")[0].replace(/^\/+|\/+$/g, "");
+          } else if (newLpUrl.replace(/\/+$/, "").split("/").length <= 3) {
+            lType = "HOME";
+            lVal = "";
+          }
+          toast(`正在修改 ${code} 的落地页…`);
+          try {
+            const r = await api(`/api/creatives/${encodeURIComponent(sid)}/${encodeURIComponent(code)}/landing`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                landing_type: lType,
+                landing_value: lVal,
+                landing_url: newLpUrl,
+                lp_ver: newLpVer,
+              }),
+            });
+            await refreshWorkbenchData();
+            toast(`${code} 落地页已更新，请复制新链接到 Meta 替换旧链接！`);
+            if (r.tracking_url) copyText(r.tracking_url);
+            renderIssueLinkPage();
+          } catch (err) { toast("更换落地页失败：" + err.message); }
+        });
+      });
+
+      // Acknowledge Meta URL replacement
+      hostEl.querySelectorAll("[data-ack-sync]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          try {
+            await api(`/api/creatives/${encodeURIComponent(btn.dataset.ackSync)}/ack-url-sync`, { method: "POST" });
+            await refreshWorkbenchData();
+            renderIssueLinkPage();
+          } catch (err) { toast(err.message); }
+        });
+      });
+
+      // Lossless archive / unarchive (`POST /api/creatives/{site_id}/{cr_code}/archive`)
+      hostEl.querySelectorAll("[data-archive-link-code]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sid = btn.dataset.archiveLinkSite;
+          const code = btn.dataset.archiveLinkCode;
+          const nextArchived = btn.dataset.archiveNext !== "0";
+          btn.disabled = true;
+          try {
+            const res = await api(`/api/creatives/${encodeURIComponent(sid)}/${encodeURIComponent(code)}/archive`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ archived: nextArchived }),
+            });
+            await refreshWorkbenchData();
+            toast(res.note_cn || (nextArchived ? `已归档 ${code}` : `已恢复显示 ${code}`));
+            renderIssueLinkPage();
+          } catch (err) {
+            btn.disabled = false;
+            toast((nextArchived ? "归档失败：" : "恢复失败：") + err.message);
+          }
+        });
+      });
+
+      // Bridge §5 delete creative link (`POST /api/creatives/{site_id}/{cr_code}/delete` -> WP `creatives/delete`)
+      hostEl.querySelectorAll("[data-delete-link-code]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sid = btn.dataset.deleteLinkSite;
+          const code = btn.dataset.deleteLinkCode;
+          const ok = window.confirm(
+            `确定删除素材链接 ${code} 吗？\n\n`
+            + `• 系统会优先调用独立站删除接口（未使用则永久作废，已有投放数据则由独立站转为归档）；\n`
+            + `• 若独立站尚未上线或删除接口暂不可用，将自动降级为清除该链接在本系统的全部关联与图片指纹（从列表及归档彻底移除，后续同步不会复活）。\n`
+            + `• 注意：不会自动关停 Meta 上的广告，如需停投请先在 Meta 后台关闭。`
+          );
+          if (!ok) return;
+          btn.disabled = true;
+          try {
+            const res = await api(`/api/creatives/${encodeURIComponent(sid)}/${encodeURIComponent(code)}/delete`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ if_in_use: "archive" }),
+            });
+            await refreshWorkbenchData();
+            toast(res.note_cn || `已处理 ${code}`);
+            renderIssueLinkPage();
+          } catch (err) {
+            btn.disabled = false;
+            toast("删除失败：" + err.message);
+          }
+        });
+      });
+    };
+
+    document.getElementById("btn-toggle-archived-links")?.addEventListener("click", () => {
+      STATE.issueLinksShowArchived = !STATE.issueLinksShowArchived;
+      renderIssueLinkPage();
     });
 
-    // Acknowledge Meta URL replacement
-    main.querySelectorAll("[data-ack-sync]").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        try {
-          await api(`/api/creatives/${encodeURIComponent(btn.dataset.ackSync)}/ack-url-sync`, { method: "POST" });
-          await refreshWorkbenchData();
-          renderIssueLinkPage();
-        } catch (err) { toast(err.message); }
-      });
+    const rerenderLinksOnly = () => {
+      const listHost = document.getElementById("my-creative-links-list");
+      const cntEl = document.getElementById("my-creative-links-count");
+      const resetBtn = document.getElementById("btn-links-reset-filters");
+      if (resetBtn) resetBtn.style.display = hasActiveLinkFilters() ? "" : "none";
+      const filtered = getFilteredSortedCreatives();
+      if (cntEl) {
+        cntEl.textContent = STATE.issueLinksShowArchived
+          ? `已归档素材链接（${filtered.length}${filtered.length !== currentViewPool.length ? ` / 共 ${currentViewPool.length}` : ""}）`
+          : `我的素材链接（${filtered.length}${filtered.length !== currentViewPool.length ? ` / 共 ${currentViewPool.length}` : ""}）`;
+      }
+      if (listHost) {
+        listHost.innerHTML = filtered.length
+          ? filtered.map(renderLinkCardItemHtml).join("")
+          : `<div class="recessed-box small muted">${currentViewPool.length ? "当前筛选条件下没有匹配的素材链接，可点击「清空筛选」查看全部。" : (STATE.issueLinksShowArchived ? "暂无已归档链接。" : "当前店铺暂无已生成链接的素材记录（可在上方上传首张素材生成链接）。")}</div>`;
+        bindLinksListEvents(listHost);
+      }
+    };
+
+    document.getElementById("inp-links-search")?.addEventListener("input", e => {
+      STATE.issueLinksQuery = e.target.value;
+      rerenderLinksOnly();
     });
+    document.getElementById("sel-links-country")?.addEventListener("change", e => {
+      STATE.issueLinksCountry = e.target.value;
+      rerenderLinksOnly();
+    });
+    document.getElementById("sel-links-sort")?.addEventListener("change", e => {
+      STATE.issueLinksSort = e.target.value;
+      rerenderLinksOnly();
+    });
+    document.getElementById("sel-links-time-preset")?.addEventListener("change", e => {
+      const preset = e.target.value || "ALL";
+      STATE.issueLinksTimePreset = preset;
+      if (preset !== "CUSTOM") {
+        const rng = resolvePresetDates(preset);
+        STATE.issueLinksDateFrom = rng.from;
+        STATE.issueLinksDateTo = rng.to;
+        const fromEl = document.getElementById("inp-links-date-from");
+        const toEl = document.getElementById("inp-links-date-to");
+        if (fromEl) fromEl.value = rng.from;
+        if (toEl) toEl.value = rng.to;
+      }
+      rerenderLinksOnly();
+    });
+    const syncCustomDateFilter = () => {
+      const fromEl = document.getElementById("inp-links-date-from");
+      const toEl = document.getElementById("inp-links-date-to");
+      const presetEl = document.getElementById("sel-links-time-preset");
+      STATE.issueLinksDateFrom = fromEl ? fromEl.value.trim() : "";
+      STATE.issueLinksDateTo = toEl ? toEl.value.trim() : "";
+      STATE.issueLinksTimePreset = (STATE.issueLinksDateFrom || STATE.issueLinksDateTo) ? "CUSTOM" : "ALL";
+      if (presetEl) presetEl.value = STATE.issueLinksTimePreset;
+      rerenderLinksOnly();
+    };
+    document.getElementById("inp-links-date-from")?.addEventListener("change", syncCustomDateFilter);
+    document.getElementById("inp-links-date-to")?.addEventListener("change", syncCustomDateFilter);
+    document.getElementById("btn-links-reset-filters")?.addEventListener("click", () => {
+      STATE.issueLinksQuery = "";
+      STATE.issueLinksCountry = "";
+      STATE.issueLinksTimePreset = "ALL";
+      STATE.issueLinksDateFrom = "";
+      STATE.issueLinksDateTo = "";
+      const sEl = document.getElementById("inp-links-search");
+      const cEl = document.getElementById("sel-links-country");
+      const pEl = document.getElementById("sel-links-time-preset");
+      const fEl = document.getElementById("inp-links-date-from");
+      const tEl = document.getElementById("inp-links-date-to");
+      if (sEl) sEl.value = "";
+      if (cEl) cEl.value = "";
+      if (pEl) pEl.value = "ALL";
+      if (fEl) fEl.value = "";
+      if (tEl) tEl.value = "";
+      rerenderLinksOnly();
+    });
+
+    // Bind copy buttons outside links list (AI panel, etc.) and bind all link list actions
+    document.getElementById("issue-ai-analysis-panel")?.querySelectorAll("[data-copy-txt]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyTxt, btn));
+    });
+    bindLinksListEvents(document.getElementById("my-creative-links-list"));
 
     // Relink unregistered ad to existing creative (`归到这个素材`)
     main.querySelectorAll("[data-reclaim-ad]").forEach(btn => {
@@ -3231,6 +7386,45 @@
         renderIssueLinkPage();
         window.scrollTo({ top: 0, behavior: "smooth" });
         toast(`已绑定广告 ${adId}，请在上方选择图片并点「上传并生成链接」完成补传归位`);
+      });
+    });
+
+    // Permanently ignore suspected bot / probe noise (`忽略噪音`)
+    main.querySelectorAll("[data-ignore-unreg-ad]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.ignoreUnregSite || activeSiteId;
+        const adId = btn.dataset.ignoreUnregAd || "";
+        const adName = btn.dataset.ignoreUnregName || "";
+        if (!sid || !adId) return;
+        try {
+          await api(`/api/store/${encodeURIComponent(sid)}/ignore-unreg-ad`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ad_id: adId, ad_name: adName, reason_cn: "用户标记为爬虫/探测噪音忽略" }),
+          });
+          await refreshWorkbenchData();
+          toast(`已永久忽略噪音编号 ${adId}（后续同步不再弹出，可在底部「已忽略」随时恢复）`);
+          renderIssueLinkPage();
+        } catch (err) { toast("忽略失败：" + err.message); }
+      });
+    });
+
+    // Restore an ignored unregistered ad (`恢复`)
+    main.querySelectorAll("[data-restore-unreg-ad]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.restoreUnregSite || activeSiteId;
+        const adId = btn.dataset.restoreUnregAd || "";
+        if (!sid || !adId) return;
+        try {
+          await api(`/api/store/${encodeURIComponent(sid)}/restore-unreg-ad`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ad_id: adId }),
+          });
+          await refreshWorkbenchData();
+          toast(`已恢复记录 ${adId}`);
+          renderIssueLinkPage();
+        } catch (err) { toast("恢复失败：" + err.message); }
       });
     });
   }
@@ -3358,6 +7552,16 @@
         <div class="small muted mono" style="margin-top:2px;">点击率 ${it.ctr_pct ?? 0}%${esc(visitPart)}</div>
         ${extraParts.length ? `<div class="small muted mono" style="margin-top:2px;">${esc(extraParts.join(" · "))}</div>` : ""}
       `;
+    } else if (it.verdict_code === "PENDING_LAUNCH" && it.has_csv_snapshot) {
+      colSpendHtml = `
+        <div class="mono"><strong>$0.00</strong></div>
+        <div class="small muted" style="margin-top:2px;">CSV 已导入 · 0 曝光冷启动</div>
+      `;
+    } else if (it.verdict_code === "PENDING_LAUNCH") {
+      colSpendHtml = `
+        <div><span class="pill-tag">已领链·待起量</span></div>
+        <div class="small muted" style="margin-top:3px;">开跑起量或导 CSV 后自动填充</div>
+      `;
     } else {
       colSpendHtml = `
         <div><span class="pill-warn">待传 CSV</span></div>
@@ -3370,21 +7574,24 @@
     const paidRev = Number(it.paid_revenue_usd || 0);
     let unitCostHtml = "";
     if (paidCnt > 0 && it.realized_cpa_usd != null) {
-      unitCostHtml = ` · 单均 <strong>$${it.realized_cpa_usd}</strong> <span class="muted">(保本 $${it.breakeven_cpa_usd})</span>`;
+      unitCostHtml = ` · 单均 <strong>$${it.realized_cpa_usd}</strong> <span class="muted">(预警线 $${it.breakeven_cpa_usd})</span>`;
     } else if (paidCnt > 0 && Number(it.spend_usd || 0) <= 0) {
       unitCostHtml = ` · <span class="muted">单均待传CSV</span>`;
     } else if (it.cpqi_usd != null) {
       unitCostHtml = ` · 单次意向 $${it.cpqi_usd}`;
     }
 
+    const rawBridgeVis = Number(it.store_visitors ?? 0);
+    const valBridgeVis = Number(it.store_valid_visitors ?? 0);
+    const visLabel = rawBridgeVis > valBridgeVis ? `${valBridgeVis}（总${rawBridgeVis}）` : `${valBridgeVis}`;
     const funnelLine = it.has_store_bridge_truth
-      ? `进站 ${it.store_valid_visitors ?? 0} → 加购 ${it.store_add_to_cart ?? 0} → 结账 ${it.store_checkout ?? 0} → 收银台 ${it.store_cashier ?? 0}`
+      ? `进站 ${visLabel} → 加购 ${it.store_add_to_cart ?? 0} → 结账 ${it.store_checkout ?? 0} → 收银台 ${it.store_cashier ?? 0}`
       : `发起结账 ${it.dedup_ic_cnt ?? 0}${Number(it.qualified_wa_cnt || 0) > 0 ? ` · 批发询盘 ${it.qualified_wa_cnt}` : ""}`;
 
     const colFunnelHtml = `
       <div class="mono">实付 <strong>${paidCnt}</strong> 单${paidRev > 0 ? ` ($${paidRev.toFixed(0)})` : ""}${unitCostHtml}</div>
       <div class="small muted mono" style="margin-top:2px;">${esc(funnelLine)}</div>
-      ${it.persona_badge_cn ? `<div class="small muted" style="margin-top:2px;">${esc(it.persona_badge_cn)}</div>` : ""}
+      ${it.persona_badge_cn && !String(it.persona_badge_cn).includes("分") ? `<div class="small muted" style="margin-top:2px;">${esc(it.persona_badge_cn)}</div>` : ""}
     `;
 
     // Column 4: Verdict & Plain-Chinese Explanation
@@ -3398,7 +7605,10 @@
       badgeHtml = `<span class="${pillCls}">${esc(_plainChineseGuide(it.verdict_badge_cn))}</span>`;
     }
     const colVerdictHtml = `
-      <div>${badgeHtml}</div>
+      <div class="chip-row" style="gap:4px;">
+        ${badgeHtml}
+        ${it.fault_stage_cn && !isBlacklisted ? `<span class="pill-tag" title="${esc(it.fault_stage_detail_cn || "")}">${esc(it.fault_stage_cn)}</span>` : ""}
+      </div>
       ${it.verdict_sub_tag && !isBlacklisted ? `<div class="small" style="margin-top:3px; font-weight:600;">${esc(_plainChineseGuide(it.verdict_sub_tag))}</div>` : ""}
       <div class="small muted" style="margin-top:3px; max-width:290px; line-height:1.45;">${esc(_plainChineseGuide(isBlacklisted ? "已锁定图像指纹，上传相似图将自动拦截防重复空烧" : it.action_guide_cn))}</div>
       ${it.cashier_diagnosis && !isBlacklisted ? `<div class="small" style="margin-top:3px;"><span class="pill-warn">💳 ${esc(it.cashier_diagnosis.label_cn)}</span></div>` : ""}
@@ -3408,6 +7618,11 @@
     let primaryActHtml = "";
     if (isBlacklisted) {
       primaryActHtml = `<span class="pill-muted" title="已锁定图像指纹，拦截重复上传">已锁指纹</span>`;
+    } else if (it.verdict_code === "PENDING_LAUNCH") {
+      primaryActHtml = `
+        ${!it.has_csv_snapshot ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-hr-goto-csv="${esc(it.site_id)}">去传 CSV →</button>` : `<span class="pill-tag">等起量</span>`}
+        <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-hr-archive="${esc(it.global_cr_id)}" title="若该链接已废弃不再投放，可从赛马榜移除归档">归档停投</button>
+      `;
     } else if (it.verdict_code === "AWAITING_CSV_SPEND") {
       primaryActHtml = `
         <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-hr-goto-csv="${esc(it.site_id)}">去传 CSV →</button>
@@ -3451,13 +7666,16 @@
   }
 
   function renderHorseRaceWarRoomHtml(isAdmin = false) {
-    const hr = STATE.wb.horse_race || {};
+    const hr = (STATE.hrBoardData && STATE.hrBoardData.war_room) ? STATE.hrBoardData.war_room : (STATE.wb.horse_race || {});
     const sc = hr.summary_cards || {};
     const aboS = sc.abo_slots || {};
     const seedS = sc.seed_radar || {};
     const promS = sc.ready_to_promote || {};
     const gw = hr.gateway_outage_shield || {};
     const sites = STATE.wb.sites || [];
+    const ptToday = STATE.wb?.clock?.pt_date || "";
+    const curStart = STATE.hrStartDate || STATE.hrBoardData?.start_date_pt || ptToday;
+    const curEnd = STATE.hrEndDate || STATE.hrBoardData?.end_date_pt || curStart;
 
     STATE.hrActiveTab = _normalizeHrFilterKey(STATE.hrActiveTab);
 
@@ -3549,13 +7767,29 @@
 
     const brAlerts = hr.bridge_alerts || STATE.wb.bridge_alerts || {};
     const cashierAlerts = hr.cashier_bottleneck_alerts || [];
-    const bridgeAlertBannerHtml = brAlerts.has_any_alert ? `
+    const actionableUnregCnt = Number(brAlerts.total_actionable_unreg_ads ?? brAlerts.total_unreg_ads ?? 0);
+    const actionableMissingCnt = Number(brAlerts.total_actionable_missing_param_ads ?? brAlerts.total_missing_param_ads ?? 0);
+    const untaggedAlertSites = brAlerts.untagged_alert_sites || [];
+    const hasActionableBridgeAlert = Boolean(
+      actionableUnregCnt > 0 || actionableMissingCnt > 0 || untaggedAlertSites.length > 0
+    );
+    const bridgeAlertParts = [];
+    if (actionableUnregCnt > 0) {
+      bridgeAlertParts.push(`未登记广告 <strong>${actionableUnregCnt}</strong> 条`);
+    }
+    if (actionableMissingCnt > 0) {
+      bridgeAlertParts.push(`有点击 0 带参广告 <strong>${actionableMissingCnt}</strong> 条`);
+    }
+    untaggedAlertSites.forEach(u => {
+      bridgeAlertParts.push(
+        `<strong>${esc(u.site_display_name)}</strong> 未带参访客占比 <strong style="color:var(--error);">${u.untagged_share_pct}%</strong>`
+      );
+    });
+    const bridgeAlertBannerHtml = hasActionableBridgeAlert ? `
       <div class="banner-err" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
         <div class="small">
-          <strong>🚨 独立站漏参待补链提醒：</strong>
-          未登记广告 <strong>${brAlerts.total_unreg_ads || 0}</strong> 条 ·
-          有点击 0 带参广告 <strong>${brAlerts.total_missing_param_ads || 0}</strong> 条
-          ${(brAlerts.untagged_alert_sites || []).map(u => ` · <strong>${esc(u.site_display_name)}</strong> 未带参访客占比 <strong style="color:var(--error);">${u.untagged_share_pct}%</strong>`).join("")}
+          <strong>🚨 独立站真实漏参待补链提醒：</strong>
+          ${bridgeAlertParts.join(" · ")}
         </div>
         <button type="button" class="lumi-btn lumi-btn--small" onclick="document.querySelector('[data-tab=issue_link]')?.click()">去补绑素材编号 →</button>
       </div>
@@ -3589,7 +7823,16 @@
             </button>
           </div>
 
-          <div class="chip-row">
+          <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
+            <div class="hr-date-bar">
+              <span class="small muted">📅 美西结算日：</span>
+              <input type="date" id="inp-hr-start" class="input" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(curStart)}">
+              <span class="small muted">至</span>
+              <input type="date" id="inp-hr-end" class="input" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(curEnd)}">
+              <button type="button" id="btn-hr-apply-date" class="lumi-btn lumi-btn--accent lumi-btn--small">查该日赛马</button>
+              <button type="button" id="btn-hr-today" class="lumi-btn lumi-btn--small">今日 PT</button>
+              <button type="button" id="btn-hr-7d" class="lumi-btn lumi-btn--small">近 7 天</button>
+            </div>
             ${isAdmin && sites.length > 1 ? `
               <select class="input" style="width:auto; padding:5px 10px;" id="hr-site-sel">
                 <option value="">全部站点 (${sites.length}站)</option>
@@ -3601,14 +7844,15 @@
               <option value="US" ${STATE.hrCountryFilter === "US" ? "selected" : ""}>US 美国</option>
               <option value="PR" ${STATE.hrCountryFilter === "PR" ? "selected" : ""}>PR 波多黎各</option>
             </select>
-            <input class="input" style="width:190px; padding:5px 10px;" id="hr-search-inp" placeholder="搜编号 / 站点 / 投手 / 卖点…" value="${esc(STATE.hrSearch)}">
+            <input class="input" style="width:170px; padding:5px 10px;" id="hr-search-inp" placeholder="搜编号 / 站点 / 投手…" value="${esc(STATE.hrSearch)}">
             <button type="button" id="btn-hr-to-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">勾选去复盘</button>
           </div>
         </div>
 
         <div class="row-between small muted" style="padding:4px 0 6px;">
           <div>
-            正在测试 <strong>${aboS.active_abo_count ?? 0}/${aboS.max_safe_slots ?? 6}</strong> 组 ·
+            正在测试 <strong>${aboS.active_abo_count ?? 0}/${aboS.max_safe_slots ?? 6}</strong> 组
+            ${Number(aboS.pending_launch_count || 0) > 0 ? ` · 已领链待起量 <strong>${aboS.pending_launch_count}</strong> 张` : ""} ·
             刚上新不满 2 天 <strong>${seedS.protected_48h_count ?? 0}</strong> 张 ·
             跑出来的好图 <strong>${promS.winner_count ?? 0}</strong> 张
             ${STATE.hrActiveTab === "winners" && isAdmin ? ` · <span>同风格图已自动归并取最优代表</span>` : ""}
@@ -3646,21 +7890,219 @@
     `;
   }
 
+  function formatAdAccountOptionLabel(a) {
+    if (!a) return "";
+    const id = String(a.ad_account_id || "").trim();
+    const name = String(a.account_name || "").trim();
+    const note = String(a.bm_note || a.market_note || "").trim();
+    const st = String(a.account_status_cn || a.account_status || "在投").trim();
+    const isAutoId = /^ACC_/i.test(id);
+    const title = name
+      ? (isAutoId || name === id ? name : `${name} (${id})`)
+      : id;
+    return `${title}${note ? `（${note}）` : ""} · ${st}`;
+  }
+
+  function openManualAdAccountModal(defaultSiteId, editAcct, onSaved) {
+    const sites = (STATE.wb?.sites || []).filter(s => s.is_active !== 0 && s.is_active !== false);
+    const curSiteId = (editAcct && editAcct.site_id) || defaultSiteId || sites[0]?.site_id || "";
+    const isEdit = Boolean(editAcct && editAcct.ad_account_id);
+    const editTitle = editAcct?.account_name || editAcct?.ad_account_id || "";
+    openModal(isEdit ? `编辑广告账户 · ${editTitle}` : "+ 手动添加广告账户", `
+      <form id="form-manual-ad-account" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="field">
+          <label>所属站点 *</label>
+          <select class="input" name="site_id" ${isEdit ? "disabled" : ""} required>
+            ${sites.map(s => `<option value="${esc(s.site_id)}" ${s.site_id === curSiteId ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
+          </select>
+          ${isEdit ? `<input type="hidden" name="site_id" value="${esc(curSiteId)}">` : ""}
+        </div>
+        <div class="field">
+          <label>账户名称 *</label>
+          <input class="input" name="account_name" value="${esc(editAcct?.account_name || (isEdit ? editAcct?.ad_account_id : "") || "")}" placeholder="如 主力户 01 / 芒果美区户" required>
+        </div>
+        <div class="field">
+          <label>备注（选填）</label>
+          <input class="input" name="bm_note" value="${esc(editAcct?.bm_note || "")}" placeholder="选填，如所属 BM 或用途说明">
+        </div>
+        ${isEdit ? `<input type="hidden" name="ad_account_id" value="${esc(editAcct.ad_account_id)}">` : ""}
+        <div class="row-between" style="margin-top:4px;">
+          <button type="button" class="lumi-btn lumi-btn--small" onclick="document.getElementById('global-modal')?.classList.add('is-hidden')">取消</button>
+          <button type="submit" id="btn-submit-manual-acct" class="lumi-btn lumi-btn--accent">${isEdit ? "保存修改" : "保存并自动选中该账户"}</button>
+        </div>
+      </form>
+    `);
+    document.getElementById("form-manual-ad-account")?.addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const btn = document.getElementById("btn-submit-manual-acct");
+      if (btn) { btn.disabled = true; btn.textContent = "保存中…"; }
+      try {
+        const res = await api("/api/ad-accounts/manual-save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            site_id: String(fd.get("site_id") || "").trim(),
+            ad_account_id: String(fd.get("ad_account_id") || "").trim(),
+            account_name: String(fd.get("account_name") || "").trim(),
+            bm_note: String(fd.get("bm_note") || "").trim(),
+            market_note: isEdit ? String(editAcct?.market_note || "").trim() : "",
+            account_timezone: isEdit ? String(editAcct?.account_timezone || "UTC-8").trim() : "UTC-8",
+            account_status: isEdit ? String(editAcct?.account_status || "ACTIVE").trim() : "ACTIVE",
+          }),
+        });
+        await refreshWorkbenchData();
+        const savedAcc = res.account || res || {};
+        const savedId = savedAcc.ad_account_id || res.ad_account_id || "";
+        const savedName = savedAcc.account_name || savedId;
+        document.getElementById("global-modal")?.classList.add("is-hidden");
+        toast(`✅ 账户【${savedName}】已保存`);
+        if (typeof onSaved === "function") onSaved(savedId);
+      } catch (err) {
+        if (btn) { btn.disabled = false; btn.textContent = isEdit ? "保存修改" : "保存并自动选中该账户"; }
+        toast("保存账户失败：" + err.message);
+      }
+    });
+  }
+
+  async function openManageAdAccountsModal(defaultSiteId, onUpdated) {
+    const renderBody = async (sid) => {
+      const qs = sid ? `?site_id=${encodeURIComponent(sid)}&include_non_operable=1` : "?include_non_operable=1";
+      const av = await api(`/api/ad-accounts/available${qs}`).catch(() => ({ accounts: STATE.wb?.ad_accounts_all || [] }));
+      const rows = Array.isArray(av.accounts) ? av.accounts : [];
+      const sites = (STATE.wb?.sites || []).filter(s => s.is_active !== 0 && s.is_active !== false);
+      openModal("管理广告账户", `
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="chip-row">
+              ${sites.length > 1 ? `
+                <select id="sel-manage-acct-site" class="input" style="width:auto; padding:4px 8px; font-size:12px;">
+                  <option value="">全部授权站点</option>
+                  ${sites.map(s => `<option value="${esc(s.site_id)}" ${s.site_id === sid ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
+                </select>
+              ` : `<span class="small muted">共 ${rows.length} 个已登记账户</span>`}
+            </div>
+            <button type="button" id="btn-manage-open-add" class="lumi-btn lumi-btn--accent lumi-btn--small">+ 手动添加账户</button>
+          </div>
+          ${rows.length ? `
+            <div class="table-wrap" style="max-height:54vh; overflow:auto;">
+              <table class="data-table small">
+                <thead><tr><th>账户名称</th><th>备注</th><th>状态</th><th>操作</th></tr></thead>
+                <tbody>
+                  ${rows.map(a => {
+                    const st = String(a.account_status || "ACTIVE").toUpperCase();
+                    const isOp = a.is_operable !== false && (st === "ACTIVE" || st === "PAUSED_OPERABLE");
+                    const dispName = a.account_name || a.ad_account_id;
+                    const showSubId = a.ad_account_id && !/^ACC_/i.test(a.ad_account_id) && a.ad_account_id !== dispName;
+                    return `
+                      <tr>
+                        <td>
+                          <div><strong>${esc(dispName)}</strong></div>
+                          ${showSubId ? `<div class="small muted mono">${esc(a.ad_account_id)}</div>` : ""}
+                        </td>
+                        <td class="small muted">${esc(a.bm_note || a.market_note || "—")}</td>
+                        <td><span class="${isOp ? "pill-ok" : "pill-err"}">${esc(a.account_status_cn || st)}</span></td>
+                        <td>
+                          <div class="chip-row" style="gap:4px;">
+                            <select class="input sel-manage-row-status" data-acct-id="${esc(a.ad_account_id)}" data-site-id="${esc(a.site_id)}" style="width:auto; padding:2px 6px; font-size:11.5px;">
+                              <option value="ACTIVE" ${st === "ACTIVE" ? "selected" : ""}>在投</option>
+                              <option value="STANDBY" ${st === "PAUSED_OPERABLE" ? "selected" : ""}>备用</option>
+                              <option value="RETIRED" ${st === "RETIRED" || st === "LEGACY_READONLY" ? "selected" : ""}>停用</option>
+                              <option value="BANNED" ${st === "BANNED" ? "selected" : ""}>封号</option>
+                            </select>
+                            <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-edit-manual-acct="${esc(a.ad_account_id)}">编辑</button>
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : `<div class="recessed-box small muted" style="text-align:center; padding:24px;">暂无已登记的广告账户，点击右上角「+ 手动添加账户」即可开始登记。</div>`}
+        </div>
+      `);
+      document.getElementById("sel-manage-acct-site")?.addEventListener("change", e => renderBody(e.target.value));
+      document.getElementById("btn-manage-open-add")?.addEventListener("click", () => {
+        openManualAdAccountModal(sid || defaultSiteId, null, newId => {
+          if (newId) STATE.selectedCsvAdAccountId = newId;
+          if (typeof onUpdated === "function") onUpdated();
+        });
+      });
+      document.querySelectorAll("[data-edit-manual-acct]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const aid = btn.dataset.editManualAcct;
+          const obj = rows.find(x => x.ad_account_id === aid);
+          if (obj) openManualAdAccountModal(obj.site_id, obj, () => {
+            if (typeof onUpdated === "function") onUpdated();
+          });
+        });
+      });
+      document.querySelectorAll(".sel-manage-row-status").forEach(sel => {
+        sel.addEventListener("change", async () => {
+          const aid = sel.dataset.acctId;
+          const acctSite = sel.dataset.siteId;
+          const nextSt = sel.value;
+          const rowObj = rows.find(x => x.ad_account_id === aid);
+          sel.disabled = true;
+          try {
+            const r = await api(`/api/ad-accounts/${encodeURIComponent(aid)}/status`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ account_status: nextSt, site_id: acctSite, status_reason: "站内手动切换状态" }),
+            });
+            await refreshWorkbenchData();
+            toast(`账户【${rowObj?.account_name || aid}】已切换为「${r.account_status_cn || nextSt}」`);
+            if (typeof onUpdated === "function") onUpdated();
+            renderBody(sid);
+          } catch (err) {
+            sel.disabled = false;
+            toast("状态切换失败：" + err.message);
+          }
+        });
+      });
+    };
+    await renderBody(defaultSiteId || "");
+  }
+
   function openQuickCsvUploadModal(siteId, isAdmin) {
     const sites = (STATE.wb?.sites || []).filter(s => s.is_active !== 0 && s.is_active !== false);
     const targetSiteId = siteId || sites[0]?.site_id || "";
+    const buildQuickAcctOpts = sid => {
+      const list = getOperableAdAccountsForSite(sid);
+      if (!list.length) {
+        return `<option value="">暂无可用在投广告账户 — 请点右侧「+ 手动添加账户」</option>`;
+      }
+      const preferred = STATE.selectedCsvAdAccountId;
+      return `<option value="">请选择具体广告账户（必选）…</option>` + list.map((a, idx) => {
+        const isSel = preferred ? (a.ad_account_id === preferred) : (list.length === 1 && idx === 0);
+        return `<option value="${esc(a.ad_account_id)}" ${isSel ? "selected" : ""}>${esc(formatAdAccountOptionLabel(a))}</option>`;
+      }).join("");
+    };
     openModal("补传在投广告户 CSV 花费表", `
       <form id="form-hr-quick-csv" style="display:flex; flex-direction:column; gap:12px;">
         <div class="small muted">从 Meta 广告后台导出该在投户的 CSV / XLSX 报表上传后，系统将自动补齐真实花费并刷新单均成交成本。</div>
         <div class="field">
           <label>所属站点</label>
-          <select class="input" name="site_id" required>
+          <select class="input" name="site_id" id="sel-quick-csv-site" required>
             ${sites.map(s => `<option value="${esc(s.site_id)}" ${s.site_id === targetSiteId ? "selected" : ""}>${esc(s.site_display_name)}</option>`).join("")}
           </select>
         </div>
         <div class="field">
+          <div class="row-between" style="gap:6px;">
+            <label>选择具体广告账户（必选）*</label>
+            <button type="button" id="btn-quick-manual-add-acct" class="lumi-btn lumi-btn--tonal lumi-btn--small" style="padding:2px 8px; font-size:11.5px;">+ 手动添加账户</button>
+          </div>
+          <select class="input" name="ad_account_id" id="sel-quick-csv-acct" required>
+            ${buildQuickAcctOpts(targetSiteId)}
+          </select>
+        </div>
+        <div class="field">
           <label>选择 Meta 导出 CSV / XLSX 原文件</label>
-          <input class="input" type="file" name="file" accept=".csv,.xlsx,.tsv" required>
+          <div class="csv-file-row">
+            <input class="input" type="file" name="file" accept=".csv,.xlsx,.tsv" required>
+            <button type="button" id="btn-quick-csv-fields-guide" class="lumi-btn lumi-btn--tonal lumi-btn--small csv-guide-btn" title="查看导出字段多语言搜索关键词">📋 字段搜索词</button>
+          </div>
         </div>
         <input type="hidden" name="snapshot_kind" value="DAILY_CANONICAL">
         <input type="hidden" name="attribution_mode" value="BOUND_VERIFIED">
@@ -3671,6 +8113,20 @@
         </div>
       </form>
     `);
+    document.getElementById("sel-quick-csv-site")?.addEventListener("change", e => {
+      const aSel = document.getElementById("sel-quick-csv-acct");
+      if (aSel) aSel.innerHTML = buildQuickAcctOpts(e.target.value);
+    });
+    document.getElementById("btn-quick-manual-add-acct")?.addEventListener("click", () => {
+      const curSid = document.getElementById("sel-quick-csv-site")?.value || targetSiteId;
+      openManualAdAccountModal(curSid, null, newId => {
+        if (newId) STATE.selectedCsvAdAccountId = newId;
+        openQuickCsvUploadModal(curSid, isAdmin);
+      });
+    });
+    document.getElementById("btn-quick-csv-fields-guide")?.addEventListener("click", () => {
+      openMetaCsvFieldsGuideModal();
+    });
     document.getElementById("btn-hr-jump-full-upload")?.addEventListener("click", () => {
       document.getElementById("global-modal")?.classList.add("is-hidden");
       STATE.csvUploadSiteId = targetSiteId;
@@ -3678,13 +8134,17 @@
     });
     document.getElementById("form-hr-quick-csv")?.addEventListener("submit", async e => {
       e.preventDefault();
+      const fd = new FormData(e.target);
+      if (!String(fd.get("ad_account_id") || "").trim()) {
+        toast("请先选择具体的广告账户（必选）后再上传");
+        return;
+      }
       const btn = document.getElementById("btn-hr-submit-quick-csv");
       if (btn) {
         btn.disabled = true;
         btn.textContent = "正在导入核算…";
       }
       try {
-        const fd = new FormData(e.target);
         const r = await api("/api/csv/upload", { method: "POST", body: fd });
         document.getElementById("global-modal")?.classList.add("is-hidden");
         await refreshWorkbenchData();
@@ -3923,13 +8383,49 @@
   }
 
   function bindHorseRaceWarRoomEvents(container, isAdmin, targetReviewTab) {
-    const hr = STATE.wb.horse_race || {};
+    const hr = (STATE.hrBoardData && STATE.hrBoardData.war_room) ? STATE.hrBoardData.war_room : (STATE.wb.horse_race || {});
     const allCards = _dedupHrById([
       ...(hr.tab1_personal_horse_race || []),
       ...(hr.tab2_global_top10 || []),
       ...(hr.tab3_main_and_legacy_winners || []),
       ...(hr.tab4_falsified_and_archive?.falsified_blacklist || []),
     ]);
+
+    const fetchHorseRaceForWindow = async (sDate, eDate) => {
+      STATE.hrStartDate = sDate || "";
+      STATE.hrEndDate = eDate || sDate || "";
+      STATE.hrWindowAiResult = null; // Strict On-Demand AI: changing date NEVER auto-triggers LLM!
+      const qs = new URLSearchParams();
+      if (STATE.hrStartDate) qs.set("start_date", STATE.hrStartDate);
+      if (STATE.hrEndDate) qs.set("end_date", STATE.hrEndDate);
+      if (STATE.hrSiteFilter) qs.set("site_id", STATE.hrSiteFilter);
+      if (STATE.hrCountryFilter) qs.set("country_code", STATE.hrCountryFilter);
+      try {
+        STATE.hrBoardData = await api(`/api/horse-race/board?${qs.toString()}`);
+        renderActiveTab();
+      } catch (err) {
+        toast("加载赛马窗口数据失败：" + err.message);
+      }
+    };
+
+    document.getElementById("btn-hr-apply-date")?.addEventListener("click", () => {
+      const sVal = document.getElementById("inp-hr-start")?.value || "";
+      const eVal = document.getElementById("inp-hr-end")?.value || sVal;
+      if (!sVal) { toast("请先选择日期"); return; }
+      fetchHorseRaceForWindow(sVal, eVal || sVal);
+    });
+    document.getElementById("btn-hr-today")?.addEventListener("click", () => {
+      const ptToday = STATE.wb?.clock?.pt_date || "";
+      if (ptToday) fetchHorseRaceForWindow(ptToday, ptToday);
+    });
+    document.getElementById("btn-hr-7d")?.addEventListener("click", () => {
+      const ptToday = STATE.wb?.clock?.pt_date || "";
+      if (!ptToday) return;
+      const d = new Date(ptToday + "T12:00:00Z");
+      d.setUTCDate(d.getUTCDate() - 6);
+      const start7 = d.toISOString().slice(0, 10);
+      fetchHorseRaceForWindow(start7, ptToday);
+    });
 
     container.querySelectorAll("[data-hr-tab]").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -4086,52 +8582,247 @@
     });
   }
 
+  function renderGeneFlywheelSectionHtml() {
+    const gf = STATE.geneFlywheel;
+    if (!gf) {
+      return `
+        <div class="stage-box" id="box-gene-flywheel" style="margin-top:12px;">
+          <div class="row-between">
+            <h2 class="section-title" style="margin:0;">🧬 结果倒推过程 · 素材基因学习飞轮</h2>
+            <span class="small muted">正在加载贝叶斯槽位后验与校准进度…</span>
+          </div>
+        </div>
+      `;
+    }
+    const slots = gf.slot_posteriors || [];
+    const wins = gf.contrastive_winners || [];
+    const pits = gf.contrastive_pitfalls || [];
+    const rub = gf.rubric_weights || [];
+    const phaseCls = gf.phase_code === "PHASE_C_ML_RANKING_READY" ? "pill-ok" : (gf.phase_code === "PHASE_B_BAYES_CONVERGING" ? "pill-tag" : "pill-warn");
+
+    return `
+      <div class="stage-box" id="box-gene-flywheel" style="margin-top:12px; gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div class="chip-row">
+            <h2 class="section-title" style="margin:0;">🧬 结果倒推过程 · 素材基因学习飞轮</h2>
+            <span class="${phaseCls}">${esc(gf.phase_label_cn)}</span>
+          </div>
+          <span class="small muted mono">已沉淀胜图案例 ${gf.winners_cases_count || 0} · 避坑负案例 ${gf.pitfalls_cases_count || 0} · 下一里程碑 ${gf.effective_settled_runs}/${gf.next_milestone_runs} 套</span>
+        </div>
+
+        <div class="recessed-box small" style="gap:6px;">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <div style="flex:1; height:8px; border-radius:99px; background:#e2e8f0; overflow:hidden;">
+              <div style="width:${Math.max(3, Number(gf.progress_pct || 0))}%; height:100%; background:linear-gradient(90deg,#2563eb,#16a34a);"></div>
+            </div>
+            <strong class="mono">${gf.progress_pct || 0}%</strong>
+          </div>
+          <div class="muted">${esc(gf.phase_desc_cn || "")}</div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>市场 · 基因槽位（钩子 × 卖点）</th>
+                <th>干净结算轮次 n</th>
+                <th>贝叶斯收缩胜率</th>
+                <th>相对基线 Lift</th>
+                ${state.user && state.user.role === "ADMIN" ? `<th>30天现金 POAS</th>` : ""}
+                <th>外部长寿 / VoC 加成</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${slots.slice(0, 10).map(s => `
+                <tr>
+                  <td><span class="pill-tag">${esc(s.country_code)}</span> <strong>${esc(s.hook_tag)}</strong> × ${esc(s.selling_point_tag)}</td>
+                  <td class="mono">${s.settled_runs_n}（赢 ${s.profitable_wins_n} · ${s.paid_orders_cnt}单）</td>
+                  <td class="mono"><strong>${s.shrunk_win_rate_pct}%</strong></td>
+                  <td class="mono">${s.relative_lift >= 1.1 ? `<span style="color:var(--positive); font-weight:700;">${s.relative_lift}x</span>` : `${s.relative_lift}x`}</td>
+                  ${state.user && state.user.role === "ADMIN" ? `<td class="mono">${s.cash_poas_ratio > 0 ? `${s.cash_poas_ratio}x` : "-"}</td>` : ""}
+                  <td class="mono small muted">+${s.adlib_longevity_boost} / +${s.voc_demand_boost}</td>
+                </tr>
+              `).join("") || `<tr><td colspan="${state.user && state.user.role === "ADMIN" ? 6 : 5}" class="muted" style="text-align:center;">等待 1-1-1 ABO 跑满 48h+24h 归因结算后自动累积后验</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:10px;">
+          <div class="recessed-box small" style="border-left:4px solid #16a34a;">
+            <strong style="color:var(--positive);">🏆 已沉淀正样本（赢家基因 · ${wins.length}）</strong>
+            ${wins.length ? wins.slice(0, 4).map(w => `<div style="margin-top:4px;">• <strong>${esc(w.title_cn)}</strong>${state.user && state.user.role === "ADMIN" && w.cash_poas_ratio != null ? `（POAS ${w.cash_poas_ratio}x）` : ""}：${esc(w.lesson_summary_cn)}</div>`).join("") : `<div class="muted" style="margin-top:4px;">暂无</div>`}
+          </div>
+          <div class="recessed-box small" style="border-left:4px solid #dc2626;">
+            <strong style="color:var(--error);">⚠️ 已沉淀负样本（避坑基因 · ${pits.length}）</strong>
+            ${pits.length ? pits.slice(0, 4).map(p => `<div style="margin-top:4px;">• <strong>${esc(p.title_cn)}</strong>：${esc(p.lesson_summary_cn)}</div>`).join("") : `<div class="muted" style="margin-top:4px;">暂无干净结算负样本（仅吸收过审满窗且通过收银台护盾检验的真证伪案例）</div>`}
+          </div>
+        </div>
+
+        <details class="small">
+          <summary style="cursor:pointer; font-weight:600; color:var(--primary);">⚖️ 查看系统参考规则与 Meta 归因边界说明</summary>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+            <div class="banner-info small">${esc(gf.epistemic_charter_cn || "")}</div>
+            ${rub.length ? `
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>特征项</th><th>说明</th><th>初始 / 当前权重</th><th>实盘样本 n</th><th>实盘 Lift</th></tr></thead>
+                  <tbody>
+                    ${rub.map(rw => `
+                      <tr>
+                        <td class="mono small">${esc(rw.feature_key)}</td>
+                        <td class="small">${esc(rw.description_cn)}</td>
+                        <td class="mono">${rw.initial_weight} → <strong>${rw.active_weight}</strong></td>
+                        <td class="mono">${rw.empirical_n}</td>
+                        <td class="mono">${rw.lift_vs_baseline}x</td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            ` : ""}
+          </div>
+        </details>
+      </div>
+    `;
+  }
+
+  async function hydrateGeneFlywheelPanel() {
+    try {
+      STATE.geneFlywheel = await api("/api/learning/gene-flywheel");
+      const box = document.getElementById("box-gene-flywheel");
+      if (box) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = renderGeneFlywheelSectionHtml().trim();
+        box.replaceWith(tmp.firstElementChild);
+      }
+    } catch {}
+  }
+
   function renderBuyerCampaignsCreatives() {
     const main = document.getElementById("app-main");
-    const plans = STATE.wb.budget_plans || [];
     const intra = STATE.wb.intraday_clinic || {};
+    const board = STATE.hrBoardData || {};
+    const readySum = board.ready_summary || {};
+    const ptToday = STATE.wb?.clock?.pt_date || "";
+    const winLabel = board.window_pt || `${STATE.hrStartDate || ptToday} ~ ${STATE.hrEndDate || STATE.hrStartDate || ptToday}`;
+    const aiRes = STATE.hrWindowAiResult;
+    const defaultSiteId = STATE.hrSiteFilter || STATE.wb?.selected_site_id || STATE.wb?.sites?.[0]?.site_id || "";
+
+    const windowAiHtml = aiRes ? `
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div class="proposal-box small" style="display:flex; flex-direction:column; gap:6px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <strong style="font-size:14px;">📌 ${esc(aiRes.headline_summary_cn || "多源窗口诊断完成")}</strong>
+            <div class="chip-row">
+              <span class="pill-tag mono">${esc(aiRes.window_pt || winLabel)}</span>
+              <span class="pill-ok">${esc(aiRes.model_used || "AI 多源融合")}</span>
+            </div>
+          </div>
+        </div>
+        <div class="hr-window-ai-grid">
+          ${(aiRes.cards || []).map(card => `
+            <div class="hr-ai-card">
+              <div class="row-between" style="gap:6px;">
+                <span class="pill-tag">${esc(card.badge_cn || "多源诊断")}</span>
+              </div>
+              <div style="font-weight:700; font-size:14px; line-height:1.4;">${esc(card.title_cn || "")}</div>
+              ${(card.metrics_strip || []).length ? `
+                <div class="chip-row" style="gap:5px; flex-wrap:wrap;">
+                  ${card.metrics_strip.map(m => `<span class="pill-muted mono" style="font-size:11px;">${esc(m)}</span>`).join("")}
+                </div>
+              ` : ""}
+              <div class="small" style="line-height:1.6; color:var(--on-surface);">${esc(card.diagnosis_cn || "")}</div>
+              ${(card.action_steps || []).length ? `
+                <div style="margin-top:auto; padding-top:6px; border-top:1px dashed var(--stroke-default); display:flex; flex-direction:column; gap:3px;">
+                  <div class="small" style="font-weight:600; color:var(--primary);">下一步动作：</div>
+                  ${card.action_steps.map(st => `<div class="small muted">• ${esc(st)}</div>`).join("")}
+                </div>
+              ` : ""}
+            </div>
+          `).join("")}
+        </div>
+        <div class="row-between" style="padding-top:8px; border-top:1px dashed var(--stroke-default); flex-wrap:wrap; gap:8px;">
+          <span class="small muted">这份窗口多源诊断对你的赛马决策有帮助吗？</span>
+          ${renderAiFeedbackBarHtml("HORSE_RACE_WINDOW_AI", aiRes.analysis_ref_id || `hr_ai_${winLabel}`, defaultSiteId)}
+        </div>
+      </div>
+    ` : `
+      <div class="recessed-box" style="display:flex; flex-direction:column; gap:10px; padding:16px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+          <div>
+            <div style="font-weight:700; font-size:14px;">🔒 按需解锁当前窗口 AI 多源深度诊断（未自动调用大模型）</div>
+            <div class="small muted" style="margin-top:3px;">
+              已就绪时间窗 <strong class="mono">${esc(winLabel)}</strong>：
+              CSV 报表 <strong>${readySum.csv_rows_cnt ?? 0}</strong> 条 ·
+              活跃素材 <strong>${readySum.active_creatives_cnt ?? 0}</strong> 套 ·
+              花费 <strong>$${Number(readySum.total_spend_usd || 0).toFixed(2)}</strong> ·
+              独立站实付 <strong>${readySum.paid_orders_cnt ?? 0}</strong> 单（销售额 $${Number(readySum.gross_sales_usd || 0).toFixed(2)}，ROI ${readySum.gross_roi != null ? readySum.gross_roi + "x" : "—"}） ·
+              14 维访客 <strong>${readySum.visitors_14d_cnt ?? 0}</strong> 人
+            </div>
+          </div>
+          <button type="button" id="btn-unlock-hr-window-ai" class="lumi-btn lumi-btn--accent" style="flex-shrink:0;">✨ 点击解锁 AI 分析</button>
+        </div>
+      </div>
+    `;
 
     main.innerHTML = `
       ${renderHorseRaceWarRoomHtml(false)}
 
-      <div class="${plans.length ? "bento-main-side" : ""}">
-        ${plans.length ? `
-          <div class="stage-box">
-            <div class="row-between">
-              <h2 class="section-title" style="margin:0;">本站今日预算分配</h2>
-              <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" onclick="document.querySelector('[data-tab=today_tasks]')?.click()">去【今日任务指引】看建组明细 →</button>
-            </div>
-            ${plans.map(p => `
-              <div class="recessed-box" style="display:flex; flex-direction:column; gap:10px;">
-                <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-                  <strong>${esc(p.site_display_name)} · 今日建议 $${p.recommended_total_usd}（上限 $${p.daily_budget_cap_usd}）</strong>
-                  <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-regen-battle-plan="${esc(p.site_id)}">🔄 重新计算</button>
-                </div>
-                <div class="grid-3">
-                  ${(p.buckets || []).map(b => `
-                    <div class="mem-item">
-                      <div class="sub-title">${esc(String(b.label || "").replace(/（.*?）/g, "").replace(/ABO|CBO/g, "").trim() || b.label)}</div>
-                      <div class="mono">当前 $${b.current_usd} → <strong>建议 $${b.recommended_usd}</strong></div>
-                      <div class="small muted">${esc(_shortText(String(b.rule_note || "").replace(/ABO|CBO/g, ""), 28))}</div>
-                    </div>
-                  `).join("")}
-                </div>
-              </div>
-            `).join("")}
+      <!-- RED BOX 2 (图 2): 素材 + CSV 报表 + 独立站 14 维数据 AI 深度分析窗（彻底移除本站今日预算分配） -->
+      <div class="stage-box" id="hr-window-ai-box" style="gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 class="section-title" style="margin:0;">🧠 素材 + CSV 报表 + 独立站 14 维数据 AI 深度分析窗</h2>
+            <div class="small muted">基于上方选定美西结算日窗口动态融合多源真值；仅在点击【解锁 AI 分析】时触发模型生成</div>
           </div>
-        ` : ""}
-
-        <div class="stage-box">
-          <div class="row-between">
-            <span class="sub-title">今日异常提醒</span>
-            <span class="pill-muted">${intra.ready_for_diff ? `已对比最新报表` : "暂无异常"}</span>
-          </div>
-          ${(intra.alerts || []).map(a => `<div class="banner-err small"><strong>${esc(a.entity)}</strong>：${esc(a.detail)}</div>`).join("") || `<div class="small muted">当前没有发现乱花钱或网页异常的情况。</div>`}
+          ${aiRes ? `<button type="button" id="btn-unlock-hr-window-ai" class="lumi-btn lumi-btn--tonal lumi-btn--small">🔄 重新运行 AI 分析</button>` : `<span class="pill-muted">当前状态：待手动解锁</span>`}
         </div>
+        ${windowAiHtml}
+      </div>
+
+      <div class="stage-box">
+        <div class="row-between">
+          <span class="sub-title">今日盘中异常提醒</span>
+          <span class="pill-muted">${intra.ready_for_diff ? `已对比最新盘中表` : "暂无异常"}</span>
+        </div>
+        ${(intra.alerts || []).map(a => `<div class="banner-err small"><strong>${esc(a.entity)}</strong>：${esc(a.detail)}</div>`).join("") || `<div class="small muted">当前没有发现乱花钱或网页异常的情况。</div>`}
       </div>
     `;
+
+    document.getElementById("btn-unlock-hr-window-ai")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      try {
+        await withAiLoading(btn, {
+          label: "AI 多源深度分析中",
+          bannerHost: document.getElementById("hr-window-ai-box"),
+          stages: [
+            `正在融合 ${winLabel} 的素材属性、Meta CSV 报表与独立站 14 维访客/实付单…`,
+            "正在生成报表漏斗体检、赛马素材拆解与访客画像分栏诊断卡片…",
+          ],
+        }, async () => {
+          const tabAtStart = STATE.activeTab;
+          const res = await callAiAsync("/api/horse-race/window-ai-analysis", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              site_id: STATE.hrSiteFilter || "",
+              country_code: STATE.hrCountryFilter || "",
+              start_date: STATE.hrStartDate || ptToday || null,
+              end_date: STATE.hrEndDate || STATE.hrStartDate || ptToday || null,
+              async_job: true,
+            }),
+          }, `赛马窗口多源 AI 分析 (${winLabel})`);
+          STATE.hrWindowAiResult = res;
+          toast("✅ 赛马窗口多源 AI 深度分析已解锁");
+          if (STATE.activeTab === tabAtStart) renderBuyerCampaignsCreatives();
+        });
+      } catch (err) {
+        toast("AI 窗口分析失败：" + err.message);
+      }
+    });
+
+    bindAiFeedbackEvents(main);
     bindHorseRaceWarRoomEvents(main, false, "my_review_growth");
-    bindBattlePlanRegenButtons(main);
   }
 
   // =========================================================================
@@ -4153,12 +8844,11 @@
           </div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>SKU</th><th>选品分</th><th>实销 / 结账</th><th>外部热度</th><th>单盒净利</th><th>定位</th><th>依据</th></tr></thead>
+              <thead><tr><th>SKU</th><th>实销 / 结账</th><th>外部热度</th><th>单盒净利</th><th>定位</th><th>依据</th></tr></thead>
               <tbody>
                 ${(demand.all_skus || []).slice(0, 12).map(s => `
                   <tr>
                     <td><strong>${esc(s.sku_code)}</strong> ${s.is_manual_pinned ? '<span class="pill-ok">置顶</span>' : ""}<div class="small muted">${esc(s.product_full_name || s.product_name_en || s.product_name_cn)}${s.spec_label && s.spec_label !== "-" ? " · " + esc(s.spec_label) : ""}</div></td>
-                    <td class="mono"><strong>${s.composite_score}</strong></td>
                     <td class="mono">${s.internal_paid_qty} 盒 / ${s.internal_checkout_cart_hits} 次</td>
                     <td><span class="${s.external_market_heat === "HOT_EXPLOSIVE" ? "pill-ok" : "pill-tag"}">${esc(s.external_heat_label_cn)}</span></td>
                     <td class="mono">${s.has_retail_price === false ? '<span class="pill-warn">待配售价</span>' : (s.has_cost_price === false ? '<span class="pill-warn">待配成本</span>' : (s.est_unit_net_profit_usd != null ? "$" + s.est_unit_net_profit_usd : "-"))} ${s.low_margin_warning ? '<span class="pill-warn">低利</span>' : ""}</td>
@@ -4217,10 +8907,11 @@
   // =========================================================================
   let _pen8dToken = 0;
 
-  function adlibMediaUrl(rawUrl, dl = false, fname = "fb_ad") {
+  function adlibMediaUrl(rawUrl, dl = false, fname = "fb_ad", width = 0) {
     if (!rawUrl) return "";
     let u = `/api/adlib/media?u=${encodeURIComponent(rawUrl)}`;
     if (dl) u += `&dl=1&name=${encodeURIComponent(fname)}`;
+    else if (width > 0) u += `&w=${Number(width)}`;
     return u;
   }
 
@@ -4235,32 +8926,8 @@
     return aid ? `https://www.${"facebook.com"}/ads/library/?id=${encodeURIComponent(aid)}` : "";
   }
 
-  const ADLIB_FLUFF_SET = new Set([
-    "direct", "directly", "source", "sourcing", "manufacturer", "manufacturers", "factory", "factories",
-    "supplier", "suppliers", "supply", "wholesale", "bulk", "best", "top", "buy", "sale", "shop", "store",
-    "online", "official", "price", "discount", "free", "shipping", "quality", "premium", "high", "pure",
-    "purity", "oem", "odm", "usa", "us", "lab", "labs", "company", "brand", "the", "for", "and", "with",
-  ]);
-
-  function isAdRelevantLocal(ad) {
-    const kwRaw = String(ad.keyword || STATE.adlibQuery || "").toLowerCase();
-    const words = kwRaw.split(/[^a-z0-9+]+/).filter(w => w.length >= 2 && !ADLIB_FLUFF_SET.has(w));
-    if (!words.length) return true;
-    const hay = [
-      ad.page, ad.title, ad.body, ad.linkDesc, ad.domain, ad.link,
-      ...((ad.cards || []).map(c => `${c.title || ""} ${c.body || ""} ${c.desc || ""}`)),
-    ].join(" ").toLowerCase();
-    return words.some(w => {
-      const stem = w.length >= 5 && w.endsWith("s") ? w.slice(0, -1) : w;
-      return hay.includes(stem);
-    });
-  }
-
   function getFilteredAdlibAds() {
     let list = (STATE.adlibAds || []).slice();
-    if (STATE.adlibRelevantOnly && STATE.adlibMode === "keyword") {
-      list = list.filter(isAdRelevantLocal);
-    }
     if (STATE.adlibFilterTier) {
       list = list.filter(a => a.tier === STATE.adlibFilterTier);
     }
@@ -4302,20 +8969,22 @@
     return list;
   }
 
-  async function sendExternalAdToCreativeLab(btn, ad) {
+  async function sendExternalAdToCreativeLab(btn, ad, explicitSiteId = "") {
+    const sites = STATE.wb?.sites || [];
+    const targetSiteId = explicitSiteId || STATE.adlibCrossSiteId || sites[0]?.site_id || "";
     try {
       await withAiLoading(btn, {
         label: "载入审图室中",
-        stages: ["正在缓存高清原图并预填文案至【素材解析与改优】…"],
+        stages: ["正在缓存高清原图并打包【8维穿透 × 我方站点对撞数据】送入【素材解析与改优】…"],
       }, async () => {
         const res = await api("/api/adlib/stage-for-lab", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ad }),
+          body: JSON.stringify({ ad, site_id: targetSiteId }),
         });
         STATE.labMode = "COMPETITOR_TEARDOWN";
         STATE.labStagedExternal = res;
-        toast("✅ 已载入【素材解析与改优】：可一键拆解构图并生成原创改图指令");
+        toast("✅ 已载入【素材解析与改优】（附带 8 维敌我对撞数据包，可直接二创）");
         await switchTab("creative_lab");
       });
     } catch (err) {
@@ -4326,25 +8995,386 @@
   async function ingestExternalAdToKb(btn, ad) {
     try {
       await withAiLoading(btn, {
-        label: "沉淀入库中",
-        stages: ["正在永久缓存原图并同步反哺四层知识库长寿先验权重…"],
+        label: "收藏保存中",
+        stages: ["正在永久缓存原图并存入外部素材收藏夹…"],
       }, async () => {
-        const res = await api("/api/adlib/ingest-to-kb", {
+        const res = await api("/api/adlib/favorites/save", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ad: { ...ad, country: STATE.adlibCountry || "US" } }),
+          body: JSON.stringify({
+            site_id: getActiveAdlibSiteScope(),
+            ad: { ...ad, country: STATE.adlibCountry || "US" },
+            folder: STATE.adlibLastFavFolder || "默认收藏",
+          }),
         });
         await loadIntelGalleryData();
-        toast(`✅ 已永久沉淀至团队共享标杆库（流派：${res.visual_category} · 已刷新知识库长寿先验）`);
+        toast(`⭐ 已收藏至「${res.folder || "默认收藏"}」（可在【素材解析改优】快速选用）`);
       });
     } catch (err) {
-      toast("沉淀失败：" + err.message);
+      toast("收藏失败：" + err.message);
     }
+  }
+
+  function getExternalAdFavoriteInfo(extAdId) {
+    const map = STATE.adlibFavorites?.starred_folder_map || {};
+    return map[String(extAdId || "").trim()] || null;
+  }
+
+  async function stageFavoriteToCreativeLab(intelId, opts = {}) {
+    const sites = STATE.wb?.sites || [];
+    const formSiteSel = document.querySelector('#form-creative-lab select[name="site_id"]');
+    const targetSiteId = opts.siteId || formSiteSel?.value || STATE.adlibCrossSiteId || sites[0]?.site_id || "";
+    const triggerBtn = opts.btn || null;
+    const runStage = async () => {
+      const res = await api("/api/adlib/stage-for-lab", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ intel_id: Number(intelId), site_id: targetSiteId }),
+      });
+      if (STATE.labMode !== "COMPETITOR_TEARDOWN") {
+        STATE.labMode = "COMPETITOR_TEARDOWN";
+      }
+      STATE.labStagedExternal = res;
+      if (opts.stayOnLab && STATE.activeTab === "creative_lab") {
+        renderCreativeLab();
+        const restoredSel = document.querySelector('#form-creative-lab select[name="site_id"]');
+        if (restoredSel && targetSiteId) restoredSel.value = targetSiteId;
+        toast(`✅ 已选用收藏素材「${res.page_name || ("#" + res.ad_archive_id)}」，可直接开始解析改优`);
+      } else {
+        toast(`✅ 已载入收藏素材「${res.page_name || ("#" + res.ad_archive_id)}」至【素材解析与改优】`);
+        await switchTab("creative_lab");
+      }
+    };
+    try {
+      if (triggerBtn) {
+        await withAiLoading(triggerBtn, { label: "载入中", stages: ["正在从本地缓存载入收藏素材与文案…"] }, runStage);
+      } else {
+        await runStage();
+      }
+    } catch (err) {
+      toast("载入收藏素材失败：" + err.message);
+    }
+  }
+
+  function openSaveFavoriteModal({ ad = null, item = null, onSaved = null }) {
+    const favData = STATE.adlibFavorites || { folders: [{ name: "默认收藏", cnt: 0, is_default: true }] };
+    const folders = (favData.folders || []).map(f => f.name);
+    if (!folders.includes("默认收藏")) folders.unshift("默认收藏");
+
+    const existingMap = ad ? getExternalAdFavoriteInfo(ad.id) : null;
+    const isAlreadyFav = Boolean(item?.starred || existingMap);
+    const initFolder = item?.folder || existingMap?.folder || STATE.adlibLastFavFolder || "默认收藏";
+    const initNote = item?.note ?? existingMap?.note ?? "";
+    const titleName = item?.page_name || ad?.page || "同行素材";
+    const thumbSrc = item?.media_url || (ad ? adlibMediaUrl(ad.poster || (ad.images && ad.images[0]) || "") : "");
+    const copyPreview = (item?.headline || ad?.title || item?.ad_text || ad?.body || "").slice(0, 90);
+    const targetIntelId = item?.id || existingMap?.id || null;
+
+    openModal(isAlreadyFav ? "⭐ 管理收藏夹与备注" : "⭐ 收藏到外部素材收藏夹", `
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div class="recessed-box" style="display:flex; gap:10px; align-items:center;">
+          ${thumbSrc ? `<img src="${esc(thumbSrc)}" style="width:56px; height:56px; object-fit:cover; border-radius:8px; border:1px solid #cbd5e1; flex-shrink:0;">` : ""}
+          <div style="min-width:0; flex:1;">
+            <div style="font-weight:700; font-size:13.5px;">${esc(titleName)}</div>
+            <div class="small muted" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(copyPreview || "永久缓存原图与文案，在【素材解析改优】里一键选用")}</div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>选择收藏夹分类</label>
+          <div id="fav-modal-folder-pills" class="chip-row" style="flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+            ${folders.map(fn => `<button type="button" class="lumi-chip ${fn === initFolder ? "is-active" : ""}" data-pick-fav-folder="${esc(fn)}">📁 ${esc(fn)}</button>`).join("")}
+          </div>
+          <input id="inp-fav-custom-folder" class="input" placeholder="或直接输入新建收藏夹名称（留空则用上方选中分类）" maxlength="24">
+        </div>
+
+        <div class="field">
+          <label>收藏备注（可选，方便改图时一眼认出怎么用）</label>
+          <input id="inp-fav-note" class="input" placeholder="例：右下角放 COA 很干净，适合改造成 TR20 实拍" value="${esc(initNote)}" maxlength="160">
+        </div>
+
+        <div class="row-between" style="margin-top:4px;">
+          <div>
+            ${isAlreadyFav ? `<button type="button" id="btn-fav-modal-remove" class="lumi-btn lumi-btn--small" style="color:#b91c1c; border-color:#fecaca;">取消收藏</button>` : `<span class="small muted">永久保存本地原图，链接永不失效</span>`}
+          </div>
+          <div class="chip-row">
+            <button type="button" id="btn-fav-modal-cancel" class="lumi-btn lumi-btn--small">关闭</button>
+            <button type="button" id="btn-fav-modal-save" class="lumi-btn lumi-btn--accent">${isAlreadyFav ? "保存修改" : "⭐ 确认收藏"}</button>
+          </div>
+        </div>
+      </div>
+    `);
+
+    let selectedFolder = initFolder;
+    document.querySelectorAll("[data-pick-fav-folder]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedFolder = btn.getAttribute("data-pick-fav-folder") || "默认收藏";
+        document.querySelectorAll("[data-pick-fav-folder]").forEach(x => x.classList.toggle("is-active", x === btn));
+        const customInp = document.getElementById("inp-fav-custom-folder");
+        if (customInp) customInp.value = "";
+      });
+    });
+
+    document.getElementById("btn-fav-modal-cancel")?.addEventListener("click", closeModal);
+
+    document.getElementById("btn-fav-modal-save")?.addEventListener("click", async e => {
+      const customName = document.getElementById("inp-fav-custom-folder")?.value.trim() || "";
+      const finalFolder = customName || selectedFolder || "默认收藏";
+      const noteVal = document.getElementById("inp-fav-note")?.value.trim() || "";
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "保存中…";
+      try {
+        const body = { site_id: getActiveAdlibSiteScope(), folder: finalFolder, note: noteVal };
+        if (targetIntelId) {
+          body.id = Number(targetIntelId);
+        } else if (ad) {
+          body.ad = { ...ad, country: STATE.adlibCountry || ad.country || "US" };
+        } else if (item?.id) {
+          body.id = Number(item.id);
+        }
+        await api("/api/adlib/favorites/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        STATE.adlibLastFavFolder = finalFolder;
+        await loadIntelGalleryData();
+        closeModal();
+        toast(`⭐ 已保存到本站收藏夹「${finalFolder}」`);
+        if (typeof onSaved === "function") onSaved();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = isAlreadyFav ? "保存修改" : "⭐ 确认收藏";
+        toast("收藏失败：" + err.message);
+      }
+    });
+
+    document.getElementById("btn-fav-modal-remove")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await api("/api/adlib/favorites/remove", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            targetIntelId
+              ? { site_id: getActiveAdlibSiteScope(), id: Number(targetIntelId) }
+              : { site_id: getActiveAdlibSiteScope(), ext_ad_id: String(ad?.id || "") }
+          ),
+        });
+        await loadIntelGalleryData();
+        closeModal();
+        toast("已移出本站收藏夹");
+        if (typeof onSaved === "function") onSaved();
+      } catch (err) {
+        btn.disabled = false;
+        toast("取消收藏失败：" + err.message);
+      }
+    });
+  }
+
+  function openCreateFavoriteFolderModal(onDone = null) {
+    openModal("📁 新建收藏夹", `
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div class="field">
+          <label>收藏夹名称（建议按用途或市场命名）</label>
+          <input id="inp-new-fav-folder" class="input" placeholder="例：美区高转化瓶拍 / PR西语低价 / 黑五促销" maxlength="24" autofocus>
+        </div>
+        <div class="row-between">
+          <span class="small muted">仅当前站点独立使用（各站收藏夹与学习严格隔离）</span>
+          <div class="chip-row">
+            <button type="button" id="btn-new-folder-cancel" class="lumi-btn lumi-btn--small">取消</button>
+            <button type="button" id="btn-new-folder-ok" class="lumi-btn lumi-btn--accent">创建</button>
+          </div>
+        </div>
+      </div>
+    `);
+    document.getElementById("btn-new-folder-cancel")?.addEventListener("click", closeModal);
+    document.getElementById("btn-new-folder-ok")?.addEventListener("click", async () => {
+      const name = document.getElementById("inp-new-fav-folder")?.value.trim() || "";
+      if (!name) return toast("请输入收藏夹名称");
+      try {
+        await api("/api/adlib/favorites/folders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ site_id: getActiveAdlibSiteScope(), action: "create", name }),
+        });
+        STATE.adlibLastFavFolder = name;
+        await loadIntelGalleryData();
+        closeModal();
+        toast(`✅ 已创建本站收藏夹「${name}」`);
+        if (typeof onDone === "function") onDone(name);
+      } catch (err) {
+        toast("创建失败：" + err.message);
+      }
+    });
+  }
+
+  async function openLabFavoritePickerModal() {
+    const labSiteId = getActiveLabSiteScope();
+    let pickFolder = STATE.labFavFolder || "";
+    let pickQ = "";
+    let pickerData = await loadAdlibFavorites({
+      siteId: labSiteId,
+      folder: pickFolder,
+      q: pickQ,
+      includeUnstarred: false,
+      limit: 120,
+      dontOverwriteState: true,
+    });
+
+    const renderPickerBody = () => {
+      const items = pickerData.items || [];
+      const folders = pickerData.folders || [];
+      const activeId = STATE.labStagedExternal?.intel_id || null;
+
+      openModal("⭐ 从外部素材收藏夹快速选用", `
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <span class="pill-ok">⭐ 收藏夹 (${pickerData.favorites_count || 0})</span>
+            <div class="chip-row">
+              <input id="inp-pk-q" class="input" style="width:210px; padding:5px 10px;" placeholder="搜主页 / 文案 / 备注…" value="${esc(pickQ)}">
+              <button type="button" id="btn-pk-search" class="lumi-btn lumi-btn--small">筛选</button>
+            </div>
+          </div>
+
+          <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
+            <button type="button" class="lumi-chip ${!pickFolder ? "is-active" : ""}" data-pk-folder="">全部收藏 (${pickerData.favorites_count || 0})</button>
+            ${folders.map(f => `<button type="button" class="lumi-chip ${pickFolder === f.name ? "is-active" : ""}" data-pk-folder="${esc(f.name)}">📁 ${esc(f.name)} (${f.cnt})</button>`).join("")}
+          </div>
+
+          ${items.length ? `
+            <div class="fav-picker-grid">
+              ${items.map(it => {
+                const isSel = activeId && Number(activeId) === Number(it.id);
+                return `
+                  <div class="fav-picker-card ${isSel ? "is-selected" : ""}">
+                    <div class="fav-picker-img">
+                      ${it.media_url ? `<img src="${esc(it.media_url)}" loading="lazy">` : `<div class="small muted">纯文案记录</div>`}
+                      <span class="fav-mini-badge">${isSel ? "✓ 已选用" : `${it.max_running_days || 1}天`}</span>
+                    </div>
+                    <div class="fav-picker-body">
+                      <div style="font-weight:700; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(it.page_name || "")}">${esc(it.page_name || "同行素材")}</div>
+                      <div class="chip-row" style="gap:4px; flex-wrap:wrap;">
+                        <span class="fav-folder-pill">📁 ${esc(it.folder || "默认收藏")}</span>
+                      </div>
+                      ${it.note ? `<div class="fav-note-bar">${esc(it.note)}</div>` : ""}
+                      <div class="small muted" style="display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; flex:1;">${esc(it.headline || it.ad_text || "(无文案)")}</div>
+                      <div class="chip-row" style="margin-top:4px; justify-content:flex-end;">
+                        <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-pk-use="${it.id}">${isSel ? "重新载入" : "✓ 选用"}</button>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          ` : `<div class="recessed-box small muted" style="text-align:center; padding:26px;">当前收藏夹暂无素材，可先去【外部素材库】点 ⭐ 收藏心仪同行图。</div>`}
+        </div>
+      `);
+
+      const reloadPicker = async () => {
+        pickerData = await loadAdlibFavorites({
+          siteId: labSiteId,
+          folder: pickFolder,
+          q: pickQ,
+          includeUnstarred: false,
+          limit: 120,
+          dontOverwriteState: true,
+        });
+        renderPickerBody();
+      };
+
+      document.querySelectorAll("[data-pk-folder]").forEach(b => {
+        b.addEventListener("click", () => {
+          pickFolder = b.getAttribute("data-pk-folder") || "";
+          reloadPicker();
+        });
+      });
+      document.getElementById("btn-pk-search")?.addEventListener("click", () => {
+        pickQ = document.getElementById("inp-pk-q")?.value.trim() || "";
+        reloadPicker();
+      });
+      document.getElementById("inp-pk-q")?.addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          pickQ = e.target.value.trim();
+          reloadPicker();
+        }
+      });
+      document.querySelectorAll("[data-pk-use]").forEach(b => {
+        b.addEventListener("click", async () => {
+          const id = Number(b.getAttribute("data-pk-use"));
+          closeModal();
+          await stageFavoriteToCreativeLab(id, { stayOnLab: true, siteId: labSiteId });
+        });
+      });
+      document.querySelectorAll("[data-pk-star-use]").forEach(b => {
+        b.addEventListener("click", async () => {
+          const id = Number(b.getAttribute("data-pk-star-use"));
+          b.disabled = true;
+          try {
+            await api("/api/adlib/favorites/save", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ site_id: labSiteId, id, folder: STATE.adlibLastFavFolder || "默认收藏" }),
+            });
+            await loadAdlibFavorites({ siteId: labSiteId, includeUnstarred: false, limit: 150 });
+            closeModal();
+            await stageFavoriteToCreativeLab(id, { stayOnLab: true, siteId: labSiteId });
+          } catch (err) {
+            b.disabled = false;
+            toast("收藏失败：" + err.message);
+          }
+        });
+      });
+    };
+
+    renderPickerBody();
+  }
+
+  function _restoreAdlibScrollPosition(subview) {
+    const pending = STATE.adlibPendingScrollRestore;
+    if (!pending || pending.subview !== subview) return;
+    STATE.adlibPendingScrollRestore = null;
+    const savedY = Math.max(0, Number(pending.scrollY || 0));
+    const adId = String(pending.adId || "").trim();
+    const doRestore = (highlight) => {
+      const card = adId ? document.querySelector(`[data-adlib-card-id="${CSS.escape(adId)}"]`) : null;
+      if (savedY > 0) {
+        window.scrollTo({ top: savedY, behavior: "instant" });
+      }
+      if (card) {
+        const rect = card.getBoundingClientRect();
+        const inView = rect.top >= 40 && rect.bottom <= (window.innerHeight - 20);
+        if (!inView || savedY <= 0) {
+          card.scrollIntoView({ block: "center", behavior: "instant" });
+        }
+        if (highlight) {
+          const prevShadow = card.style.boxShadow;
+          card.style.boxShadow = "0 0 0 2px var(--signal-brand, #2563eb)";
+          setTimeout(() => {
+            if (card.isConnected) card.style.boxShadow = prevShadow;
+          }, 1500);
+        }
+      }
+    };
+    requestAnimationFrame(() => {
+      doRestore(true);
+      setTimeout(() => doRestore(false), 120);
+    });
   }
 
   function openAdlib8DPenetration(adId, seedAd = null) {
     const cleanId = String(adId || "").trim();
     if (!cleanId) return;
+    if (STATE.adlibSubview !== "pen8d") {
+      const fromSub = STATE.adlibSubview || "search";
+      STATE.adlibReturnSubview = fromSub;
+      if (!STATE.adlibScrollBySubview) STATE.adlibScrollBySubview = {};
+      STATE.adlibScrollBySubview[fromSub] = window.scrollY || document.documentElement.scrollTop || 0;
+      STATE.adlibLastClickedAdId = cleanId;
+    }
     STATE.adlibActiveAdId = cleanId;
     STATE.adlibActiveAdSeed = seedAd || (STATE.adlibAds || []).find(x => String(x.id) === cleanId) || null;
     STATE.adlibSubview = "pen8d";
@@ -4352,7 +9382,7 @@
       history.replaceState(null, "", `#/ad/${encodeURIComponent(cleanId)}`);
     } catch {}
     renderAdminAdLibrary();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: "instant" });
   }
 
   function openSkillMonitoringReportModal(report) {
@@ -4652,7 +9682,7 @@
       <div class="stage-box" style="margin-bottom:14px;">
         <div class="row-between" style="flex-wrap:wrap; gap:10px;">
           <div class="chip-row">
-            <button type="button" id="btn-pen8d-back" class="lumi-btn lumi-btn--small">← 返回检索列表</button>
+            <button type="button" id="btn-pen8d-back" class="lumi-btn lumi-btn--small">${STATE.adlibReturnSubview === "vault" ? "← 返回收藏夹" : (STATE.adlibReturnSubview === "advertisers" ? "← 返回品牌主页" : "← 返回检索列表")}</button>
             <span class="section-title" style="margin:0;">📊 单条广告 8 维深度穿透</span>
             <span class="pill-tag mono">#${esc(adId)}</span>
             <button type="button" class="lumi-btn lumi-btn--small" id="btn-pen8d-copy-id">复制编号</button>
@@ -4660,15 +9690,18 @@
           </div>
           <div class="chip-row">
             <button type="button" id="btn-pen8d-force-refresh" class="lumi-btn lumi-btn--small">🔄 强制重抓刷新</button>
-            <button type="button" id="btn-pen8d-to-lab" class="lumi-btn lumi-btn--tonal lumi-btn--small">🔬 送入审图实验室改图</button>
-            <button type="button" id="btn-pen8d-to-kb" class="lumi-btn lumi-btn--accent lumi-btn--small">🎯 沉淀入标杆库 & 反哺四层知识库</button>
+            <button type="button" id="btn-pen8d-to-lab" class="lumi-btn lumi-btn--tonal lumi-btn--small">🔬 送去解析改优</button>
+            ${(() => {
+              const penFav = getExternalAdFavoriteInfo(adId);
+              return `<button type="button" id="btn-pen8d-to-kb" class="lumi-btn ${penFav ? "btn-fav-active" : "lumi-btn--accent"} lumi-btn--small">${penFav ? `★ 已收藏 · ${esc(penFav.folder || "默认收藏")}` : "⭐ 收藏到收藏夹"}</button>`;
+            })()}
           </div>
         </div>
       </div>
 
       <div class="pen8d-layout">
         <aside class="pen8d-sidenav">
-          <div class="small muted" style="padding:4px 8px; font-weight:700;">8 维穿透导航</div>
+          <div class="small muted" style="padding:4px 8px; font-weight:700;">单条深度分析</div>
           <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-overview">① 📋 概览与存活复检</button>
           <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-creative">② 🎬 素材1:1原貌与卡片</button>
           <button type="button" class="pen8d-nav-item" data-pen-nav="sec-pen-page">③ 🏠 广告主FB主页摸底</button>
@@ -4695,7 +9728,13 @@
     let liveAd = seed ? { ...seed } : null;
 
     document.getElementById("btn-pen8d-back")?.addEventListener("click", () => {
-      STATE.adlibSubview = "search";
+      const targetSub = STATE.adlibReturnSubview || "search";
+      STATE.adlibPendingScrollRestore = {
+        subview: targetSub,
+        scrollY: (STATE.adlibScrollBySubview && STATE.adlibScrollBySubview[targetSub]) || 0,
+        adId: STATE.adlibLastClickedAdId || "",
+      };
+      STATE.adlibSubview = targetSub;
       try { history.replaceState(null, "", "#"); } catch {}
       renderAdminAdLibrary();
     });
@@ -4707,11 +9746,24 @@
     });
     document.getElementById("btn-pen8d-to-lab")?.addEventListener("click", e => {
       if (!liveAd) return toast("正在拉取广告详情，请稍候 1 秒");
-      sendExternalAdToCreativeLab(e.currentTarget, liveAd);
+      const chosenSid = document.getElementById("sel-pen-cross-site")?.value || STATE.adlibCrossSiteId || "";
+      sendExternalAdToCreativeLab(e.currentTarget, liveAd, chosenSid);
     });
-    document.getElementById("btn-pen8d-to-kb")?.addEventListener("click", e => {
+    document.getElementById("btn-pen8d-to-kb")?.addEventListener("click", () => {
       if (!liveAd) return toast("正在拉取广告详情，请稍候 1 秒");
-      ingestExternalAdToKb(e.currentTarget, liveAd);
+      openSaveFavoriteModal({
+        ad: liveAd,
+        onSaved: () => {
+          const b = document.getElementById("btn-pen8d-to-kb");
+          const nf = getExternalAdFavoriteInfo(adId);
+          if (b) {
+            b.className = `lumi-btn ${nf ? "btn-fav-active" : "lumi-btn--accent"} lumi-btn--small`;
+            b.textContent = nf ? `★ 已收藏 · ${nf.folder || "默认收藏"}` : "⭐ 收藏到收藏夹";
+          }
+          const subBtn = document.querySelector('[data-adlib-sub="vault"]');
+          if (subBtn) subBtn.textContent = `⭐ 收藏夹 (${STATE.adlibFavorites?.favorites_count ?? 0})`;
+        },
+      });
     });
 
     const hydrateAll8Dimensions = async (forceRefresh = false) => {
@@ -5120,7 +10172,7 @@
                   const emails = Array.from(new Set([st.email, ...(st.siteEmails || [])].filter(Boolean)));
                   const phones = Array.from(new Set([st.phone, st.whatsapp, ...(st.siteWhatsapp || []), ...(st.sitePhones || [])].filter(Boolean)));
                   return `
-                    <tr>
+                    <tr data-adlib-card-id="${esc(r.sampleAdId)}">
                       <td>
                         <div style="font-weight:700;">${esc(r.pageName)}</div>
                         <div class="small muted mono">ID: ${esc(r.pageId || "-")}</div>
@@ -5219,30 +10271,53 @@
       a.download = `adlib_advertisers_${Date.now()}.csv`;
       a.click();
     });
+    _restoreAdlibScrollPosition("advertisers");
   }
 
   function renderAdlibSharedCuratedVault(hostEl) {
-    const v = STATE.adlibVault || { items: [], categories: [], total_count: 0 };
-    const items = v.items || [];
-    const cats = v.categories || [];
+    const fav = STATE.adlibFavorites || { items: [], folders: [{ name: "默认收藏", cnt: 0, is_default: true }], favorites_count: 0 };
+    const items = (fav.items || []).filter(it => it.starred !== 0 && it.starred !== false);
+    const folders = fav.folders || [];
+    const isAdmin = STATE.user?.role === "ADMIN";
+    const effScope = getActiveAdlibSiteScope();
+    const sitesList = STATE.wb?.sites || [];
+    const curSiteObj = sitesList.find(s => s.site_id === effScope);
+    const scopeLabel = effScope === "__ADMIN__" ? "主管独立收藏夹" : (curSiteObj ? `${curSiteObj.site_display_name} (${effScope})` : effScope);
+    const nextSlotLabel = fav.next_learn_slot_label_cn || formatNextBjt0900Cn(fav.next_learn_run_utc_iso);
 
     hostEl.innerHTML = `
       <div class="stage-box" style="margin-bottom:14px;">
         <div class="row-between" style="flex-wrap:wrap; gap:8px;">
           <div>
-            <h3 class="sub-title" style="margin:0;">⭐ 团队共享已沉淀长寿标杆库（永久本地存储 · 自动反哺四层知识库先验）</h3>
-            <div class="small muted">全员在实时搜索页点击【🎯 沉淀入知识库】的优质样本均永久保存在服务器本地磁盘，不受 Meta 链接 3 天过期影响，且全队投手与主管共享学习。</div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <h3 class="sub-title" style="margin:0;">⭐ 外部素材收藏夹 (${fav.favorites_count || items.length})</h3>
+              <span class="pill-tag">🔒 ${esc(scopeLabel)} · 各站独立隔离</span>
+            </div>
+            <div class="small muted" style="margin-top:4px;">收藏夹、分类与素材学习严格按站隔离。如需让 AI 学习某张标杆图，请手动开启卡片底部的「预备学习」开关（按下一个北京时间 09:00 AM 结算 · 下一结算点：<strong>${esc(nextSlotLabel)}</strong>，学完永久锁定防重）。</div>
           </div>
-          <span class="pill-ok">在库标杆 ${v.total_count || items.length} 组</span>
+          <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
+            ${isAdmin ? `
+              <select id="sel-adlib-vault-site" class="input small" style="width:auto; min-width:170px; padding:5px 10px;" title="管理员可切换查看主管或任意子站收藏夹（各一线投手之间严格隔离）">
+                <option value="__ADMIN__" ${effScope === "__ADMIN__" ? "selected" : ""}>👑 主管独立收藏夹</option>
+                ${sitesList.map(s => `<option value="${esc(s.site_id)}" ${effScope === s.site_id ? "selected" : ""}>🏪 ${esc(s.site_display_name)} (${esc(s.site_id)})</option>`).join("")}
+              </select>
+            ` : ""}
+            <button type="button" id="btn-fav-new-folder" class="lumi-btn lumi-btn--tonal lumi-btn--small">+ 新建收藏夹</button>
+          </div>
         </div>
+
         <div class="row-between" style="flex-wrap:wrap; gap:8px; margin-top:10px;">
-          <div class="chip-row">
-            <button type="button" class="lumi-chip ${!STATE.adlibVaultCat && !STATE.adlibVaultStarred ? "is-active" : ""}" data-vcat="">全部流派</button>
-            ${cats.map(c => `<button type="button" class="lumi-chip ${STATE.adlibVaultCat === c.visual_category ? "is-active" : ""}" data-vcat="${esc(c.visual_category)}">${esc(c.visual_category)} (${c.cnt})</button>`).join("")}
-            <button type="button" class="lumi-chip ${STATE.adlibVaultStarred ? "is-active" : ""}" id="btn-vault-starred">★ 仅看星标</button>
+          <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
+            <button type="button" class="lumi-chip ${!STATE.adlibFavFolder ? "is-active" : ""}" data-fav-folder="">全部收藏 (${fav.favorites_count || items.length})</button>
+            ${folders.map(f => `
+              <span style="display:inline-flex; align-items:center; gap:2px;">
+                <button type="button" class="lumi-chip ${STATE.adlibFavFolder === f.name ? "is-active" : ""}" data-fav-folder="${esc(f.name)}">📁 ${esc(f.name)} (${f.cnt})</button>
+                ${!f.is_default ? `<button type="button" class="lumi-btn lumi-btn--small" style="padding:2px 6px; font-size:11px;" data-del-folder="${esc(f.name)}" title="删除此收藏夹（素材自动移回默认收藏）">×</button>` : ""}
+              </span>
+            `).join("")}
           </div>
           <div class="chip-row">
-            <input id="inp-vault-q" class="input" style="width:220px; padding:5px 10px;" placeholder="搜主页 / 域名 / 文案 / 编号…" value="${esc(STATE.adlibVaultQ)}">
+            <input id="inp-vault-q" class="input" style="width:220px; padding:5px 10px;" placeholder="搜主页 / 域名 / 文案 / 备注…" value="${esc(STATE.adlibFavQ)}">
             <button type="button" id="btn-vault-q" class="lumi-btn lumi-btn--small">筛选</button>
           </div>
         </div>
@@ -5250,67 +10325,184 @@
 
       ${items.length ? `
         <div class="adlib-cards-grid">
-          ${items.map(it => `
-            <div class="adlib-card">
+          ${items.map(it => {
+            const lStatus = String(it.learning_status || "NONE").toUpperCase();
+            const isLearned = lStatus === "LEARNED" || Boolean(it.is_learned);
+            const isQueued = lStatus === "QUEUED";
+            const isLearning = lStatus === "LEARNING";
+            const isChecked = isLearned || isQueued || isLearning;
+            const isDisabled = isLearned || isLearning;
+            const settleLabel = it.scheduled_settle_label_cn || formatNextBjt0900Cn(it.scheduled_settle_at || fav.next_learn_run_utc_iso);
+            const statusText = isLearned
+              ? `已于 ${esc(String(it.learned_at || "").slice(0, 10))} 学完并锁定`
+              : (isLearning ? "异步学习中…" : (isQueued ? `已排队 · 将于 ${esc(settleLabel)} 学习` : "关闭 · 未加入学习"));
+            return `
+            <div class="adlib-card" data-fav-card-id="${it.id}" data-adlib-card-id="${esc(it.ext_ad_id || it.id)}">
               <div class="adlib-card-head">
                 <div style="flex:1; min-width:0;">
-                  <div style="font-weight:700; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(it.page_name || "同行标杆样本")}</div>
-                  <div class="small muted mono">${esc(it.landing_domain || it.funnel_badge || "-")}</div>
+                  <div style="font-weight:700; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(it.page_name || "同行参考素材")}</div>
+                  <div class="small muted mono">${esc(it.landing_domain || it.funnel_badge || "-")}${it.saved_by_name ? ` · ${esc(it.saved_by_name)}收藏` : ""}</div>
                 </div>
-                <button type="button" class="lumi-btn lumi-btn--small" data-vault-star="${it.id}" data-next="${it.starred ? "0" : "1"}">${it.starred ? "★ 已星标" : "☆ 星标"}</button>
+                <div class="chip-row" style="gap:4px;">
+                  ${isLearned ? `<span class="pill-ok" data-learned-badge="${it.id}">✅ 已学习</span>` : ""}
+                  <button type="button" class="fav-folder-pill" data-fav-edit="${it.id}" title="点击更换收藏夹或修改备注">📁 ${esc(it.folder || "默认收藏")} ✎</button>
+                </div>
               </div>
               <div class="adlib-media-box">
                 ${it.media_url ? `<img src="${esc(it.media_url)}" loading="lazy">` : `<div class="small muted">纯文案记录</div>`}
                 <div class="adlib-media-badges">
-                  <span class="adlib-badge-pill is-evergreen">🔥 存活 ${it.max_running_days} 天</span>
-                  <span class="adlib-badge-pill">${esc(it.visual_category || "肽类标杆")}</span>
+                  <span class="adlib-badge-pill is-evergreen">🔥 存活 ${it.max_running_days || 1} 天</span>
+                  ${it.visual_category ? `<span class="adlib-badge-pill">${esc(it.visual_category)}</span>` : ""}
+                  ${isLearned ? `<span class="adlib-badge-pill" style="background:#15803d; color:#fff;">✅ 已学习</span>` : (isQueued ? `<span class="adlib-badge-pill" style="background:#2563eb; color:#fff;">⏰ 09:00 待学</span>` : "")}
                 </div>
               </div>
               <div class="adlib-card-body">
-                <div class="row-between small">
-                  <span class="pill-tag">${esc(it.funnel_badge || it.funnel_type || "独立站")}</span>
-                  <span class="muted mono">钩子：${esc(it.hook_angle || "-")}</span>
-                </div>
+                ${it.note ? `<div class="fav-note-bar">📝 ${esc(it.note)}</div>` : ""}
                 ${it.headline ? `<div style="font-weight:700; font-size:13px;">${esc(it.headline)}</div>` : ""}
                 <div class="adlib-copy-clamp">${esc(it.ad_text || "(无正文)")}</div>
               </div>
               <div class="adlib-card-actions">
-                ${/^\d{8,22}$/.test(String(it.ext_ad_id || "")) ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-vault-8d="${esc(it.ext_ad_id)}">📊 8维穿透</button>` : ""}
+                <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-fav-to-lab="${it.id}">🔬 去解析改优</button>
+                ${/^\d{8,22}$/.test(String(it.ext_ad_id || "")) ? `<button type="button" class="lumi-btn lumi-btn--small" data-vault-8d="${esc(it.ext_ad_id)}">📊 深度分析</button>` : ""}
                 <button type="button" class="lumi-btn lumi-btn--small" data-vault-copy="${esc(`Headline: ${it.headline || ""}\nPrimary: ${it.ad_text || ""}`)}">复制文案</button>
+                <button type="button" class="lumi-btn lumi-btn--small" data-fav-remove="${it.id}" title="移出本站收藏夹">★</button>
+              </div>
+              <!-- 预备学习开关 + 1:1 暗色悬浮提示气泡（按下一个北京时间 09:00 AM 结算，完成后打标 [已学习] 并永久禁用） -->
+              <div class="prelearn-switch-row">
+                <div style="display:inline-flex; align-items:center; gap:6px;">
+                  <label class="prelearn-toggle ${isDisabled ? "is-disabled" : ""} ${isLearned ? "is-learned" : ""}">
+                    <input type="checkbox" class="chk-prelearn-toggle" data-prelearn-id="${it.id}" ${isChecked ? "checked" : ""} ${isDisabled ? "disabled" : ""}>
+                    <span class="prelearn-track"></span>
+                    <span>${isLearned ? "已学习" : "预备学习"}</span>
+                  </label>
+                  ${renderMetricTooltipHtml(
+                    "什么是「预备学习」？",
+                    "每日北京时间 09:00 自动触发（按下一个 09:00 AM 精准结算） · 各站独立隔离 · 单次学习后永久防重锁定",
+                    "开启后，系统会将该收藏素材加入本站专属 AI 学习队列，并于每日北京时间 09:00 自动触发批量学习（按下一个北京时间 09:00 AM 精准结算：09:00 前加入则今日 09:00 结算，09:00 后加入则明日 09:00 结算），提取画面构图、钩子套路与核心卖点，仅沉淀为本站投放参考（各站严格隔离，互不共享）；到点前可随时关闭，学习完成后自动标记为「已学习」并永久锁定，不会重复消耗 AI 额度。" +
+                      (isLearned && it.learned_at ? `（本素材已于 ${String(it.learned_at).slice(0, 16).replace("T", " ")} 完成学习并锁定）` : ""),
+                  )}
+                </div>
+                <span class="small muted">${statusText}</span>
               </div>
             </div>
-          `).join("")}
+          `;
+          }).join("")}
         </div>
-      ` : `<div class="stage-box small muted" style="text-align:center; padding:30px;">暂无符合筛选条件的已沉淀标杆样本。可在【🔍 实时检索监控】中点击任意卡片上的【🎯 沉淀入知识库】一键收录。</div>`}
+      ` : `
+        <div class="stage-box small muted" style="text-align:center; padding:34px;">
+          <div style="font-size:14px; font-weight:700; color:#334155; margin-bottom:6px;">${STATE.adlibFavFolder ? `收藏夹「${esc(STATE.adlibFavFolder)}」里还没有素材` : `${esc(scopeLabel)}还是空的`}</div>
+          <div>可在【🔍 搜同行广告】中点卡片上的 <strong>⭐ 收藏</strong> 收录心仪同行图，收藏后即可在此按本站独立分类管理或手动开启「预备学习」。</div>
+        </div>
+      `}
     `;
 
     const reloadVault = async () => {
+      STATE.adlibFavShowAllVault = false;
       await loadIntelGalleryData();
+      const subBtn = document.querySelector('[data-adlib-sub="vault"]');
+      if (subBtn) subBtn.textContent = `⭐ 收藏夹 (${STATE.adlibFavorites?.favorites_count ?? 0})`;
       renderAdlibSharedCuratedVault(hostEl);
     };
-    hostEl.querySelectorAll("[data-vcat]").forEach(b => {
+
+    document.getElementById("sel-adlib-vault-site")?.addEventListener("change", async e => {
+      STATE.adlibSiteScope = String(e.target.value || "__ADMIN__");
+      STATE.adlibFavFolder = "";
+      STATE.adlibFavQ = "";
+      await reloadVault();
+    });
+
+    hostEl.querySelectorAll(".chk-prelearn-toggle").forEach(chk => {
+      chk.addEventListener("change", async () => {
+        const id = chk.dataset.prelearnId;
+        const want = Boolean(chk.checked);
+        chk.disabled = true;
+        try {
+          const res = await api(`/api/adlib/favorites/${encodeURIComponent(id)}/toggle-learn`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ site_id: getActiveAdlibSiteScope(), enabled: want }),
+          });
+          toast(res.message_cn || (want ? `已加入下一个北京时间 09:00（${nextSlotLabel}）预备学习队列` : "已取消预备学习"));
+          await reloadVault();
+        } catch (err) {
+          toast("切换预备学习失败：" + err.message);
+          await reloadVault();
+        }
+      });
+    });
+
+    document.getElementById("btn-fav-new-folder")?.addEventListener("click", () => {
+      openCreateFavoriteFolderModal(() => reloadVault());
+    });
+    hostEl.querySelectorAll("[data-fav-folder]").forEach(b => {
       b.addEventListener("click", () => {
-        STATE.adlibVaultCat = b.dataset.vcat;
-        STATE.adlibVaultStarred = false;
+        STATE.adlibFavFolder = b.getAttribute("data-fav-folder") || "";
         reloadVault();
       });
     });
-    document.getElementById("btn-vault-starred")?.addEventListener("click", () => {
-      STATE.adlibVaultStarred = !STATE.adlibVaultStarred;
-      reloadVault();
+    hostEl.querySelectorAll("[data-del-folder]").forEach(b => {
+      b.addEventListener("click", async () => {
+        const fname = b.getAttribute("data-del-folder");
+        if (!fname || !confirm(`确认删除收藏夹「${fname}」吗？里面的素材会自动移回「默认收藏」，不会丢失。`)) return;
+        try {
+          await api("/api/adlib/favorites/folders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ site_id: getActiveAdlibSiteScope(), action: "delete", name: fname }),
+          });
+          if (STATE.adlibFavFolder === fname) STATE.adlibFavFolder = "";
+          toast(`已删除收藏夹「${fname}」`);
+          reloadVault();
+        } catch (err) {
+          toast("删除失败：" + err.message);
+        }
+      });
     });
     document.getElementById("btn-vault-q")?.addEventListener("click", () => {
-      STATE.adlibVaultQ = document.getElementById("inp-vault-q")?.value.trim() || "";
+      STATE.adlibFavQ = document.getElementById("inp-vault-q")?.value.trim() || "";
       reloadVault();
     });
-    hostEl.querySelectorAll("[data-vault-star]").forEach(b => {
-      b.addEventListener("click", async () => {
-        await api("/api/adlib/curated-vault/star", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: Number(b.dataset.vaultStar), starred: b.dataset.next === "1" }),
-        });
+    document.getElementById("inp-vault-q")?.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        STATE.adlibFavQ = e.target.value.trim();
         reloadVault();
+      }
+    });
+    hostEl.querySelectorAll("[data-fav-edit]").forEach(b => {
+      b.addEventListener("click", () => {
+        const id = Number(b.getAttribute("data-fav-edit"));
+        const hit = items.find(x => Number(x.id) === id);
+        if (hit) openSaveFavoriteModal({ item: hit, onSaved: reloadVault });
+      });
+    });
+    hostEl.querySelectorAll("[data-fav-add]").forEach(b => {
+      b.addEventListener("click", () => {
+        const id = Number(b.getAttribute("data-fav-add"));
+        const hit = items.find(x => Number(x.id) === id);
+        if (hit) openSaveFavoriteModal({ item: hit, onSaved: reloadVault });
+      });
+    });
+    hostEl.querySelectorAll("[data-fav-remove]").forEach(b => {
+      b.addEventListener("click", async () => {
+        const id = Number(b.getAttribute("data-fav-remove"));
+        try {
+          await api("/api/adlib/favorites/remove", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ site_id: getActiveAdlibSiteScope(), id }),
+          });
+          toast("已移出本站收藏夹");
+          reloadVault();
+        } catch (err) {
+          toast("操作失败：" + err.message);
+        }
+      });
+    });
+    hostEl.querySelectorAll("[data-fav-to-lab]").forEach(b => {
+      b.addEventListener("click", () => {
+        const id = Number(b.getAttribute("data-fav-to-lab"));
+        stageFavoriteToCreativeLab(id, { btn: b, siteId: effScope });
       });
     });
     hostEl.querySelectorAll("[data-vault-8d]").forEach(b => {
@@ -5319,6 +10511,42 @@
     hostEl.querySelectorAll("[data-vault-copy]").forEach(b => {
       b.addEventListener("click", () => copyText(b.dataset.vaultCopy));
     });
+    _restoreAdlibScrollPosition("vault");
+  }
+
+  function resolveAdlibDisplayCopy(ad) {
+    const macroRe = /\{\{\s*product\.[^}]+\}\}/gi;
+    const isPureMacro = s => {
+      const t = String(s || "").trim();
+      if (!t || !t.includes("{{")) return false;
+      return !t.replace(macroRe, "").replace(/[\s·\-|,.;:/()\[\]—–]+/g, "");
+    };
+    const cleanField = (raw, cardKey, fb = "") => {
+      const val = String(raw || "").trim();
+      let wasMacro = macroRe.test(val);
+      macroRe.lastIndex = 0;
+      if (val && !isPureMacro(val)) {
+        const cleaned = val.replace(macroRe, "").replace(/^[\s·\-|—]+|[\s·\-|—]+$/g, "").trim();
+        return { text: cleaned || val, wasMacro };
+      }
+      for (const c of (ad?.cards || [])) {
+        const cand = String(c?.[cardKey] || "").trim();
+        if (cand && !isPureMacro(cand)) {
+          const cleaned = cand.replace(macroRe, "").replace(/^[\s·\-|—]+|[\s·\-|—]+$/g, "").trim();
+          if (cleaned) return { text: cleaned, wasMacro: true };
+        }
+      }
+      const f = String(fb || "").trim();
+      if (f && !isPureMacro(f)) return { text: f.replace(macroRe, "").trim(), wasMacro: true };
+      return { text: "", wasMacro };
+    };
+    const tRes = cleanField(ad?.title, "title", ad?.linkDesc);
+    const bRes = cleanField(ad?.body, "body", "");
+    return {
+      title: tRes.text,
+      body: bRes.text,
+      isDpa: Boolean(ad?.isDynamicTemplate || tRes.wasMacro || bRes.wasMacro),
+    };
   }
 
   function renderAdminAdLibrary() {
@@ -5338,7 +10566,7 @@
             <button type="button" class="lumi-segmented-btn ${sub === "search" ? "is-active" : ""}" data-adlib-sub="search">🔍 搜同行广告 (${(STATE.adlibAds || []).length})</button>
             <button type="button" class="lumi-segmented-btn ${sub === "pen8d" ? "is-active" : ""}" data-adlib-sub="pen8d">📊 单条深度分析${STATE.adlibActiveAdId ? ` (#${String(STATE.adlibActiveAdId).slice(-6)})` : ""}</button>
             <button type="button" class="lumi-segmented-btn ${sub === "advertisers" ? "is-active" : ""}" data-adlib-sub="advertisers">🏢 品牌主页</button>
-            <button type="button" class="lumi-segmented-btn ${sub === "vault" ? "is-active" : ""}" data-adlib-sub="vault">⭐ 团队收藏库 (${STATE.adlibVault?.total_count ?? 0})</button>
+            <button type="button" class="lumi-segmented-btn ${sub === "vault" ? "is-active" : ""}" data-adlib-sub="vault">⭐ 收藏夹 (${STATE.adlibFavorites?.favorites_count ?? 0})</button>
           </div>
         </div>
       </div>
@@ -5348,7 +10576,20 @@
     main.innerHTML = topHeaderHtml;
     main.querySelectorAll("[data-adlib-sub]").forEach(btn => {
       btn.addEventListener("click", () => {
-        STATE.adlibSubview = btn.dataset.adlibSub;
+        const prevSub = STATE.adlibSubview || "search";
+        const nextSub = btn.dataset.adlibSub;
+        if (prevSub !== "pen8d" && prevSub !== nextSub) {
+          if (!STATE.adlibScrollBySubview) STATE.adlibScrollBySubview = {};
+          STATE.adlibScrollBySubview[prevSub] = window.scrollY || document.documentElement.scrollTop || 0;
+        }
+        if (prevSub === "pen8d" && nextSub !== "pen8d") {
+          STATE.adlibPendingScrollRestore = {
+            subview: nextSub,
+            scrollY: (STATE.adlibScrollBySubview && STATE.adlibScrollBySubview[nextSub]) || 0,
+            adId: nextSub === STATE.adlibReturnSubview ? (STATE.adlibLastClickedAdId || "") : "",
+          };
+        }
+        STATE.adlibSubview = nextSub;
         if (STATE.adlibSubview !== "pen8d") {
           try { history.replaceState(null, "", "#"); } catch {}
         }
@@ -5385,11 +10626,17 @@
               ["ad_id", "🔢 输广告编号直达 8 维穿透"],
             ].map(([mKey, mLbl]) => `<button type="button" class="lumi-chip ${STATE.adlibMode === mKey ? "is-active" : ""}" data-adlib-mode="${mKey}">${mLbl}</button>`).join("")}
           </div>
-          <div class="chip-row small">
+          <div class="chip-row small" style="flex-wrap:wrap; gap:5px;">
             <span class="muted">快捷热词：</span>
-            ${["Peptides", "Lyophilized Peptides", "Retatrutide", "NAD+ Vials", "GHK-Cu", "Peptide Wholesale"].map(kw =>
-              `<button type="button" class="lumi-btn lumi-btn--small" data-quick-kw="${esc(kw)}" style="padding:2px 8px; font-size:11.5px;">${esc(kw)}</button>`
-            ).join("")}
+            ${(STATE.adlibHotKeywords || []).map(item => {
+              const kw = typeof item === "string" ? item : item.term;
+              const isDef = typeof item === "string" ? true : Boolean(item.is_default);
+              const cnt = typeof item === "string" ? 0 : Number(item.count || 0);
+              const isAct = STATE.adlibMode === "keyword" && String(STATE.adlibQuery || "").trim().toLowerCase() === String(kw).toLowerCase();
+              return `<span style="display:inline-flex; align-items:center; gap:0;">
+                <button type="button" class="lumi-btn ${isAct ? "lumi-btn--tonal" : ""} lumi-btn--small" data-quick-kw="${esc(kw)}" style="padding:2px 8px; font-size:11.5px;${!isDef ? " border-top-right-radius:0; border-bottom-right-radius:0;" : ""}" title="${cnt > 0 ? `历史搜索 ${cnt} 次` : "点击立即搜索"}">${esc(kw)}</button>${!isDef ? `<button type="button" class="lumi-btn lumi-btn--small" data-del-hot-kw="${esc(kw)}" style="padding:2px 5px; font-size:11px; border-left:none; border-top-left-radius:0; border-bottom-left-radius:0; color:#94a3b8;" title="移除此搜索热词">×</button>` : ""}
+              </span>`;
+            }).join("")}
           </div>
         </div>
 
@@ -5480,9 +10727,6 @@
                 <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
                   <input type="checkbox" id="chk-merge-var" ${STATE.adlibMergeVariants ? "checked" : ""}> 合并相同素材
                 </label>
-                <label class="small" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
-                  <input type="checkbox" id="chk-rel-only" ${STATE.adlibRelevantOnly ? "checked" : ""}> 智能剔除擦边词噪音
-                </label>
               </div>
               <input id="inp-adlib-local-filter" class="input" style="width:210px; padding:4px 10px; font-size:12px;" placeholder="在结果中即时过滤主页/域名/文案…" value="${esc(STATE.adlibFilterText)}">
             </div>
@@ -5492,14 +10736,18 @@
 
       ${filtered.length ? `
         <div class="adlib-cards-grid">
-          ${filtered.map(ad => {
-            const thumb = ad.poster || (ad.images && ad.images[0]) || "";
-            const dlUrl = ad.video || thumb;
+          ${filtered.map((ad, cardIdx) => {
+            const fullImg = (ad.images && ad.images[0]) || ad.poster || "";
+            const thumb = ad.thumb || ad.poster || fullImg || "";
+            const dlUrl = ad.video || fullImg;
             const tierCls = ad.tier === "t1" ? "is-evergreen" : (ad.tier === "t2" ? "is-mid" : "");
+            const isVideo = Boolean(ad.videoPreview || ad.video || ad.type === "video");
+            const thumbReqUrl = thumb ? adlibMediaUrl(thumb, false, "fb_ad", 540) : "";
+            const avatarSrc = ad.avatar || ad.pageAvatar || "";
             return `
-              <article class="adlib-card">
+              <article class="adlib-card" data-adlib-card-id="${esc(ad.id)}">
                 <div class="adlib-card-head">
-                  ${ad.avatar ? `<img src="${esc(adlibMediaUrl(ad.avatar))}" class="adlib-avatar" loading="lazy">` : `<div class="adlib-avatar"></div>`}
+                  ${avatarSrc ? `<img src="${esc(adlibMediaUrl(avatarSrc, false, "av", 200))}" class="adlib-avatar" loading="lazy" decoding="async" fetchpriority="low" onerror="this.style.visibility='hidden'">` : `<div class="adlib-avatar"></div>`}
                   <div style="flex:1; min-width:0;">
                     <div style="font-weight:700; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(ad.page)}">${esc(ad.page || "未知广告主")}</div>
                     <div class="small muted mono" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ad.host || ad.destLabel || "-")} · ${esc(ad.start || "")}</div>
@@ -5507,30 +10755,42 @@
                   <span class="pill-tag mono">#${esc(String(ad.id).slice(-6))}</span>
                 </div>
 
-                <div class="adlib-media-box" style="cursor:pointer;" data-open-8d="${esc(ad.id)}">
-                  ${ad.videoPreview
-                    ? `<video preload="none" poster="${esc(adlibMediaUrl(thumb))}" src="${esc(adlibMediaUrl(ad.videoPreview))}" muted playsinline onmouseenter="this.play().catch(()=>{})" onmouseleave="this.pause()"></video>`
-                    : (thumb ? `<img src="${esc(adlibMediaUrl(thumb))}" loading="lazy" alt="${esc(ad.page)}">` : `<div class="small muted">纯文案卡片（点击进入 8 维穿透）</div>`)}
+                <div class="adlib-media-box ${thumbReqUrl ? "is-loading" : ""}" style="cursor:pointer;" data-open-8d="${esc(ad.id)}" ${ad.videoPreview ? `data-video-hover="${esc(adlibMediaUrl(ad.videoPreview))}"` : ""}>
+                  ${thumbReqUrl
+                    ? `<img class="adlib-card-img" src="${esc(thumbReqUrl)}" ${cardIdx < 8 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" alt="${esc(ad.page || "")}">`
+                    : `<div class="small muted">纯文案卡片（点击查看深度分析）</div>`}
+                  ${isVideo ? `<span class="adlib-video-play-pill">▶ 悬停预览</span>` : ""}
                   <div class="adlib-media-badges">
                     <span class="adlib-badge-pill ${tierCls}">${ad.days >= 30 ? "🔥" : "⏱"} 存活 ${ad.days} 天</span>
-                    <span class="adlib-badge-pill">${ad.type === "video" || ad.video ? "🎬 视频" : (ad.type === "carousel" ? `🎠 轮播(${ad.cards?.length || 2})` : "🖼 图片")}</span>
+                    <span class="adlib-badge-pill">${isVideo ? "🎬 视频" : (ad.type === "carousel" ? `🎠 轮播(${ad.cards?.length || 2})` : "🖼 图片")}</span>
                     ${(ad.variants || 1) > 1 || (ad.mergedGroupCount || 1) > 1 ? `<span class="adlib-badge-pill">同素材 ${Math.max(ad.variants || 1, ad.mergedGroupCount || 1)} 组</span>` : ""}
                   </div>
                 </div>
 
                 <div class="adlib-card-body">
-                  <div class="row-between small" style="gap:4px; flex-wrap:wrap;">
-                    <span class="pill-tag">${esc(ad.destLabel || ad.dest)}</span>
-                    ${ad.cta ? `<span class="small muted mono">按钮: ${esc(ad.cta)}</span>` : ""}
-                  </div>
-                  ${ad.title ? `<div style="font-weight:700; font-size:13px; line-height:1.4;">${esc(ad.title)}</div>` : ""}
-                  <div class="adlib-copy-clamp">${esc(ad.body || "(无正文文案)")}</div>
+                  ${(() => {
+                    const cp = resolveAdlibDisplayCopy(ad);
+                    return `
+                      <div class="row-between small" style="gap:4px; flex-wrap:wrap;">
+                        <div class="chip-row" style="gap:4px;">
+                          <span class="pill-tag">${esc(ad.destLabel || ad.dest)}</span>
+                          ${cp.isDpa ? `<span class="pill-muted" title="广告主使用 Meta 动态商品目录模板，展示时由 Meta 自动替换为对应 SKU 名称与品牌">动态目录模板</span>` : ""}
+                        </div>
+                        ${ad.cta ? `<span class="small muted mono">按钮: ${esc(ad.cta)}</span>` : ""}
+                      </div>
+                      ${cp.title ? `<div style="font-weight:700; font-size:13px; line-height:1.4;">${esc(cp.title)}</div>` : ""}
+                      <div class="adlib-copy-clamp">${esc(cp.body || (cp.isDpa ? "（Meta 动态商品目录模板广告：具体商品标题与文案按用户浏览 SKU 动态替换，点击上方 8 维穿透查看落地页与多卡片原貌）" : "(无正文文案)"))}</div>
+                    `;
+                  })()}
                 </div>
 
                 <div class="adlib-card-actions">
-                  <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-open-8d="${esc(ad.id)}">📊 8维深度穿透</button>
+                  <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-open-8d="${esc(ad.id)}">📊 深度分析</button>
                   <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-to-lab="${esc(ad.id)}">🔬 审图改图</button>
-                  <button type="button" class="lumi-btn lumi-btn--small" data-to-kb="${esc(ad.id)}" title="永久缓存原图并反哺四层知识库先验">🎯 沉淀</button>
+                  ${(() => {
+                    const favInfo = getExternalAdFavoriteInfo(ad.id);
+                    return `<button type="button" class="lumi-btn ${favInfo ? "btn-fav-active" : ""} lumi-btn--small" data-to-kb="${esc(ad.id)}" title="${favInfo ? `已收藏在「${esc(favInfo.folder)}」，点击切换分类或取消` : "永久缓存原图并收入收藏夹，供素材解析改优快速选用"}">${favInfo ? `★ ${esc((favInfo.folder || "已收藏").slice(0, 8))}` : "⭐ 收藏"}</button>`;
+                  })()}
                   ${dlUrl ? `<a class="lumi-btn lumi-btn--small" href="${esc(adlibMediaUrl(dlUrl, true, `${ad.page || "ad"}_${ad.id}`))}" title="下载原视频/原图">⬇</a>` : ""}
                   <button type="button" class="lumi-btn lumi-btn--small" data-copy-ad="${esc(ad.id)}" title="复制标题与文案">📋</button>
                 </div>
@@ -5588,8 +10848,12 @@
       if (STATE.adlibMode === "keyword") STATE.adlibQuery = qVal;
       else if (!STATE.adlibCompanyId) STATE.adlibQuery = qVal;
 
+      const searchHost = appendNextPage
+        ? (btnEl?.parentElement || document.getElementById("form-adlib-search"))
+        : document.getElementById("form-adlib-search");
       await withAiLoading(btnEl, {
         label: appendNextPage ? "加载下一批中" : "极速检索公开库中",
+        bannerHost: searchHost,
         stages: [
           "正在通过直连高速通道拉取公开广告精简流…",
           "正在对齐本地监控基线并整理存活天数与承接链路…",
@@ -5599,6 +10863,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            site_id: getActiveAdlibSiteScope(),
             mode: STATE.adlibMode,
             query: STATE.adlibMode === "company" ? (STATE.adlibCompanyName || qVal) : STATE.adlibQuery,
             companyPageId: STATE.adlibMode === "company" ? STATE.adlibCompanyId : "",
@@ -5624,6 +10889,9 @@
         }
         STATE.adlibFeed = res.feed || {};
         STATE.adlibTotal = { ...(STATE.adlibTotal || {}), ...(res.total || {}) };
+        if (Array.isArray(res.hot_keywords) && res.hot_keywords.length) {
+          STATE.adlibHotKeywords = res.hot_keywords;
+        }
         if (res.credits_remaining != null && isAdmin) {
           STATE.adlibCreditsRemaining = res.credits_remaining;
         }
@@ -5643,7 +10911,26 @@
         STATE.adlibQuery = b.dataset.quickKw;
         const inp = document.getElementById("inp-adlib-query");
         if (inp) inp.value = STATE.adlibQuery;
-        executeLiveSearch(b, false).catch(err => toast(err.message));
+        executeLiveSearch(document.getElementById("btn-adlib-submit") || b, false).catch(err => toast(err.message));
+      });
+    });
+
+    mount.querySelectorAll("[data-del-hot-kw]").forEach(b => {
+      b.addEventListener("click", async e => {
+        e.stopPropagation();
+        const term = b.getAttribute("data-del-hot-kw") || "";
+        if (!term) return;
+        try {
+          const r = await api("/api/adlib/hot-keywords/remove", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ site_id: getActiveAdlibSiteScope(), term }),
+          });
+          if (Array.isArray(r.keywords)) STATE.adlibHotKeywords = r.keywords;
+          renderAdminAdLibrary();
+        } catch (err) {
+          toast("移除失败：" + err.message);
+        }
       });
     });
 
@@ -5690,10 +10977,12 @@
 
     document.getElementById("btn-adlib-save-baseline")?.addEventListener("click", async e => {
       await withAiLoading(e.currentTarget, { label: "保存基线中", stages: ["正在记录采集参数、公开链接与创意指纹快照…"] }, async () => {
+        const curScope = getActiveAdlibSiteScope();
         const r = await api("/api/adlib/baselines", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            site_id: curScope,
             mode: STATE.adlibMode,
             query: STATE.adlibQuery,
             companyPageId: STATE.adlibCompanyId,
@@ -5703,7 +10992,7 @@
             ads: STATE.adlibAds,
           }),
         });
-        const baseRes = await api("/api/adlib/baselines").catch(() => ({ baselines: [] }));
+        const baseRes = await api(`/api/adlib/baselines?site_id=${encodeURIComponent(curScope)}`).catch(() => ({ baselines: [] }));
         STATE.adlibBaselines = baseRes.baselines || [];
         toast(`✅ 已保存监控基线（共 ${r.ads_count} 条公开样本），下次同条件检索将自动对比可见变化`);
       });
@@ -5768,10 +11057,6 @@
       STATE.adlibMergeVariants = e.target.checked;
       renderAdminAdLibrary();
     });
-    document.getElementById("chk-rel-only")?.addEventListener("change", e => {
-      STATE.adlibRelevantOnly = e.target.checked;
-      renderAdminAdLibrary();
-    });
     document.getElementById("inp-adlib-local-filter")?.addEventListener("input", e => {
       STATE.adlibFilterText = e.target.value;
       const pos = e.target.selectionStart;
@@ -5781,6 +11066,82 @@
         nextInp.focus();
         try { nextInp.setSelectionRange(pos, pos); } catch {}
       }
+    });
+
+    // Progressive image fade-in, automatic 1x retry & click-to-retry fallback
+    mount.querySelectorAll("img.adlib-card-img").forEach(img => {
+      const box = img.closest(".adlib-media-box");
+      const markDone = () => {
+        img.classList.add("is-loaded");
+        if (box) box.classList.remove("is-loading");
+      };
+      if (img.complete && img.naturalWidth > 0) {
+        markDone();
+      } else {
+        img.addEventListener("load", markDone, { once: true });
+        img.addEventListener("error", () => {
+          const origSrc = img.getAttribute("data-orig-src") || img.getAttribute("src") || "";
+          if (!img.dataset.autoRetried && origSrc) {
+            img.dataset.autoRetried = "1";
+            img.setAttribute("data-orig-src", origSrc);
+            setTimeout(() => {
+              if (!img.isConnected) return;
+              const sep = origSrc.includes("?") ? "&" : "?";
+              img.src = `${origSrc}${sep}_r=1`;
+            }, 900);
+            return;
+          }
+          if (box) {
+            box.classList.remove("is-loading");
+            if (!box.querySelector(".adlib-img-retry")) {
+              img.style.display = "none";
+              const fb = document.createElement("div");
+              fb.className = "adlib-img-retry";
+              fb.innerHTML = `<span>图片暂未加载</span><button type="button" class="lumi-btn lumi-btn--small">🔄 重试</button>`;
+              fb.querySelector("button")?.addEventListener("click", ev => {
+                ev.stopPropagation();
+                fb.remove();
+                img.style.display = "";
+                box.classList.add("is-loading");
+                const sep = origSrc.includes("?") ? "&" : "?";
+                img.src = `${origSrc}${sep}_r=${Date.now()}`;
+              });
+              box.appendChild(fb);
+            }
+          }
+        });
+      }
+    });
+
+    // On-demand video preview ONLY on intentional hover (>420ms), never choking initial image loading
+    mount.querySelectorAll("[data-video-hover]").forEach(box => {
+      let hoverTimer = null;
+      let vidEl = null;
+      const cleanup = () => {
+        if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+        if (vidEl) {
+          try { vidEl.pause(); vidEl.removeAttribute("src"); vidEl.load(); } catch {}
+          vidEl.remove();
+          vidEl = null;
+        }
+      };
+      box.addEventListener("mouseenter", () => {
+        const vSrc = box.getAttribute("data-video-hover");
+        if (!vSrc || vidEl) return;
+        hoverTimer = setTimeout(() => {
+          if (!box.matches(":hover")) return;
+          vidEl = document.createElement("video");
+          vidEl.src = vSrc;
+          vidEl.muted = true;
+          vidEl.playsInline = true;
+          vidEl.loop = true;
+          vidEl.autoplay = true;
+          vidEl.style.cssText = "position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1;";
+          box.appendChild(vidEl);
+          vidEl.play().catch(() => {});
+        }, 420);
+      });
+      box.addEventListener("mouseleave", cleanup);
     });
 
     // Per-card actions
@@ -5798,11 +11159,21 @@
       });
     });
     mount.querySelectorAll("[data-to-kb]").forEach(el => {
-      el.addEventListener("click", e => {
+      el.addEventListener("click", () => {
         const found = rawAds.find(x => String(x.id) === String(el.dataset.toKb));
-        if (found) ingestExternalAdToKb(e.currentTarget, found);
+        if (found) {
+          const keepY = window.scrollY || document.documentElement.scrollTop || 0;
+          openSaveFavoriteModal({
+            ad: found,
+            onSaved: () => {
+              STATE.adlibPendingScrollRestore = { subview: "search", scrollY: keepY, adId: String(found.id) };
+              renderAdminAdLibrary();
+            },
+          });
+        }
       });
     });
+    _restoreAdlibScrollPosition("search");
     mount.querySelectorAll("[data-copy-ad]").forEach(el => {
       el.addEventListener("click", () => {
         const found = rawAds.find(x => String(x.id) === String(el.dataset.copyAd));
@@ -6032,13 +11403,15 @@
   function renderTechAiConfig() {
     const main = document.getElementById("app-main");
     const ai = STATE.techOverview?.ai_engine || {};
+    const bridges = STATE.techOverview?.external_bridges || {};
+    const scrm = bridges.scrm || {};
     main.innerHTML = `
-      <form id="form-tech-llm" class="stage-box" style="max-width:860px;">
+      <form id="form-tech-llm" class="stage-box" style="max-width:900px;">
         <div class="row-between">
-          <h2 class="section-title">双协议 AI 大模型路由与密钥配置（TECH 独占）</h2>
+          <h2 class="section-title">双协议 AI 大模型路由配置（TECH 独占）</h2>
           <span class="${ai.active ? "pill-ok" : "pill-warn"}">${ai.active ? esc(ai.provider_label_cn) + " · " + esc(ai.model || "") + " 在线" : "未配 Key · 本地规则引擎运行"}</span>
         </div>
-        <div class="small muted">此处配置的模型与 API Key 供全系统审图、复盘流式问答、周期报告及外部同行原图视觉打标共享调用；主管与投手界面物理隐藏密钥。</div>
+        <div class="small muted">此处配置的文本/多模态模型与 API Key 供全系统共享调用（统一使用 <code>x-goog-api-key</code> 请求头鉴权，严禁拼接 URL）；主管与投手界面物理隐藏密钥。站内生图功能已永久下线，仅保留改图提示词文本生成。</div>
         <div class="form-grid">
           <div class="field">
             <label>协议类型</label>
@@ -6101,6 +11474,44 @@
           <button type="button" id="btn-tech-test-ai" class="lumi-btn lumi-btn--tonal">测试 AI 连通与延迟</button>
         </div>
       </form>
+
+      <form id="form-tech-bridges" class="stage-box" style="max-width:900px; margin-top:14px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 class="section-title" style="margin:0;">外部平台桥接配置（SCRM 客户对话缓冲区）</h2>
+            <div class="small muted">密钥仅做掩码回显，且零财务金额字段；广告账户已切换为纯站内手动维护模式，不再依赖外部账号中心同步。</div>
+          </div>
+          <div class="chip-row">
+            <span class="${scrm.configured ? "pill-ok" : "pill-muted"}">SCRM 缓冲区：${scrm.configured ? "已配置" : "待配置"}</span>
+          </div>
+        </div>
+
+        <div class="recessed-box" style="gap:8px;">
+          <strong>外部 SCRM 平台缓冲区（客户对话定期 + 手动增量拉取）</strong>
+          <div class="form-grid">
+            <div class="field">
+              <label>SCRM_BASE_URL</label>
+              <input class="input mono" name="scrm_base_url" value="${esc(scrm.base_url || "")}" placeholder="https://scrm.internal.example.com">
+            </div>
+            <div class="field">
+              <label>SCRM_API_KEY（当前：${esc(scrm.masked_api_key || "未设置")}）</label>
+              <input class="input" type="password" name="scrm_api_key" placeholder="留空保持现有密钥不变">
+            </div>
+            <div class="field">
+              <label>SCRM_HMAC_SECRET（当前：${esc(scrm.masked_hmac_secret || "未设置")}）</label>
+              <input class="input" type="password" name="scrm_hmac_secret" placeholder="留空保持现有签名密钥不变">
+            </div>
+            <div class="field">
+              <label>定时拉取周期 SCRM_AUTO_PULL_MINUTES</label>
+              <input class="input mono" type="number" min="5" max="1440" name="scrm_auto_pull_minutes" value="${scrm.auto_pull_minutes ?? 30}">
+            </div>
+          </div>
+        </div>
+
+        <div class="chip-row">
+          <button type="submit" class="lumi-btn lumi-btn--accent">保存 SCRM 桥接配置</button>
+        </div>
+      </form>
     `;
 
     const llmForm = document.getElementById("form-tech-llm");
@@ -6152,11 +11563,35 @@
         });
       } catch (err) { toast(err.message); }
     });
+
+    document.getElementById("form-tech-bridges")?.addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = {
+        scrm: {
+          base_url: String(fd.get("scrm_base_url") || "").trim(),
+          api_key: String(fd.get("scrm_api_key") || "").trim(),
+          hmac_secret: String(fd.get("scrm_hmac_secret") || "").trim(),
+          auto_pull_minutes: Number(fd.get("scrm_auto_pull_minutes") || 30),
+        },
+      };
+      try {
+        await api("/api/tech/integrations-config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        STATE.techOverview = await api("/api/tech/overview");
+        toast("✅ SCRM 桥接配置已热更新（密钥已掩码保护）");
+        renderTechAiConfig();
+      } catch (err) { toast("保存失败：" + err.message); }
+    });
   }
 
   function renderTechSiteHealth() {
     const main = document.getElementById("app-main");
     const sites = STATE.techOverview?.sites_tech_health || [];
+    const activeBuyers = STATE.techOverview?.active_buyers || [];
     const topo = STATE.techOverview?.topology_health || null;
     const topoHtml = topo ? `
       <div class="stage-box">
@@ -6175,8 +11610,79 @@
         </div>
       </div>
     ` : "";
+
+    const siteBrandAssignHtml = `
+      <div class="stage-box" id="tech-site-brand-manager">
+        <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+          <div>
+            <h2 class="section-title">独立站、对客品牌(蓝V)与主责分配（技术运维统一维护 · 零财务脱敏）</h2>
+            <div class="small muted">共牌验证期各站对客品牌可统一填 <code>VialCove</code>（过审域名仅给 Meta 看）；后续切换每人独立蓝V时，直接修改「对客品牌(蓝V)」并勾选「🔒独占蓝V防串牌」即可自动防串牌（站点日预算上限仍由主管在全盘数据总览独立核定）</div>
+          </div>
+          <span class="pill-tag">恒定结算周期：每日 00:00 美西(UTC-8) / 16:00 北京</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>站点</th><th>站点名称 / 对客品牌(蓝V) / Meta域名</th><th>受众年龄 / 斗篷版位</th><th>主责投手</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>
+              ${sites.map(s => `
+                <tr data-tech-site-row="${esc(s.site_id)}">
+                  <td class="mono" translate="no"><strong>${esc(s.site_id)}</strong></td>
+                  <td style="min-width:250px;">
+                    <input class="input" style="padding:4px 7px; font-size:12px; margin-bottom:4px;" data-tsf="site_display_name" value="${esc(s.site_display_name)}" title="内部站点显示名">
+                    <div style="display:flex; gap:5px; align-items:center; margin-bottom:4px;">
+                      <input class="input" style="flex:1; padding:4px 7px; font-size:12px;" data-tsf="current_brand_name" value="${esc(s.current_brand_name || "VialCove")}" placeholder="对客品牌/蓝V名" title="给客户看的产品品牌 / 蓝V品牌名">
+                      <input class="input mono" style="flex:1.15; padding:4px 7px; font-size:12px;" data-tsf="active_clean_domain" value="${esc(s.domain || "")}" placeholder="Meta过审域名" title="给 Meta 审核看的过审跳转域名">
+                    </div>
+                    <div><label class="small" title="开启后严格要求本站素材瓶贴/Logo必须为当前对客品牌，禁止混用共牌期 VialCove 或兄弟站品牌"><input type="checkbox" data-tsf="enforce_exclusive_brand" ${s.enforce_exclusive_brand ? "checked" : ""}> 🔒 独占蓝V防串牌（禁混用共牌/他站品牌）</label></div>
+                  </td>
+                  <td>
+                    <input class="input mono" style="width:92px; padding:4px 7px; font-size:12px; margin-bottom:4px;" data-tsf="default_age_range" value="${esc(s.default_age_range || "30-65+")}" placeholder="30-65+">
+                    <div><label class="small"><input type="checkbox" data-tsf="has_cloak_enabled" ${s.has_cloak_enabled !== false ? "checked" : ""}> 斗篷锁移动版位</label></div>
+                  </td>
+                  <td>
+                    <select class="input" style="width:128px; padding:4px 6px; font-size:12px;" data-tsf="primary_user_id">
+                      <option value="">(未指派)</option>
+                      ${activeBuyers.map(b => `<option value="${esc(b.user_id)}" ${s.primary_user_id === b.user_id ? "selected" : ""}>${esc(b.display_name)} (${esc(b.buyer_code)})</option>`).join("")}
+                    </select>
+                  </td>
+                  <td>
+                    <select class="input" style="width:136px; padding:4px 6px; font-size:12px; margin-bottom:4px;" data-tsf="site_status">
+                      <option value="ACTIVE" ${(s.site_status || "ACTIVE") === "ACTIVE" ? "selected" : ""}>正常在投 (ACTIVE)</option>
+                      <option value="WARMING" ${s.site_status === "WARMING" ? "selected" : ""}>养站预热 (WARMING)</option>
+                      <option value="RETIRED_LEGACY" ${s.site_status === "RETIRED_LEGACY" ? "selected" : ""}>历史老站只读</option>
+                    </select>
+                    <div><label class="small"><input type="checkbox" data-tsf="is_active" ${s.is_active ? "checked" : ""}> 启用</label></div>
+                  </td>
+                  <td><button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-tech-save-site="${esc(s.site_id)}">保存</button></td>
+                </tr>
+              `).join("") || '<tr><td colspan="6" class="muted">暂无站点记录</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+        <form id="form-tech-add-site" class="recessed-box">
+          <div class="sub-title">新增独立站（支持共牌或独立蓝V品牌）</div>
+          <div class="form-grid">
+            <input class="input" name="site_display_name" placeholder="站点名称（如 阿杰主力站）" required>
+            <input class="input" name="current_brand_name" placeholder="对客品牌/蓝V名（默认 VialCove）" value="VialCove" required>
+            <input class="input mono" name="active_clean_domain" placeholder="Meta过审域名（如 dalhoben.com）" required>
+            <input class="input mono" name="default_age_range" placeholder="年龄范围（如 30-65+）" value="30-65+">
+            <select class="input" name="primary_user_id">
+              <option value="">指派主责投手（可选）</option>
+              ${activeBuyers.map(b => `<option value="${esc(b.user_id)}">${esc(b.display_name)} (${esc(b.buyer_code)})</option>`).join("")}
+            </select>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:14px;">
+            <label class="small"><input type="checkbox" name="has_cloak_enabled" checked> 开启斗篷防护（强制手动版位：仅移动设备 Facebook + Instagram）</label>
+            <label class="small"><input type="checkbox" name="enforce_exclusive_brand"> 🔒 开启独立蓝V品牌独占核验（禁混用共牌或他站品牌）</label>
+          </div>
+          <button type="submit" class="lumi-btn lumi-btn--tonal lumi-btn--small" style="align-self:flex-start;">+ 新增站点</button>
+        </form>
+      </div>
+    `;
+
     main.innerHTML = `
       ${topoHtml}
+      ${siteBrandAssignHtml}
       <div class="stage-box">
         <div class="row-between">
           <div>
@@ -6226,6 +11732,7 @@
                       <span class="${leakCount > 0 || s.untagged_alert ? "pill-err" : "pill-ok"}">
                         未登记 ${s.unreg_ads_count || 0} · 漏参 ${s.missing_param_ads_count || 0} · 未带参 ${Number(s.untagged_share_pct || 0).toFixed(1)}%
                       </span>
+                      ${Number(s.noise_unreg_count || 0) > 0 ? `<div class="muted" style="margin-top:2px;">已过滤爬虫/0流量噪音 ${Number(s.noise_unreg_count)} 条</div>` : ""}
                     </div>
                   </td>
                   <td>
@@ -6250,6 +11757,48 @@
         </div>
       </div>
     `;
+
+    document.getElementById("form-tech-add-site")?.addEventListener("submit", async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const body = Object.fromEntries(fd.entries());
+      body.has_cloak_enabled = fd.has("has_cloak_enabled") ? 1 : 0;
+      body.enforce_exclusive_brand = fd.has("enforce_exclusive_brand") ? 1 : 0;
+      try {
+        const r = await api("/api/tech/sites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        STATE.techOverview = await api("/api/tech/overview");
+        toast(`已新增独立站 ${r.site_id}`);
+        renderTechSiteHealth();
+      } catch (err) { toast("新增站点失败：" + err.message); }
+    });
+
+    main.querySelectorAll("[data-tech-save-site]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.getAttribute("data-tech-save-site");
+        const tr = main.querySelector(`tr[data-tech-site-row="${CSS.escape(sid)}"]`);
+        if (!tr) return;
+        const payload = { site_id: sid };
+        tr.querySelectorAll("[data-tsf]").forEach(inp => {
+          const k = inp.getAttribute("data-tsf");
+          if (inp.type === "checkbox") payload[k] = inp.checked ? 1 : 0;
+          else payload[k] = inp.value;
+        });
+        try {
+          await api("/api/tech/sites", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          STATE.techOverview = await api("/api/tech/overview");
+          toast(`站点 ${sid} 品牌、域名与主责配置已更新`);
+          renderTechSiteHealth();
+        } catch (err) { toast("保存失败：" + err.message); }
+      });
+    });
 
     document.getElementById("btn-import-stores-json")?.addEventListener("click", async () => {
       const rawTxt = document.getElementById("txt-import-stores-json")?.value.trim() || "";
@@ -6323,85 +11872,134 @@
   }
 
   // =========================================================================
-  // PROTOTYPE 1: 主动复盘分析 + 本地 SQLite 双螺旋持久记忆 + 成长诊断
+  // PROTOTYPE 1: 主动复盘分析 + 本地 SQLite 双螺旋持久记忆 + 后台断线续流
   // =========================================================================
-  async function runStreamingReviewTurn({ question, preset_key, labelHint, forceNewSession, isAdminView, triggerEl }) {
-    const streamEl = document.getElementById("review-chat-stream");
-    const askInput = document.querySelector('#form-review-ask input[name="question"]');
-    const submitBtn = document.querySelector('#form-review-ask button[type="submit"]');
-    const displayQ = question || labelHint || "正在发起实盘诊断…";
+  function _saveActiveReviewSessId(sid) {
+    try {
+      if (!STATE.user?.user_id) return;
+      const k = `adbrain_active_review_sess_${STATE.user.user_id}`;
+      if (sid) localStorage.setItem(k, sid);
+      else localStorage.removeItem(k);
+    } catch (_) {}
+  }
 
-    // 1. Optimistic UI at 0ms — animated orbital spinner + shimmer skeleton bars!
-    if (streamEl) {
-      const emptyHint = streamEl.querySelector(".recessed-box");
-      if (emptyHint) emptyHint.remove();
-      const userDiv = document.createElement("div");
-      userDiv.className = "msg-user";
-      userDiv.textContent = displayQ;
-      streamEl.appendChild(userDiv);
+  function _detachActiveReviewStream() {
+    if (STATE.reviewStreamAbort) {
+      try { STATE.reviewStreamAbort.abort(); } catch (_) {}
+      STATE.reviewStreamAbort = null;
+    }
+    STATE.activeReviewStreamSid = null;
+  }
 
-      const aiDiv = document.createElement("div");
-      aiDiv.className = "msg-ai";
-      aiDiv.innerHTML = `
-        <div class="ai-live-status" style="display:flex; align-items:center; gap:8px;">
-          <span class="ai-orbit-spinner" style="width:18px; height:18px;"></span>
-          <span id="live-stage-txt">正在挂载实盘账本、14维访客画像与本地持久记忆… (0.0s)</span>
-        </div>
-        <div id="live-stream-md" style="display:flex; flex-direction:column; gap:7px; padding-top:6px;">
-          <div class="ai-skeleton-line w-65"></div>
-          <div class="ai-skeleton-line w-95"></div>
-          <div class="ai-skeleton-line w-85"></div>
-        </div>
-      `;
-      streamEl.appendChild(aiDiv);
-      streamEl.scrollTop = streamEl.scrollHeight;
+  function _upsertReviewSessionSummary(sessObj, { isRunning = false, stageCn = "" } = {}) {
+    if (!sessObj || !sessObj.session_id) return;
+    const sid = sessObj.session_id;
+    const list = Array.isArray(STATE.reviewSessions) ? [...STATE.reviewSessions] : [];
+    const idx = list.findIndex(x => x.session_id === sid);
+    const msgs = Array.isArray(sessObj.messages) ? sessObj.messages : [];
+    const lastNonEmpty = [...msgs].reverse().find(m => String(m.content_md || "").trim());
+    const preview = lastNonEmpty
+      ? String(lastNonEmpty.content_md).replace(/[#*`>|_\-\[\]()]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 52)
+      : (stageCn || "正在后台生成中…");
+    const entry = {
+      ...(idx >= 0 ? list[idx] : {}),
+      session_id: sid,
+      user_id: sessObj.user_id || STATE.user?.user_id || "",
+      display_name: (idx >= 0 ? list[idx].display_name : STATE.user?.display_name) || "",
+      role: sessObj.role || STATE.user?.role || "BUYER",
+      title_cn: sessObj.title_cn || "实盘复盘对话",
+      msg_count: msgs.length || (idx >= 0 ? list[idx].msg_count : 1),
+      last_preview: preview,
+      is_running: isRunning,
+      run_status: isRunning ? "RUNNING" : "IDLE",
+      run_stage_cn: isRunning ? (stageCn || "正在后台生成中…") : null,
+      created_at: sessObj.created_at || new Date().toISOString(),
+      updated_at: sessObj.updated_at || new Date().toISOString(),
+    };
+    if (idx >= 0) list.splice(idx, 1);
+    list.unshift(entry);
+    STATE.reviewSessions = list;
+  }
+
+  function _isNearScrollBottom(el, threshold = 64) {
+    if (!el) return true;
+    return (el.scrollHeight - el.scrollTop - el.clientHeight) <= threshold;
+  }
+
+  async function _refreshReviewAfterTurnDone(streamSid, isAdminView, finishedSess) {
+    try {
+      const [sessRes, memRes] = await Promise.all([
+        api("/api/review/sessions").catch(() => null),
+        !isAdminView
+          ? api("/api/memory/personal").catch(() => null)
+          : api("/api/memory/domain-rules").catch(() => null),
+      ]);
+      if (sessRes && Array.isArray(sessRes.sessions)) {
+        STATE.reviewSessions = sessRes.sessions;
+      }
+      if (memRes && STATE.wb) {
+        if (!isAdminView) {
+          STATE.wb.personal_memories = memRes.memories || [];
+        } else {
+          STATE.wb.domain_rules = memRes.rules || [];
+          if (memRes.standup_radar) STATE.wb.standup_radar = memRes.standup_radar;
+          if (memRes.calibration_status) STATE.wb.calibration_status = memRes.calibration_status;
+        }
+      }
+    } catch (_) {}
+
+    const onReviewTab = (STATE.activeTab === "my_review_growth" || STATE.activeTab === "review_rules");
+    if (onReviewTab) {
+      if (!streamSid || STATE.activeSession?.session_id === streamSid) {
+        if (finishedSess) STATE.activeSession = finishedSess;
+        renderReviewAndMemoryHub(isAdminView, { followBottomIfAtBottom: true });
+      } else {
+        renderReviewAndMemoryHub(isAdminView);
+      }
+    } else if (finishedSess?.title_cn) {
+      toast(`复盘会话「${finishedSess.title_cn}」已在后台生成完成`);
     }
-    if (askInput) askInput.value = "";
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.classList.add("is-ai-loading");
-      submitBtn.innerHTML = `<span class="ai-spin-ring"></span><span>流式分析中…</span>`;
-    }
-    if (triggerEl && triggerEl !== submitBtn && triggerEl.tagName) {
-      triggerEl.disabled = true;
-      triggerEl.classList.add("is-ai-loading");
-      triggerEl.innerHTML = `<span class="ai-spin-ring"></span><span>${esc(triggerEl.textContent.trim().slice(0, 18))}</span>`;
+  }
+
+  async function attachLiveReviewStream(sessionId, isAdminView) {
+    if (!sessionId) return;
+    _detachActiveReviewStream();
+    const ac = new AbortController();
+    STATE.reviewStreamAbort = ac;
+    STATE.activeReviewStreamSid = sessionId;
+
+    let startedAtMs = Number(STATE.activeSession?.started_at_ms || Date.now());
+    let stagePrefix = STATE.activeSession?.run_stage_cn || "后台持续推演中";
+    let accMd = "";
+    const msgsCur = STATE.activeSession?.messages || [];
+    const lastStreaming = msgsCur.length ? msgsCur[msgsCur.length - 1] : null;
+    if (lastStreaming && lastStreaming.sender_role === "ASSISTANT" && lastStreaming.content_md) {
+      accMd = String(lastStreaming.content_md);
     }
 
-    const t0 = performance.now();
-    let stagePrefix = "正在挂载实盘数据与记忆库";
     const tick = setInterval(() => {
+      if (STATE.activeSession?.session_id !== sessionId) return;
       const el = document.getElementById("live-stage-txt");
       if (el) {
-        const sec = ((performance.now() - t0) / 1000).toFixed(1);
+        const sec = Math.max(0, (Date.now() - startedAtMs) / 1000).toFixed(1);
         el.textContent = `${stagePrefix} (${sec}s)`;
       }
-    }, 100);
+    }, 150);
 
     try {
-      const useSessionId = (!forceNewSession && STATE.activeSession) ? STATE.activeSession.session_id : null;
-      const payload = {
-        session_id: useSessionId,
-        question: question || "",
-        preset_key: preset_key || null,
-        days: 7,
-        mode: (preset_key && preset_key !== "full_funnel_9sec_diagnosis") ? "fast" : (STATE.reviewAskMode || "deep"),
-        ...(useSessionId ? {} : (STATE.reviewMountedSelection || {})),
-      };
-      const res = await fetch("/api/review/stream", {
-        method: "POST",
+      const res = await fetch(`/api/review/sessions/${encodeURIComponent(sessionId)}/stream`, {
+        method: "GET",
         credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        signal: ac.signal,
       });
       if (!res.ok || !res.body) {
-        throw new Error(`流式分析请求失败 (${res.status})`);
+        throw new Error(`恢复流式会话失败 (${res.status})`);
       }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let buf = "";
-      let accMd = "";
+      let finishedSess = null;
 
       while (true) {
         const { value, done } = await reader.read();
@@ -6416,7 +12014,202 @@
           try { evt = JSON.parse(line.slice(6)); } catch (_) { continue; }
           if (!evt) continue;
 
-          if (evt.type === "meta") {
+          if (evt.type === "snapshot") {
+            if (evt.started_at_ms) startedAtMs = Number(evt.started_at_ms);
+            if (evt.stage_cn) stagePrefix = evt.stage_cn;
+            accMd = evt.accumulated_md || accMd;
+            if (STATE.activeSession?.session_id === sessionId && accMd) {
+              const mdBox = document.getElementById("live-stream-md");
+              const streamEl = document.getElementById("review-chat-stream");
+              if (mdBox) {
+                const stickBottom = _isNearScrollBottom(streamEl);
+                mdBox.removeAttribute("style");
+                mdBox.className = "";
+                mdBox.innerHTML = renderSimpleMd(accMd);
+                if (streamEl && stickBottom) streamEl.scrollTop = streamEl.scrollHeight;
+              }
+            }
+          } else if (evt.type === "thinking") {
+            stagePrefix = `🧠 ${evt.text || "顾问大脑正在深度推演…"}`;
+          } else if (evt.type === "delta") {
+            accMd += evt.text || "";
+            stagePrefix = "正在实时流式生成结构化结论";
+            if (STATE.activeSession?.session_id === sessionId) {
+              const mdBox = document.getElementById("live-stream-md");
+              const streamEl = document.getElementById("review-chat-stream");
+              if (mdBox) {
+                const stickBottom = _isNearScrollBottom(streamEl);
+                mdBox.removeAttribute("style");
+                mdBox.className = "";
+                mdBox.innerHTML = renderSimpleMd(accMd);
+                if (streamEl && stickBottom) streamEl.scrollTop = streamEl.scrollHeight;
+              }
+            }
+          } else if (evt.type === "error") {
+            throw new Error(evt.detail || "后台分析异常");
+          } else if (evt.type === "done" && evt.session) {
+            finishedSess = evt.session;
+            if (STATE.activeSession?.session_id === sessionId) {
+              STATE.activeSession = evt.session;
+            }
+          }
+        }
+      }
+      clearInterval(tick);
+      await _refreshReviewAfterTurnDone(sessionId, isAdminView, finishedSess);
+    } catch (err) {
+      clearInterval(tick);
+      if (err && err.name === "AbortError") return;
+      toast("连接复盘会话失败：" + err.message);
+    } finally {
+      clearInterval(tick);
+      if (STATE.reviewStreamAbort === ac) {
+        STATE.reviewStreamAbort = null;
+        STATE.activeReviewStreamSid = null;
+      }
+    }
+  }
+
+  async function runStreamingReviewTurn({ question, preset_key, labelHint, forceNewSession, isAdminView, triggerEl }) {
+    _detachActiveReviewStream();
+    const ac = new AbortController();
+    STATE.reviewStreamAbort = ac;
+    STATE.reviewExplicitNew = false;
+
+    const streamEl = document.getElementById("review-chat-stream");
+    const askInput = document.querySelector('#form-review-ask [name="question"]');
+    const submitBtn = document.querySelector('#form-review-ask button[type="submit"]');
+    const displayQ = question || labelHint || "正在发起实盘诊断…";
+
+    // 1. Optimistic UI at 0ms — animated orbital spinner + shimmer skeleton bars!
+    if (streamEl) {
+      if (forceNewSession) {
+        streamEl.innerHTML = "";
+      } else {
+        const emptyHint = streamEl.querySelector(".review-welcome-empty, .recessed-box");
+        if (emptyHint) emptyHint.remove();
+      }
+      const userDiv = document.createElement("div");
+      userDiv.className = "msg-user";
+      userDiv.textContent = displayQ;
+      streamEl.appendChild(userDiv);
+
+      const aiDiv = document.createElement("div");
+      aiDiv.className = "msg-ai";
+      aiDiv.innerHTML = `
+        <div class="ai-live-status" style="display:flex; align-items:center; gap:8px;">
+          <span class="ai-orbit-spinner" style="width:18px; height:18px;"></span>
+          <span id="live-stage-txt">正在创建持久化会话并挂载实盘数据… (0.0s)</span>
+        </div>
+        <div id="live-stream-md" style="display:flex; flex-direction:column; gap:7px; padding-top:6px;">
+          <div class="ai-skeleton-line w-65"></div>
+          <div class="ai-skeleton-line w-95"></div>
+          <div class="ai-skeleton-line w-85"></div>
+        </div>
+      `;
+      streamEl.appendChild(aiDiv);
+      streamEl.scrollTop = streamEl.scrollHeight;
+    }
+    if (askInput) {
+      askInput.value = "";
+      askInput.style.height = "auto";
+    }
+    STATE.pendingReviewQuestion = "";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.classList.add("is-ai-loading");
+      submitBtn.innerHTML = `<span class="ai-spin-ring"></span><span>后台生成中…</span>`;
+    }
+    if (triggerEl && triggerEl !== submitBtn && triggerEl.tagName) {
+      triggerEl.disabled = true;
+      triggerEl.classList.add("is-ai-loading");
+      triggerEl.innerHTML = `<span class="ai-spin-ring"></span><span>${esc(triggerEl.textContent.trim().slice(0, 18))}</span>`;
+    }
+
+    const t0 = performance.now();
+    let stagePrefix = "正在挂载实盘数据与记忆库";
+    let streamSid = (!forceNewSession && STATE.activeSession) ? STATE.activeSession.session_id : null;
+    const tick = setInterval(() => {
+      const el = document.getElementById("live-stage-txt");
+      if (el) {
+        const sec = ((performance.now() - t0) / 1000).toFixed(1);
+        el.textContent = `${stagePrefix} (${sec}s)`;
+      }
+    }, 100);
+
+    try {
+      const useSessionId = streamSid;
+      const payload = {
+        session_id: useSessionId,
+        question: question || "",
+        preset_key: preset_key || null,
+        days: 7,
+        mode: (preset_key && preset_key !== "full_funnel_9sec_diagnosis") ? "fast" : (STATE.reviewAskMode || "deep"),
+        ...(useSessionId ? {} : (STATE.reviewMountedSelection || {})),
+      };
+      const res = await fetch("/api/review/stream", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: ac.signal,
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`流式分析请求失败 (${res.status})`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      let accMd = "";
+      let finishedSess = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const block of parts) {
+          const line = block.trim();
+          if (!line.startsWith("data: ")) continue;
+          let evt = null;
+          try { evt = JSON.parse(line.slice(6)); } catch (_) { continue; }
+          if (!evt) continue;
+
+          if (evt.type === "session_created" && evt.session) {
+            streamSid = evt.session_id || evt.session.session_id;
+            STATE.activeReviewStreamSid = streamSid;
+            STATE.activeSession = evt.session;
+            STATE.reviewMountedSelection = null;
+            _saveActiveReviewSessId(streamSid);
+            _upsertReviewSessionSummary(evt.session, { isRunning: true, stageCn: evt.session.run_stage_cn || stagePrefix });
+            const listEl = document.getElementById("review-sess-list");
+            const footerCnt = document.querySelector(".review-sess-footer strong");
+            const headerTitle = document.querySelector(".review-chat-header-title .sub-title");
+            if (headerTitle && evt.session.title_cn) headerTitle.textContent = evt.session.title_cn;
+            if (footerCnt) footerCnt.textContent = String(STATE.reviewSessions.length);
+            if (listEl) {
+              const s = STATE.reviewSessions[0];
+              if (s && !listEl.querySelector(`[data-open-sess="${CSS.escape(s.session_id)}"]`)) {
+                const emptyBox = listEl.querySelector(".muted");
+                if (emptyBox && listEl.children.length === 1) listEl.innerHTML = "";
+                listEl.querySelectorAll(".review-sess-item.is-active").forEach(n => n.classList.remove("is-active"));
+                const tmp = document.createElement("div");
+                tmp.innerHTML = `
+                  <div class="review-sess-item is-active is-running" data-open-sess="${esc(s.session_id)}" role="button" tabindex="0">
+                    <div class="review-sess-item-head">
+                      <span class="review-sess-title" title="${esc(s.title_cn)}">${esc(s.title_cn)}</span>
+                      <span class="review-sess-running-badge"><span class="ai-spin-ring"></span>生成中</span>
+                    </div>
+                    <div class="review-sess-preview">${esc(s.last_preview || "后台持续推演中，切页或刷新不中断…")}</div>
+                    <div class="review-sess-meta"><span>后台持久运行</span><span class="mono">刚刚</span></div>
+                  </div>
+                `;
+                if (tmp.firstElementChild) listEl.prepend(tmp.firstElementChild);
+              }
+            }
+          } else if (evt.type === "meta") {
             stagePrefix = evt.instant_cache
               ? `⚡ 命中非思考预生成缓存 · 已穿透 ${evt.ads_count} 条广告与 ${evt.orders_count} 笔订单`
               : `已挂载 ${evt.ads_count} 条广告 · ${evt.orders_count} 笔订单 · 14维访客(${evt.visitors_n}人) · ${evt.model_label}准备中`;
@@ -6425,42 +12218,46 @@
           } else if (evt.type === "delta") {
             accMd += evt.text || "";
             stagePrefix = "正在实时流式生成结构化结论";
-            const mdBox = document.getElementById("live-stream-md");
-            if (mdBox) {
-              mdBox.removeAttribute("style");
-              mdBox.className = "";
-              mdBox.innerHTML = renderSimpleMd(accMd);
-              if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+            const onSameView = (STATE.activeTab === "my_review_growth" || STATE.activeTab === "review_rules")
+              && (!streamSid || STATE.activeSession?.session_id === streamSid);
+            if (onSameView) {
+              const mdBox = document.getElementById("live-stream-md");
+              if (mdBox) {
+                const liveStreamEl = document.getElementById("review-chat-stream");
+                const stickBottom = _isNearScrollBottom(liveStreamEl);
+                mdBox.removeAttribute("style");
+                mdBox.className = "";
+                mdBox.innerHTML = renderSimpleMd(accMd);
+                if (liveStreamEl && stickBottom) liveStreamEl.scrollTop = liveStreamEl.scrollHeight;
+              }
             }
           } else if (evt.type === "error") {
             throw new Error(evt.detail || "分析中断");
           } else if (evt.type === "done" && evt.session) {
+            finishedSess = evt.session;
             STATE.activeSession = evt.session;
             STATE.reviewMountedSelection = null;
+            _saveActiveReviewSessId(evt.session.session_id);
           }
         }
       }
       clearInterval(tick);
-      try {
-        if (!isAdminView) {
-          const pm = await api("/api/memory/personal");
-          if (STATE.wb) STATE.wb.personal_memories = pm.memories || [];
-        } else {
-          const dr = await api("/api/memory/domain-rules");
-          if (STATE.wb) {
-            STATE.wb.domain_rules = dr.rules || [];
-            if (dr.standup_radar) STATE.wb.standup_radar = dr.standup_radar;
-            if (dr.calibration_status) STATE.wb.calibration_status = dr.calibration_status;
-          }
-        }
-      } catch (_) {}
-      renderReviewAndMemoryHub(isAdminView);
-      const afterStream = document.getElementById("review-chat-stream");
-      if (afterStream) afterStream.scrollTop = afterStream.scrollHeight;
+      await _refreshReviewAfterTurnDone(streamSid, isAdminView, finishedSess);
     } catch (err) {
       clearInterval(tick);
+      if (err && err.name === "AbortError") {
+        return;
+      }
       toast("分析失败：" + err.message);
-      renderReviewAndMemoryHub(isAdminView);
+      if (STATE.activeTab === "my_review_growth" || STATE.activeTab === "review_rules") {
+        renderReviewAndMemoryHub(isAdminView);
+      }
+    } finally {
+      clearInterval(tick);
+      if (STATE.reviewStreamAbort === ac) {
+        STATE.reviewStreamAbort = null;
+        STATE.activeReviewStreamSid = null;
+      }
     }
   }
 
@@ -6486,13 +12283,18 @@
     };
   }
 
-  function renderReviewAndMemoryHub(isAdminView) {
+  function renderReviewAndMemoryHub(isAdminView, opts = {}) {
     const main = document.getElementById("app-main");
+    const prevStreamEl = document.getElementById("review-chat-stream");
+    const prevSessId = prevStreamEl?.dataset?.sessId || "";
+    const prevScrollTop = prevStreamEl ? prevStreamEl.scrollTop : null;
+    const prevWasNearBottom = prevStreamEl ? _isNearScrollBottom(prevStreamEl) : true;
     const presets = STATE.wb.review_presets || [];
     const recInfo = STATE.reviewRecommendations || {};
     const smartCards = recInfo.cards?.length ? recInfo.cards : presets;
     const warmingNow = Boolean(recInfo.warming_in_progress);
     const sess = STATE.activeSession;
+    const curSessId = sess?.session_id || "";
     const msgs = sess?.messages || [];
     const lastAi = [...msgs].reverse().find(m => m.sender_role === "ASSISTANT");
     const capsuleText = sess?.mounted_context?.capsule_label || (
@@ -6631,91 +12433,120 @@
       `;
     }
 
-    const coachingSectionHtml = `
-      <div class="stage-box">
-        <div class="row-between">
-          <h2 class="section-title" style="margin:0;">投手五维评估</h2>
-          <span class="pill-ok">每日 16:00 自动评估</span>
-        </div>
+    const formatSessTimeBjt = isoStr => {
+      if (!isoStr) return "";
+      const ms = Date.parse(isoStr);
+      if (!Number.isFinite(ms)) return String(isoStr).slice(5, 16).replace("T", " ");
+      const bjt = new Date(ms + 8 * 3600 * 1000);
+      const nowBjt = new Date(Date.now() + 8 * 3600 * 1000);
+      const hh = String(bjt.getUTCHours()).padStart(2, "0");
+      const mm = String(bjt.getUTCMinutes()).padStart(2, "0");
+      const sameDay =
+        bjt.getUTCFullYear() === nowBjt.getUTCFullYear()
+        && bjt.getUTCMonth() === nowBjt.getUTCMonth()
+        && bjt.getUTCDate() === nowBjt.getUTCDate();
+      if (sameDay) return `今天 ${hh}:${mm}`;
+      const mo = String(bjt.getUTCMonth() + 1).padStart(2, "0");
+      const da = String(bjt.getUTCDate()).padStart(2, "0");
+      return `${mo}-${da} ${hh}:${mm}`;
+    };
 
-        ${coachingCards.map(card => `
-          <div class="recessed-box" style="gap:10px;">
-            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
-              <div>
-                <strong>${esc(card.display_name)} (${esc(card.buyer_code)})</strong>
-                <span class="pill-ok" style="margin-left:6px;">${card.overall_score} 分</span>
-                <span class="pill-muted">${esc(card.environment_baseline?.pixel_maturity || "-")}</span>
-              </div>
-              <div class="chip-row">
-                <span class="small muted">未绑链 ${card.wild_unregistered_count} 条 · 待办兑现 ${card.daily_action_fulfillment_pct != null ? card.daily_action_fulfillment_pct + "%" : "暂无"}</span>
-                <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-eval-coaching="${esc(card.user_id)}">🔄 AI 重评</button>
-                ${evidenceBtnHtml(card.evidence_trace)}
-              </div>
+    const allSessions = Array.isArray(STATE.reviewSessions) ? STATE.reviewSessions : [];
+    const renderSessionItemsHtml = () => {
+      const q = String(STATE.reviewSessionSearch || "").trim().toLowerCase();
+      const filtered = allSessions.filter(s => {
+        if (!q) return true;
+        const hay = `${s.title_cn || ""} ${s.last_preview || ""} ${s.display_name || ""}`.toLowerCase();
+        return hay.includes(q);
+      });
+      if (!filtered.length) {
+        return `<div class="small muted" style="padding:16px 10px; text-align:center; line-height:1.6;">${allSessions.length ? "没有匹配的会话记录" : "暂无历史会话<br>点击上方「+ 新建会话」或在右侧开始提问"}</div>`;
+      }
+      return filtered.map(s => {
+        const isAct = sess && sess.session_id === s.session_id;
+        const isRun = Boolean(s.is_running);
+        const cntTxt = isRun ? "后台运行中" : (s.msg_count ? `${s.msg_count} 条` : "对话");
+        return `
+          <div class="review-sess-item ${isAct ? "is-active" : ""} ${isRun ? "is-running" : ""}" data-open-sess="${esc(s.session_id)}" role="button" tabindex="0">
+            <div class="review-sess-item-head">
+              <span class="review-sess-title" title="${esc(s.title_cn || "实盘复盘对话")}">${esc(s.title_cn || "实盘复盘对话")}</span>
+              ${isRun ? `<span class="review-sess-running-badge"><span class="ai-spin-ring"></span>生成中</span>` : ""}
+              <span class="review-sess-actions">
+                <button type="button" class="review-sess-icon-btn" data-rename-sess="${esc(s.session_id)}" data-cur-title="${esc(s.title_cn || "")}" title="重命名会话">✏️</button>
+                <button type="button" class="review-sess-icon-btn review-sess-icon-btn--del" data-delete-sess="${esc(s.session_id)}" data-cur-title="${esc(s.title_cn || "")}" title="删除会话">🗑️</button>
+              </span>
             </div>
-            <div class="${isAdminView ? "cards-grid-5" : "cards-grid-2"}">
-              ${(card.dimensions || []).map(d => {
-                const isHigh = Number(d.score || 0) >= 75;
-                const fullDetail = isHigh ? (d.why_high_analysis || "") : (d.why_low_analysis || "");
-                const firstStep = (d.actionable_next_steps || [])[0] || "";
-                const shortSummary = d.short_summary_cn || _shortText(fullDetail.split(/[。！!；;\n]/)[0], 22);
-                const shortAction = d.short_action_cn || _shortText(firstStep.split(/[。！!；;\n]/)[0], 22);
-                return `
-                  <div class="stage-box" style="padding:11px 12px; gap:8px;">
-                    <div class="row-between">
-                      <span class="sub-title">${esc(d.label_cn)}</span>
-                      <span class="${d.score >= 80 ? "pill-ok" : d.score >= 65 ? "pill-tag" : "pill-err"}">${d.score} 分</span>
-                    </div>
-                    <div class="small" style="line-height:1.5;">
-                      <strong style="color:${isHigh ? "var(--positive)" : "var(--error)"};">${isHigh ? "👍 做的好：" : "⚠️ 待改进："}</strong>${esc(shortSummary)}
-                    </div>
-                    <div class="small" style="line-height:1.5;">
-                      <strong>👉 下一步：</strong>${esc(shortAction)}
-                    </div>
-                    ${(fullDetail || (d.actionable_next_steps || []).length) ? `
-                      <details class="small">
-                        <summary style="cursor:pointer; color:var(--on-surface-variant);">查看详细原因</summary>
-                        <div class="muted" style="margin-top:6px; line-height:1.55; display:flex; flex-direction:column; gap:4px;">
-                          ${fullDetail ? `<div>${esc(fullDetail)}</div>` : ""}
-                          ${(d.actionable_next_steps || []).map(s => `<div>• ${esc(s)}</div>`).join("")}
-                        </div>
-                      </details>
-                    ` : ""}
-                    <div class="row-between" style="margin-top:auto; padding-top:4px;">
-                      ${evidenceBtnHtml(d.evidence_trace, "明细")}
-                      <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-dim-review="${esc(d.review_jump_prompt)}">去左边问怎么做</button>
-                    </div>
-                  </div>
-                `;
-              }).join("")}
+            ${s.last_preview ? `<div class="review-sess-preview">${esc(s.last_preview)}</div>` : ""}
+            <div class="review-sess-meta">
+              <span>${isAdminView && s.display_name ? `${esc(s.display_name)} · ` : ""}${esc(cntTxt)}</span>
+              <span class="mono">${esc(formatSessTimeBjt(s.updated_at || s.created_at))}</span>
             </div>
           </div>
-        `).join("")}
-      </div>
-    `;
+        `;
+      }).join("");
+    };
 
-    main.innerHTML = `
-      <div class="${isAdminView ? "bento-main-side" : "bento-chat-growth"}">
-        <!-- Left: Active Multi-Turn Review Chat -->
-        <div class="stage-box">
-          <div class="row-between">
-            <span class="sub-title">实盘复盘对话</span>
-            <div class="chip-row">
+    main.classList.add("is-review-fullscreen");
+    const showPresetsInline = msgs.length > 0 && STATE.reviewPresetsExpanded;
+    const relayWorkspaceHtml = `
+      <div class="review-relay-shell ${isAdminView ? "review-relay-shell--admin" : ""} ${STATE.reviewSidebarCollapsed ? "is-sess-collapsed" : ""}" id="review-relay-shell">
+        <!-- Left Session Management Sidebar (ChatGPT / 中转站风格) -->
+        <aside class="review-session-sidebar" aria-label="复盘会话管理">
+          <div class="review-sess-top">
+            <button type="button" id="btn-new-review-sess-side" class="lumi-btn lumi-btn--accent review-sess-new-btn">+ 新建会话</button>
+            <input class="input review-sess-search" id="inp-review-sess-search" placeholder="🔍 搜索历史会话…" value="${esc(STATE.reviewSessionSearch || "")}">
+          </div>
+          <div class="review-sess-list" id="review-sess-list">
+            ${renderSessionItemsHtml()}
+          </div>
+          <div class="review-sess-footer">
+            <span>共 <strong class="mono">${allSessions.length}</strong> 个会话</span>
+            <button type="button" id="btn-collapse-review-side" class="lumi-btn lumi-btn--small" style="padding:2px 8px; font-size:11px;">收起</button>
+          </div>
+        </aside>
+
+        <!-- Right Main Multi-Turn Chat Stage (Fills 100% Remaining Height) -->
+        <section class="review-chat-stage">
+          <div class="review-chat-header">
+            <div class="review-chat-header-title">
+              ${STATE.reviewSidebarCollapsed ? `<button type="button" id="btn-expand-review-side" class="lumi-btn lumi-btn--tonal lumi-btn--small" title="展开左侧会话管理">🗂️ 会话 (${allSessions.length})</button>` : ""}
+              <span class="sub-title" title="${esc(sess?.title_cn || "新复盘会话")}">${esc(sess?.title_cn || "新复盘会话")}</span>
+              ${msgs.length ? `<span class="pill-tag small mono">${msgs.length} 条消息</span>` : ""}
+            </div>
+            <div class="chip-row small">
               <span class="pill-tag">${esc(capsuleText)}</span>
+              ${msgs.length ? `<button type="button" id="btn-toggle-review-presets" class="lumi-btn lumi-btn--tonal lumi-btn--small">${STATE.reviewPresetsExpanded ? "收起快捷问法" : "⚡ 快捷问法"}</button>` : ""}
               <button type="button" id="btn-prewarm-recs" class="lumi-btn lumi-btn--small">${warmingNow ? "预热中…" : "刷新推荐"}</button>
             </div>
           </div>
 
-          <div class="chip-row">
-            ${smartCards.map(p => `
-              <button type="button" class="lumi-chip ${p.pregenerated ? "lumi-chip--pregen" : ""}" data-preset="${esc(p.key)}" data-preset-label="${esc(p.prompt || p.label)}">
-                ${esc(p.smart_label || p.label)}${p.badge_cn ? ` <span class="muted" style="font-size:11px;">· ${esc(p.badge_cn)}</span>` : ""}
-              </button>
-            `).join("")}
-          </div>
+          ${showPresetsInline ? `
+            <div class="review-presets-bar">
+              <div class="chip-row" id="review-presets-bar-chips">
+                ${smartCards.map(p => `
+                  <button type="button" class="lumi-chip ${p.pregenerated ? "lumi-chip--pregen" : ""}" data-preset="${esc(p.key)}" data-preset-label="${esc(p.prompt || p.label)}">
+                    ${esc(p.smart_label || p.label)}${p.badge_cn ? ` <span class="muted" style="font-size:11px;">· ${esc(p.badge_cn)}</span>` : ""}
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+          ` : ""}
 
-          <div class="chat-stream" id="review-chat-stream">
+          <div class="chat-stream review-chat-messages" id="review-chat-stream" data-sess-id="${esc(curSessId)}">
             ${msgs.length ? msgs.map((m, idx) => m.sender_role === "USER" ? `
               <div class="msg-user">${esc(m.content_md)}</div>
+            ` : ((m.msg_status === "STREAMING" || (sess?.is_running && idx === msgs.length - 1)) ? `
+              <div class="msg-ai">
+                <div class="ai-live-status" style="display:flex; align-items:center; gap:8px;">
+                  <span class="ai-orbit-spinner" style="width:18px; height:18px;"></span>
+                  <span id="live-stage-txt">${esc(sess?.run_stage_cn || "后台持续推演中（切页或刷新不中断）…")}</span>
+                </div>
+                <div id="live-stream-md" ${m.content_md ? "" : 'style="display:flex; flex-direction:column; gap:7px; padding-top:6px;"'}>
+                  ${m.content_md
+                    ? renderSimpleMd(m.content_md)
+                    : `<div class="ai-skeleton-line w-65"></div><div class="ai-skeleton-line w-95"></div><div class="ai-skeleton-line w-85"></div>`}
+                </div>
+              </div>
             ` : `
               <div class="msg-ai">
                 <div>${renderSimpleMd(m.content_md)}</div>
@@ -6724,9 +12555,13 @@
                     ${evidenceBtnHtml(m.evidence_trace)}
                     ${(m.evidence_trace?.inline_citations || []).map(ic => evidenceBtnHtml(m.evidence_trace, ic.label)).join("")}
                   </div>
-                  ${isAdminView ? `
-                    <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-distill-msg-idx="${idx}">📌 提炼为团队铁律</button>
-                  ` : ""}
+                  <div class="chip-row">
+                    <button type="button" class="lumi-btn lumi-btn--small" data-copy-ai-msg="${esc(m.content_md || "")}">📋 复制</button>
+                    ${renderAiFeedbackBarHtml("REVIEW_CHAT", `${sess?.session_id || "s"}_m${m.msg_id || m.message_id || idx}`)}
+                    ${isAdminView ? `
+                      <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-distill-msg-idx="${idx}">📌 提炼为团队铁律</button>
+                    ` : ""}
+                  </div>
                 </div>
                 ${(m.action_checklist || []).length ? `
                   <div style="border-top:1px solid var(--stroke-default); padding-top:6px;">
@@ -6742,45 +12577,263 @@
                   </div>
                 ` : ""}
               </div>
-            `).join("") : `
-              <div class="recessed-box small muted">${isAdminView ? "点击上方推荐问题或右侧异常项一键拆解，或在下方直接输入问题。" : "点击上方推荐问题，或点右侧五维卡片「在左侧追问」快速复盘。"}</div>
+            `)).join("") : `
+              <div class="review-welcome-empty">
+                <div class="review-welcome-hero">
+                  <h3>🧭 实盘复盘对话工作台</h3>
+                  <div class="small muted">${isAdminView ? "自动穿透全盘实盘数据、14 维访客画像与团队操盘铁律本，点下方快捷卡片或直接输入问题发起新会话。" : "自动穿透本人授权站点的近 7 天 Meta 消耗、独立站真值订单与 14 维访客画像，点下方快捷问题或直接提问。"}</div>
+                </div>
+                <div class="review-welcome-grid">
+                  ${smartCards.map(p => `
+                    <button type="button" class="review-welcome-card" data-preset="${esc(p.key)}" data-preset-label="${esc(p.prompt || p.label)}">
+                      <div style="font-size:13px; font-weight:600; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <span>${esc(p.smart_label || p.label)}</span>
+                        ${p.pregenerated ? `<span class="pill-ok" style="font-size:10.5px; padding:1px 6px;">⚡ 秒开</span>` : ""}
+                      </div>
+                      ${p.badge_cn ? `<div class="small muted">${esc(p.badge_cn)}</div>` : ""}
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
             `}
           </div>
 
-          ${proposalHtml}
+          ${proposalHtml ? `<div style="padding:0 16px 8px; flex-shrink:0;">${proposalHtml}</div>` : ""}
 
-          <form id="form-review-ask" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            <input class="input" style="flex:1; min-width:220px;" name="question" placeholder="${sess ? "继续追问…" : (isAdminView ? "输入问题（如：各投手近期短板与待办兑现率对比）" : "输入复盘问题（如：哪条素材最值得加预算、漏斗卡在哪）")}" required>
-            <select id="sel-ask-mode" class="input" style="width:auto; padding:7px 10px; font-size:12px;">
-              <option value="fast" ${STATE.reviewAskMode === "fast" ? "selected" : ""}>极速</option>
-              <option value="deep" ${STATE.reviewAskMode !== "fast" ? "selected" : ""}>深度</option>
-            </select>
-            <button type="submit" class="lumi-btn lumi-btn--accent">发送</button>
-            ${sess ? `<button type="button" id="btn-new-review-sess" class="lumi-btn">新会话</button>` : ""}
+          <form id="form-review-ask" class="review-composer-bar">
+            <div class="review-composer-row">
+              <textarea class="input review-composer-textarea" id="inp-review-question" name="question" rows="1" placeholder="${sess ? "继续追问（Enter 发送，Shift+Enter 换行）…" : (isAdminView ? "输入复盘问题（如：各站点近期单均广告费与漏斗瓶颈对比）…" : "输入复盘问题（如：哪条素材最值得加预算、漏斗卡在哪）…")}" required>${esc(STATE.pendingReviewQuestion || "")}</textarea>
+              <select id="sel-ask-mode" class="input" style="width:auto; height:40px; padding:6px 10px; font-size:12px;">
+                <option value="fast" ${STATE.reviewAskMode === "fast" ? "selected" : ""}>极速</option>
+                <option value="deep" ${STATE.reviewAskMode !== "fast" ? "selected" : ""}>深度</option>
+              </select>
+              <button type="submit" class="lumi-btn lumi-btn--accent ${sess?.is_running ? "is-ai-loading" : ""}" style="height:40px; padding:0 18px;" ${sess?.is_running ? "disabled" : ""}>${sess?.is_running ? `<span class="ai-spin-ring"></span><span>后台生成中…</span>` : "发送"}</button>
+            </div>
+            <div class="review-composer-hint">
+              <span>Enter 发送 · Shift + Enter 换行 · 发出即持久化并在后台运行，切页或 Ctrl+F5 不中断</span>
+              ${sess ? `<button type="button" id="btn-new-review-sess" class="lumi-btn lumi-btn--small" style="padding:1px 8px; font-size:11px;">+ 开新会话</button>` : ""}
+            </div>
           </form>
-        </div>
-
-        <!-- Right: Standup Radar + Playbook (Admin) OR 5-Dimension Growth Cards (Buyer) -->
-        ${isAdminView ? rightColumnHtml : coachingSectionHtml}
+        </section>
       </div>
-
-      ${isAdminView ? coachingSectionHtml : ""}
     `;
 
-    // Auto-poll once if background non-thinking prewarm is currently running
+    main.innerHTML = isAdminView
+      ? `
+        <div class="review-admin-layout">
+          ${relayWorkspaceHtml}
+          <div class="review-admin-side">
+            ${rightColumnHtml}
+          </div>
+        </div>
+      `
+      : relayWorkspaceHtml;
+
+    // Strictly preserve user's reading scroll position on same-session re-renders; never hijack reading!
+    const initStream = document.getElementById("review-chat-stream");
+    if (initStream) {
+      if (!STATE.reviewScrollTopBySess) STATE.reviewScrollTopBySess = {};
+      if (msgs.length) {
+        if (curSessId && curSessId === prevSessId && prevScrollTop !== null) {
+          initStream.scrollTop = (opts.followBottomIfAtBottom && prevWasNearBottom)
+            ? initStream.scrollHeight
+            : prevScrollTop;
+        } else if (curSessId && Number.isFinite(STATE.reviewScrollTopBySess[curSessId])) {
+          initStream.scrollTop = STATE.reviewScrollTopBySess[curSessId];
+        } else if (opts.scrollToBottom || msgs.length > 2) {
+          initStream.scrollTop = initStream.scrollHeight;
+        } else {
+          initStream.scrollTop = 0;
+        }
+      }
+      initStream.addEventListener("scroll", () => {
+        if (curSessId) {
+          STATE.reviewScrollTopBySess[curSessId] = initStream.scrollTop;
+        }
+      }, { passive: true });
+    }
+
+    // Bind left session sidebar (open / rename / delete / search / collapse / new)
+    const bindSessionListEvents = listHost => {
+      if (!listHost) return;
+      listHost.querySelectorAll("[data-open-sess]").forEach(el => {
+        el.addEventListener("click", async e => {
+          if (e.target.closest("[data-rename-sess], [data-delete-sess]")) return;
+          const sid = el.dataset.openSess;
+          if (!sid || (STATE.activeSession && STATE.activeSession.session_id === sid)) return;
+          _detachActiveReviewStream();
+          try {
+            const detail = await api(`/api/review/sessions/${encodeURIComponent(sid)}`);
+            STATE.activeSession = detail.session;
+            STATE.reviewExplicitNew = false;
+            _saveActiveReviewSessId(sid);
+            STATE.reviewPresetsExpanded = false;
+            renderReviewAndMemoryHub(isAdminView);
+            if (STATE.activeSession?.is_running) {
+              attachLiveReviewStream(sid, isAdminView);
+            }
+          } catch (err) {
+            toast("加载会话失败：" + err.message);
+          }
+        });
+      });
+      listHost.querySelectorAll("[data-rename-sess]").forEach(btn => {
+        btn.addEventListener("click", async e => {
+          e.stopPropagation();
+          const sid = btn.dataset.renameSess;
+          const curTitle = btn.dataset.curTitle || "";
+          const nextTitle = window.prompt("修改会话标题：", curTitle);
+          if (nextTitle === null) return;
+          const clean = nextTitle.trim();
+          if (!clean || clean === curTitle) return;
+          try {
+            await api(`/api/review/sessions/${encodeURIComponent(sid)}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ title_cn: clean }),
+            });
+            const sRes = await api("/api/review/sessions");
+            STATE.reviewSessions = sRes.sessions || [];
+            if (STATE.activeSession && STATE.activeSession.session_id === sid) {
+              STATE.activeSession.title_cn = clean;
+            }
+            toast("会话已重命名");
+            renderReviewAndMemoryHub(isAdminView);
+          } catch (err) {
+            toast("重命名失败：" + err.message);
+          }
+        });
+      });
+      listHost.querySelectorAll("[data-delete-sess]").forEach(btn => {
+        btn.addEventListener("click", async e => {
+          e.stopPropagation();
+          const sid = btn.dataset.deleteSess;
+          const curTitle = btn.dataset.curTitle || "该会话";
+          if (!window.confirm(`确定删除会话「${curTitle}」吗？删除后该会话消息不可恢复。`)) return;
+          try {
+            if (STATE.activeReviewStreamSid === sid) _detachActiveReviewStream();
+            await api(`/api/review/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+            const sRes = await api("/api/review/sessions");
+            STATE.reviewSessions = sRes.sessions || [];
+            if (STATE.activeSession && STATE.activeSession.session_id === sid) {
+              if (STATE.reviewSessions.length > 0) {
+                const nxt = await api(`/api/review/sessions/${encodeURIComponent(STATE.reviewSessions[0].session_id)}`).catch(() => null);
+                STATE.activeSession = nxt?.session || null;
+                _saveActiveReviewSessId(STATE.activeSession?.session_id || "");
+              } else {
+                STATE.activeSession = null;
+                _saveActiveReviewSessId("");
+              }
+            }
+            toast("会话已删除");
+            renderReviewAndMemoryHub(isAdminView);
+          } catch (err) {
+            toast("删除失败：" + err.message);
+          }
+        });
+      });
+    };
+    bindSessionListEvents(document.getElementById("review-sess-list"));
+
+    document.getElementById("inp-review-sess-search")?.addEventListener("input", e => {
+      STATE.reviewSessionSearch = e.target.value;
+      const listHost = document.getElementById("review-sess-list");
+      if (listHost) {
+        listHost.innerHTML = renderSessionItemsHtml();
+        bindSessionListEvents(listHost);
+      }
+    });
+
+    const startNewSession = () => {
+      _detachActiveReviewStream();
+      STATE.activeSession = null;
+      STATE.reviewExplicitNew = true;
+      _saveActiveReviewSessId("");
+      STATE.reviewPresetsExpanded = false;
+      renderReviewAndMemoryHub(isAdminView);
+      document.getElementById("inp-review-question")?.focus();
+    };
+    document.getElementById("btn-new-review-sess-side")?.addEventListener("click", startNewSession);
+
+    document.getElementById("btn-collapse-review-side")?.addEventListener("click", () => {
+      STATE.reviewSidebarCollapsed = true;
+      renderReviewAndMemoryHub(isAdminView);
+    });
+    document.getElementById("btn-expand-review-side")?.addEventListener("click", () => {
+      STATE.reviewSidebarCollapsed = false;
+      renderReviewAndMemoryHub(isAdminView);
+    });
+    document.getElementById("btn-toggle-review-presets")?.addEventListener("click", () => {
+      STATE.reviewPresetsExpanded = !STATE.reviewPresetsExpanded;
+      renderReviewAndMemoryHub(isAdminView);
+    });
+
+    // Copy AI reply markdown
+    main.querySelectorAll("[data-copy-ai-msg]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyAiMsg, btn));
+    });
+
+    // Auto-grow composer textarea & Enter-to-send (Shift+Enter for newline)
+    const askTa = document.getElementById("inp-review-question");
+    if (askTa) {
+      const resizeTa = () => {
+        askTa.style.height = "auto";
+        askTa.style.height = Math.min(140, Math.max(40, askTa.scrollHeight)) + "px";
+      };
+      resizeTa();
+      askTa.addEventListener("input", resizeTa);
+      askTa.addEventListener("keydown", e => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          document.getElementById("form-review-ask")?.requestSubmit();
+        }
+      });
+    }
+
+    // Silently poll background prewarm status WITHOUT ever re-rendering `#review-chat-stream` or interrupting reading!
     clearTimeout(STATE.reviewWarmTimer);
-    if (warmingNow) {
+    const scheduleSilentPrewarmPoll = (attempt = 0) => {
+      if (attempt >= 15) return;
       STATE.reviewWarmTimer = setTimeout(async () => {
         if (STATE.activeTab !== "review_rules" && STATE.activeTab !== "my_review_growth") return;
         try {
           const rec = await api("/api/review/recommendations");
           STATE.reviewRecommendations = rec;
-          const askInp = document.querySelector('#form-review-ask input[name="question"]');
-          if (!askInp || !askInp.value.trim()) {
-            renderReviewAndMemoryHub(isAdminView);
+          const stillWarming = Boolean(rec?.warming_in_progress);
+          const btnEl = document.getElementById("btn-prewarm-recs");
+          if (btnEl && !btnEl.disabled) {
+            btnEl.textContent = stillWarming ? "预热中…" : "刷新推荐";
+          }
+          // Only patch preset chips in-place if currently visible (never touch chat DOM!)
+          const chipsHost = document.getElementById("review-presets-bar-chips");
+          if (chipsHost && Array.isArray(rec?.cards) && rec.cards.length) {
+            chipsHost.innerHTML = rec.cards.map(p => `
+              <button type="button" class="lumi-chip ${p.pregenerated ? "lumi-chip--pregen" : ""}" data-preset="${esc(p.key)}" data-preset-label="${esc(p.prompt || p.label)}">
+                ${esc(p.smart_label || p.label)}${p.badge_cn ? ` <span class="muted" style="font-size:11px;">· ${esc(p.badge_cn)}</span>` : ""}
+              </button>
+            `).join("");
+            chipsHost.querySelectorAll("[data-preset]").forEach(btn => {
+              btn.addEventListener("click", () => {
+                STATE.reviewPresetsExpanded = false;
+                runStreamingReviewTurn({
+                  question: "",
+                  preset_key: btn.dataset.preset,
+                  labelHint: btn.dataset.presetLabel || btn.textContent.trim(),
+                  forceNewSession: false,
+                  isAdminView,
+                  triggerEl: btn,
+                });
+              });
+            });
+          }
+          if (stillWarming) {
+            scheduleSilentPrewarmPoll(attempt + 1);
           }
         } catch (_) {}
-      }, 3200);
+      }, 3500);
+    };
+    if (warmingNow) {
+      scheduleSilentPrewarmPoll(0);
     }
 
     const prewarmBtn = document.getElementById("btn-prewarm-recs");
@@ -6797,8 +12850,13 @@
               body: JSON.stringify({ days: 7 }),
             });
             STATE.reviewRecommendations = rec;
-            toast("已在后台启动刷新，完成后自动更新");
-            renderReviewAndMemoryHub(isAdminView);
+            toast("已在后台启动刷新，完成后静默更新推荐（不影响当前阅读）");
+            if (Boolean(rec?.warming_in_progress)) {
+              prewarmBtn.textContent = "预热中…";
+              scheduleSilentPrewarmPoll(0);
+            } else {
+              prewarmBtn.textContent = "刷新推荐";
+            }
           });
         } catch (err) {
           toast("刷新失败：" + err.message);
@@ -6984,7 +13042,7 @@
     });
 
     const newBtn = document.getElementById("btn-new-review-sess");
-    if (newBtn) newBtn.addEventListener("click", () => { STATE.activeSession = null; renderReviewAndMemoryHub(isAdminView); });
+    if (newBtn) newBtn.addEventListener("click", startNewSession);
 
     // Manual add personal memory (Buyer)
     const addMemForm = document.getElementById("form-add-personal-mem");
@@ -7049,6 +13107,7 @@
         });
       });
     });
+    bindAiFeedbackEvents(main);
     bindEvidenceClicks(main);
   }
 
@@ -7097,11 +13156,14 @@
     const lexicon = STATE.wb.lexicon || [];
 
     main.innerHTML = `
-      <!-- 0. Team Members & Sites Manager -->
-      <div class="grid-2" id="team-site-manager">
+      <!-- 0. Team Members Manager (Site/Brand/Domain/Cloak Config Migrated to TECH -> 站点与埋点健康) -->
+      <div id="team-site-manager">
         <div class="stage-box">
-          <div class="row-between">
-            <h2 class="section-title">投手账号管理</h2>
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <h2 class="section-title">投手账号管理</h2>
+              <div class="small muted">独立站域名、对客品牌(蓝V)、斗篷版位与主责分配已迁至【技术运维 → 站点与埋点健康】统一维护；子站日预算上限请在【全盘数据总览】调整。</div>
+            </div>
             <span class="pill-ok">在岗 ${activeBuyers.length} 人</span>
           </div>
           <div class="table-wrap">
@@ -7139,75 +13201,6 @@
               </select>
             </div>
             <button type="submit" class="lumi-btn lumi-btn--accent lumi-btn--small" style="align-self:flex-start;">+ 新增投手</button>
-          </form>
-        </div>
-
-        <div class="stage-box">
-          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
-            <div>
-              <h2 class="section-title">独立站、对客品牌(蓝V)与主责分配</h2>
-              <div class="small muted">共牌验证期各站对客品牌可统一填 <code>VialCove</code>（过审域名仅给 Meta 看）；后续切换每人独立蓝V时，直接修改「对客品牌(蓝V)」并勾选「🔒独占蓝V防串牌」即可自动防串牌</div>
-            </div>
-            <span class="pill-tag">恒定结算周期：每日 00:00 美西(UTC-8) / 16:00 北京</span>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>站点</th><th>站点名称 / 对客品牌(蓝V) / Meta域名</th><th>日上限($)</th><th>受众年龄 / 斗篷版位</th><th>主责投手</th><th>状态</th><th>操作</th></tr></thead>
-              <tbody>
-                ${sites.map(s => `
-                  <tr data-site-row="${esc(s.site_id)}">
-                    <td class="mono"><strong>${esc(s.site_id)}</strong></td>
-                    <td style="min-width:230px;">
-                      <input class="input" style="padding:3px 6px; font-size:12px; margin-bottom:4px;" data-sf="site_display_name" value="${esc(s.site_display_name)}" title="内部站点显示名">
-                      <div style="display:flex; gap:4px; align-items:center; margin-bottom:4px;">
-                        <input class="input" style="flex:1; padding:3px 6px; font-size:12px;" data-sf="current_brand_name" value="${esc(s.current_brand_name || "VialCove")}" placeholder="对客品牌/蓝V名" title="给客户看的产品品牌 / 蓝V品牌名">
-                        <input class="input mono" style="flex:1.15; padding:3px 6px; font-size:12px;" data-sf="active_clean_domain" value="${esc(s.active_clean_domain || "")}" placeholder="Meta过审域名" title="给 Meta 审核看的过审跳转域名">
-                      </div>
-                      <div><label class="small" title="开启后严格要求本站素材瓶贴/Logo必须为当前对客品牌，禁止混用共牌期 VialCove 或兄弟站品牌"><input type="checkbox" data-sf="enforce_exclusive_brand" ${s.enforce_exclusive_brand ? "checked" : ""}>🔒 独占蓝V防串牌（禁混用共牌/他站品牌）</label></div>
-                    </td>
-                    <td><input class="cell-edit" type="number" step="10" data-sf="daily_budget_cap_usd" value="${s.daily_budget_cap_usd}"></td>
-                    <td>
-                      <input class="input mono" style="width:86px; padding:3px 6px; font-size:12px; margin-bottom:3px;" data-sf="default_age_range" value="${esc(s.default_age_range || "30-65+")}" placeholder="30-65+">
-                      <div><label class="small"><input type="checkbox" data-sf="has_cloak_enabled" ${(s.has_cloak_enabled !== 0 && s.has_cloak_enabled !== false) ? "checked" : ""}>斗篷锁移动版位</label></div>
-                    </td>
-                    <td>
-                      <select class="input" style="width:118px; padding:4px 6px; font-size:12px;" data-sf="primary_user_id">
-                        <option value="">(未指派)</option>
-                        ${activeBuyers.map(b => `<option value="${esc(b.user_id)}" ${primaryBySite[s.site_id] === b.user_id ? "selected" : ""}>${esc(b.display_name)} (${esc(b.buyer_code)})</option>`).join("")}
-                      </select>
-                    </td>
-                    <td>
-                      <select class="input" style="width:128px; padding:3px 6px; font-size:12px; margin-bottom:3px;" data-sf="site_status">
-                        <option value="ACTIVE" ${(s.site_status || "ACTIVE") === "ACTIVE" ? "selected" : ""}>正常在投 (ACTIVE)</option>
-                        <option value="WARMING" ${s.site_status === "WARMING" ? "selected" : ""}>养站预热 (WARMING)</option>
-                        <option value="RETIRED_LEGACY" ${s.site_status === "RETIRED_LEGACY" ? "selected" : ""}>历史老站只读</option>
-                      </select>
-                      <div><label class="small"><input type="checkbox" data-sf="is_active" ${s.is_active ? "checked" : ""}>启用</label></div>
-                    </td>
-                    <td><button type="button" class="lumi-btn lumi-btn--small" data-save-site="${esc(s.site_id)}">保存</button></td>
-                  </tr>
-                `).join("")}
-              </tbody>
-            </table>
-          </div>
-          <form id="form-add-site" class="recessed-box">
-            <div class="sub-title">新增独立站（支持共牌或独立蓝V品牌）</div>
-            <div class="form-grid">
-              <input class="input" name="site_display_name" placeholder="站点名称（如 阿杰主力站）" required>
-              <input class="input" name="current_brand_name" placeholder="对客品牌/蓝V名（默认 VialCove）" value="VialCove" required>
-              <input class="input" name="active_clean_domain" placeholder="Meta过审域名（如 dalhoben.com）" required>
-              <input class="input" type="number" step="10" name="daily_budget_cap_usd" placeholder="日预算上限($)" value="250" required>
-              <input class="input mono" name="default_age_range" placeholder="年龄范围（如 30-65+）" value="30-65+">
-              <select class="input" name="primary_user_id">
-                <option value="">指派主责投手（可选）</option>
-                ${activeBuyers.map(b => `<option value="${esc(b.user_id)}">${esc(b.display_name)} (${esc(b.buyer_code)})</option>`).join("")}
-              </select>
-            </div>
-            <div style="display:flex; flex-wrap:wrap; gap:14px;">
-              <label class="small"><input type="checkbox" name="has_cloak_enabled" checked> 开启斗篷防护（强制手动版位：仅移动设备 Facebook + Instagram）</label>
-              <label class="small"><input type="checkbox" name="enforce_exclusive_brand"> 🔒 开启独立蓝V品牌独占核验（禁混用共牌或他站品牌）</label>
-            </div>
-            <button type="submit" class="lumi-btn lumi-btn--tonal lumi-btn--small" style="align-self:flex-start;">+ 新增站点</button>
           </form>
         </div>
       </div>
@@ -7605,41 +13598,6 @@
       });
     });
 
-    document.getElementById("form-add-site").addEventListener("submit", async e => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const body = Object.fromEntries(fd.entries());
-      body.daily_budget_cap_usd = Number(body.daily_budget_cap_usd || 250);
-      body.has_cloak_enabled = fd.has("has_cloak_enabled") ? 1 : 0;
-      body.enforce_exclusive_brand = fd.has("enforce_exclusive_brand") ? 1 : 0;
-      try {
-        const r = await api("/api/admin/sites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-        await refreshWorkbenchData();
-        toast(`已新增站点 ${r.site_id}`);
-        renderAdminConfig();
-      } catch (err) { toast(err.message); }
-    });
-
-    main.querySelectorAll("[data-save-site]").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const sid = btn.dataset.saveSite;
-        const tr = main.querySelector(`tr[data-site-row="${sid}"]`);
-        const payload = { site_id: sid };
-        tr.querySelectorAll("[data-sf]").forEach(inp => {
-          const k = inp.dataset.sf;
-          if (inp.type === "checkbox") payload[k] = inp.checked ? 1 : 0;
-          else if (inp.type === "number") payload[k] = Number(inp.value || 250);
-          else payload[k] = inp.value;
-        });
-        try {
-          await api("/api/admin/sites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-          await refreshWorkbenchData();
-          toast(`站点 ${sid} 及排班绑定已更新`);
-          renderAdminConfig();
-        } catch (err) { toast(err.message); }
-      });
-    });
-
     // Bind Global Cost Basis Switch, FX Rate Save & Currency Display Mode
     document.getElementById("sel-global-basis").addEventListener("change", async e => {
       try {
@@ -7649,7 +13607,7 @@
           body: JSON.stringify({ active_cogs_basis_key: e.target.value }),
         });
         await refreshWorkbenchData();
-        toast("核算成本档已切换，净利与保本线已实时重算");
+        toast("核算成本档已切换，净利与预警线已实时重算");
         renderAdminConfig();
       } catch (err) { toast(err.message); }
     });
@@ -8170,22 +14128,26 @@
       `;
     }
 
+    const isExpanded = Boolean(STATE.rxPanelExpanded);
     return `
-      <div class="stage-box" style="gap:10px;">
+      <div class="stage-box" style="gap:10px;${!isExpanded ? " padding:12px 16px;" : ""}">
         <div class="row-between" style="flex-wrap:wrap; gap:8px;">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <h2 class="section-title" style="margin:0;">🎯 今日推荐广告图</h2>
-            <span class="pill-ok">${bundle.exploit_count ?? 0} 张稳妥主推 · ${bundle.explore_count ?? 0} 张新方向试水${Number(bundle.clone_count || 0) > 0 ? ` · 🏆 翻拍 ${bundle.clone_count} 张` : ""}</span>
+            <h2 class="section-title" style="margin:0;">🎯 今日素材灵感推荐（按需手动生成）</h2>
+            ${isExpanded && list.length
+              ? `<span class="pill-ok">${bundle.exploit_count ?? 0} 张稳妥主推 · ${bundle.explore_count ?? 0} 张新方向试水${Number(bundle.clone_count || 0) > 0 ? ` · 🏆 翻拍 ${bundle.clone_count} 张` : ""}</span>`
+              : `<span class="pill-muted">${list.length ? `已收起 · 上次共 ${list.length} 张` : "默认不自动生成 · 按需点击触发"}</span>`}
           </div>
           <div class="chip-row">
             <select id="sel-rx-country" class="input" style="width:auto; padding:5px 10px;">
               ${countries.map(c => `<option value="${esc(c.country_code)}" ${curCountry === c.country_code ? "selected" : ""}>${esc(c.country_name_cn || c.country_code)}</option>`).join("")}
             </select>
-            <button type="button" id="btn-generate-rx-batch" class="lumi-btn lumi-btn--accent lumi-btn--small" data-site-id="${esc(siteId)}">⚡ 重新生成推荐</button>
+            ${list.length ? `<button type="button" id="btn-toggle-rx-panel" class="lumi-btn lumi-btn--small">${isExpanded ? "收起" : `展开上次生成 (${list.length})`}</button>` : ""}
+            <button type="button" id="btn-generate-rx-batch" class="lumi-btn lumi-btn--accent lumi-btn--small" data-site-id="${esc(siteId)}">${isExpanded && list.length ? "✨ 重新手动生成素材灵感" : "✨ 手动生成素材灵感"}</button>
           </div>
         </div>
 
-        ${list.length ? `
+        ${isExpanded ? (list.length ? `
           <div class="rx-cards-grid">
             ${list.map(rx => {
               const sk = rx.locked_skin_labels_cn || {};
@@ -8270,16 +14232,21 @@
               `;
             }).join("")}
           </div>
-        ` : `<div class="recessed-box small muted">点击【⚡ 重新生成推荐】生成今日广告图方案。</div>`}
+        ` : `
+          <div class="recessed-box small muted" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <span>当前尚无该国家已生成的素材灵感，点击右侧 <strong>【✨ 手动生成素材灵感】</strong> 按需生成。</span>
+          </div>
+        `) : ""}
       </div>
     `;
   }
 
   function renderVocGoldmineHtml(siteId) {
     const vd = STATE.vocData || {};
+    const scrm = STATE.scrmStatus || {};
     const cats = vd.categories || [
       { code: "SHIPPING_CUSTOMS", label_cn: "清关与时效" },
-      { code: "SHIPPING_FEE", label_cn: "海岛/运费" },
+      { code: "SHIPPING_FEE", label_cn: "运费与物流" },
       { code: "PURITY_COA", label_cn: "纯度与 COA" },
       { code: "PAYMENT_DECLINE_TRUST", label_cn: "支付与信任" },
       { code: "PRICE_BUNDLE", label_cn: "批发阶梯价" },
@@ -8287,73 +14254,35 @@
     ];
     const items = vd.items || [];
     const curTab = STATE.vocTab || "quick";
+    const scrmConfigured = Boolean(scrm.configured);
+    const scrmLastSync = scrm.last_sync_at ? String(scrm.last_sync_at).slice(0, 16).replace("T", " ") : "尚未同步";
+    const scrmInterval = scrm.auto_pull_minutes || 30;
+    const scrmStatusText = scrm.status_cn || (scrmConfigured ? `已连接 SCRM 缓冲区（每 ${scrmInterval} 分钟自动增量拉取）` : "待配置 SCRM 接口地址（可在 TECH 运维端配置 SCRM_BASE_URL）");
 
     return `
       <div class="stage-box" style="gap:10px;">
         <div class="row-between" style="flex-wrap:wrap; gap:6px;">
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-            <h2 class="section-title" style="margin:0;">💬 客户原声录入</h2>
-            <span class="pill-muted">${items.length} 条</span>
+            <h2 class="section-title" style="margin:0;">🔄 SCRM 平台客户对话同步与 AI 分析</h2>
+            <span class="${scrmConfigured ? "pill-ok" : "pill-warn"}">${scrmConfigured ? "定时自动拉取中" : "待配置 SCRM"}</span>
+            <span class="pill-muted">${items.length} 条原声</span>
           </div>
-          <div class="lumi-segmented-group" style="margin:0;">
-            <button type="button" class="lumi-segmented-btn ${curTab === "quick" ? "is-active" : ""}" data-voc-tab="quick" style="padding:4px 10px; font-size:12px;">随手记</button>
-            <button type="button" class="lumi-segmented-btn ${curTab === "batch" ? "is-active" : ""}" data-voc-tab="batch" style="padding:4px 10px; font-size:12px;">批量提炼</button>
-          </div>
+          <button type="button" id="btn-scrm-pull-now" class="lumi-btn lumi-btn--accent lumi-btn--small" data-site-id="${esc(siteId || "")}">🔄 立即拉取 SCRM 缓冲区</button>
         </div>
 
-        ${curTab === "quick" ? `
-          <form id="form-voc-quick" class="recessed-box" style="gap:8px;">
-            <input type="hidden" name="site_id" value="${esc(siteId || "")}">
-            <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(72px,0.65fr); gap:8px;">
-              <div class="field">
-                <label>市场</label>
-                <select class="input" name="country_code">
-                  <option value="US">美国 (US)</option>
-                  <option value="PR">波多黎各 (PR)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>顾虑分类</label>
-                <select class="input" name="objection_category">
-                  ${cats.map(c => `<option value="${esc(c.code)}">${esc(c.label_cn)}</option>`).join("")}
-                </select>
-              </div>
-              <div class="field">
-                <label>挽回单数</label>
-                <input class="input" type="number" min="0" name="rescued_paid_orders_cnt" value="0">
-              </div>
-            </div>
-            <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px;">
-              <div class="field">
-                <label>客户原话 *</label>
-                <input class="input" name="customer_raw_quote" placeholder="例：Do you charge extra shipping to Puerto Rico?" required>
-              </div>
-              <div class="field">
-                <label>有效回复</label>
-                <input class="input" name="winning_rebuttal_text" placeholder="例：Flat-rate 5-8 day shipping, zero island surcharges.">
-              </div>
-            </div>
-            <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:34px;">+ 录入原声</button>
-          </form>
-        ` : `
-          <form id="form-voc-batch" class="recessed-box" style="gap:8px;">
-            <input type="hidden" name="site_id" value="${esc(siteId || "")}">
-            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-              <span class="small muted">粘贴对话，入库前自动剥离电话/邮箱/地址</span>
-              <select class="input" name="country_code" style="width:auto; padding:4px 10px;">
-                <option value="US">美国 (US)</option>
-                <option value="PR">波多黎各 (PR)</option>
-              </select>
-            </div>
-            <textarea class="input" name="raw_transcript" rows="3" placeholder="粘贴客户与客服对话片段…" required></textarea>
-            <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:34px;">自动脱敏并提炼</button>
-          </form>
-        `}
+        <div class="${scrmConfigured ? "recessed-box" : "banner-info"} small" style="display:flex; flex-direction:column; gap:4px;">
+          <div><strong>同步状态：</strong>${esc(scrmStatusText)}</div>
+          <div class="muted">
+            最近拉取：<span class="mono">${esc(scrmLastSync)}</span>
+            · 累计缓冲区入库：<span class="mono">${scrm.ingested_total_count ?? 0}</span> 条
+            · 拉取后自动脱敏（剥离电话/邮箱/地址）并触发 AI 提炼高频客户顾虑与高转化话术
+          </div>
+        </div>
 
         ${items.length ? `
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>市场</th><th>分类</th><th>客户原话</th><th>钩子</th><th>频次</th><th>操作</th></tr></thead>
+              <thead><tr><th>市场</th><th>分类</th><th>客户原话</th><th>提炼钩子</th><th>频次</th><th>操作</th></tr></thead>
               <tbody>
                 ${items.slice(0, 8).map(v => `
                   <tr>
@@ -8371,7 +14300,65 @@
               </tbody>
             </table>
           </div>
-        ` : ""}
+        ` : `<div class="recessed-box small muted">暂无已提炼的客户原声记录，点击上方【立即拉取 SCRM 缓冲区】或等待定时任务自动导入。</div>`}
+
+        <details class="small">
+          <summary style="cursor:pointer; color:var(--on-surface-variant); font-weight:500;">补充工具：手工录入单条原声 / 手动粘贴对话脱敏提炼 ▾</summary>
+          <div style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+            <div class="lumi-segmented-group" style="margin:0; align-self:flex-start;">
+              <button type="button" class="lumi-segmented-btn ${curTab === "quick" ? "is-active" : ""}" data-voc-tab="quick" style="padding:4px 10px; font-size:12px;">随手记</button>
+              <button type="button" class="lumi-segmented-btn ${curTab === "batch" ? "is-active" : ""}" data-voc-tab="batch" style="padding:4px 10px; font-size:12px;">批量提炼</button>
+            </div>
+            ${curTab === "quick" ? `
+              <form id="form-voc-quick" class="recessed-box" style="gap:8px;">
+                <input type="hidden" name="site_id" value="${esc(siteId || "")}">
+                <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(72px,0.65fr); gap:8px;">
+                  <div class="field">
+                    <label>市场</label>
+                    <select class="input" name="country_code">
+                      <option value="US">美国 (US)</option>
+                      <option value="PR">波多黎各 (PR)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>顾虑分类</label>
+                    <select class="input" name="objection_category">
+                      ${cats.map(c => `<option value="${esc(c.code)}">${esc(c.label_cn)}</option>`).join("")}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>挽回单数</label>
+                    <input class="input" type="number" min="0" name="rescued_paid_orders_cnt" value="0">
+                  </div>
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px;">
+                  <div class="field">
+                    <label>客户原话 *</label>
+                    <input class="input" name="customer_raw_quote" placeholder="例：Do you charge extra shipping to Puerto Rico?" required>
+                  </div>
+                  <div class="field">
+                    <label>有效回复</label>
+                    <input class="input" name="winning_rebuttal_text" placeholder="例：Flat-rate 5-8 day shipping, zero island surcharges.">
+                  </div>
+                </div>
+                <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:34px;">+ 录入原声</button>
+              </form>
+            ` : `
+              <form id="form-voc-batch" class="recessed-box" style="gap:8px;">
+                <input type="hidden" name="site_id" value="${esc(siteId || "")}">
+                <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                  <span class="small muted">粘贴对话，入库前自动剥离电话/邮箱/地址</span>
+                  <select class="input" name="country_code" style="width:auto; padding:4px 10px;">
+                    <option value="US">美国 (US)</option>
+                    <option value="PR">波多黎各 (PR)</option>
+                  </select>
+                </div>
+                <textarea class="input" name="raw_transcript" rows="3" placeholder="粘贴客户与客服对话片段…" required></textarea>
+                <button type="submit" class="lumi-btn lumi-btn--accent" style="justify-content:center; height:34px;">自动脱敏并提炼</button>
+              </form>
+            `}
+          </div>
+        </details>
       </div>
     `;
   }
@@ -8381,14 +14368,48 @@
       btn.addEventListener("click", () => copyText(btn.dataset.copyRxTxt, btn));
     });
 
+    root.querySelector("#btn-toggle-rx-panel")?.addEventListener("click", () => {
+      STATE.rxPanelExpanded = !STATE.rxPanelExpanded;
+      rerenderFn();
+    });
+
     root.querySelector("#sel-rx-country")?.addEventListener("change", async e => {
       STATE.rxCountry = e.target.value;
       if (siteId) {
         try {
-          STATE.rxBundle = await api(`/api/me/recommendations?site_id=${encodeURIComponent(siteId)}&country_code=${encodeURIComponent(STATE.rxCountry)}&auto_init=true`);
+          STATE.rxBundle = await api(`/api/me/recommendations?site_id=${encodeURIComponent(siteId)}&country_code=${encodeURIComponent(STATE.rxCountry)}&auto_init=false`);
           rerenderFn();
         } catch (err) { toast(err.message); }
       }
+    });
+
+    root.querySelector("#btn-scrm-pull-now")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      const sid = btn.dataset.siteId || siteId || "";
+      try {
+        await withAiLoading(btn, {
+          label: "拉取 SCRM 缓冲区中",
+          stages: [
+            "正在连接 SCRM 平台增量缓冲区并校验游标…",
+            "正在对拉取到的客户对话执行本地隐私脱敏并写入原声账本…",
+            "正在触发 AI 提炼客户痛点与高转化回复话术…",
+          ],
+        }, async () => {
+          const res = await api("/api/voc/scrm-pull", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ site_id: sid || null }),
+          });
+          const [scrmSt, vocRes] = await Promise.all([
+            api(`/api/voc/scrm-status${sid ? `?site_id=${encodeURIComponent(sid)}` : ""}`).catch(() => null),
+            api(`/api/voc/insights?country_code=${encodeURIComponent(STATE.vocCountry || "")}`).catch(() => null),
+          ]);
+          if (scrmSt) STATE.scrmStatus = scrmSt;
+          if (vocRes) STATE.vocData = vocRes;
+          toast(res.note_cn || `SCRM 拉取完成：新增 ${res.inserted_messages || 0} 条对话，提炼 ${res.voc_extracted_count || 0} 条原声`);
+          rerenderFn();
+        });
+      } catch (err) { toast("SCRM 拉取失败：" + err.message); }
     });
 
     root.querySelector("#btn-generate-rx-batch")?.addEventListener("click", async e => {
@@ -8400,7 +14421,7 @@
           label: "AI 生成 80/20 处方中",
           stages: [
             "正在扫描全队在投机位排他锁与封禁死户高危皮相…",
-            "正在执行 80% 稳健赢家 + 20% 探索钩子分层贝叶斯抽样…",
+            "正在结合本站实盘记录挑选今日主推与试水方向…",
             "正在后台生成不撞车生图指令与本地化三槽位合规文案…",
           ],
         }, async () => {
@@ -8410,6 +14431,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ site_id: sid, country_code: STATE.rxCountry || "US", batch_size: 4 }),
           }, `${sid} 生成 80/20 处方单`);
+          STATE.rxPanelExpanded = true;
           toast(`✅ 已生成 ${STATE.rxBundle.batch_size} 张跨站防撞处方单（避让占用皮相 ${STATE.rxBundle.occupied_pairs_avoided_count} 组）`);
           if (STATE.activeTab === tabAtStart) rerenderFn();
         });
@@ -8761,15 +14783,36 @@
 
   function bindEvidenceClicks(root) {
     root.querySelectorAll("[data-evid]").forEach(el => {
-      el.addEventListener("click", e => {
+      const openIt = e => {
         e.stopPropagation();
-        const trace = STATE.evidenceMap.get(el.dataset.evid);
+        const trace = STATE.evidenceMap.get(el.getAttribute("data-evid"));
         if (trace) openEvidenceDrawer(trace);
-      });
+      };
+      el.addEventListener("click", openIt);
+      if (el.getAttribute("role") === "button") {
+        el.addEventListener("keydown", e => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openIt(e);
+          }
+        });
+      }
     });
   }
 
   // ---- Global Event Listeners ----
+  applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+  document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  });
+
+  document.getElementById("topbar-intraday-pill")?.addEventListener("click", () => {
+    if (!STATE.user || STATE.user.role === "TECH") return;
+    const dest = (STATE.user.role === "ADMIN" && !STATE.previewUserId) ? "creatives_sku" : "campaigns_creatives";
+    switchTab(dest);
+  });
+
   document.getElementById("login-form").addEventListener("submit", async e => {
     e.preventDefault();
     const errEl = document.getElementById("login-error");
@@ -8806,16 +14849,20 @@
     location.reload();
   });
 
-  document.getElementById("btn-sync-site-truth")?.addEventListener("click", async () => {
+  async function triggerManualStoreSync(days = 7) {
+    if (!STATE.user || STATE.user.role === "TECH" || STATE.storeSyncManualBusy) return;
     const btn = document.getElementById("btn-sync-site-truth");
+    STATE.storeSyncManualBusy = true;
     if (btn) btn.disabled = true;
+    _renderLogoSyncProgress();
     toast("正在调用独立站双桥同步最新洁净访客、意向与订单真值…");
     try {
       const res = await api("/api/store/sync-all", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ days: 7, mode: "last" }),
+        body: JSON.stringify({ days, mode: "last" }),
       });
+      if (res.store_sync_status) _applyStoreSyncStatus(res.store_sync_status);
       await refreshWorkbenchData();
       if (STATE.activeTab) await switchTab(STATE.activeTab);
       if (res.error_count > 0) {
@@ -8826,18 +14873,294 @@
     } catch (err) {
       toast("同步站点真值失败：" + err.message);
     } finally {
+      STATE.storeSyncManualBusy = false;
       if (btn) btn.disabled = false;
+      _renderLogoSyncProgress();
+    }
+  }
+
+  document.getElementById("btn-sync-site-truth")?.addEventListener("click", () => triggerManualStoreSync(7));
+  document.getElementById("logo-sync-ring")?.addEventListener("click", () => triggerManualStoreSync(2));
+  document.getElementById("logo-sync-ring")?.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      triggerManualStoreSync(2);
     }
   });
 
   document.getElementById("btn-open-onboarding").addEventListener("click", openOnboardingDrawer);
-  document.getElementById("btn-close-onboarding").addEventListener("click", () => document.getElementById("onboarding-drawer").classList.add("is-hidden"));
-  document.getElementById("btn-close-evidence").addEventListener("click", () => document.getElementById("evidence-drawer").classList.add("is-hidden"));
+  document.getElementById("btn-close-onboarding").addEventListener("click", () => closeDrawerEl("onboarding-drawer"));
+  document.getElementById("btn-close-evidence").addEventListener("click", () => closeDrawerEl("evidence-drawer"));
   document.getElementById("btn-close-modal").addEventListener("click", closeModal);
 
-  document.getElementById("evidence-drawer").addEventListener("click", e => { if (e.target.id === "evidence-drawer") e.target.classList.add("is-hidden"); });
-  document.getElementById("onboarding-drawer").addEventListener("click", e => { if (e.target.id === "onboarding-drawer") e.target.classList.add("is-hidden"); });
+  document.getElementById("evidence-drawer").addEventListener("click", e => { if (e.target.id === "evidence-drawer") closeDrawerEl("evidence-drawer"); });
+  document.getElementById("onboarding-drawer").addEventListener("click", e => { if (e.target.id === "onboarding-drawer") closeDrawerEl("onboarding-drawer"); });
   document.getElementById("global-modal").addEventListener("click", e => { if (e.target.id === "global-modal") closeModal(); });
+
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    hideChartTooltip();
+    hideGlossaryTooltip();
+    const modal = document.getElementById("global-modal");
+    if (modal && !modal.classList.contains("is-hidden")) {
+      closeModal();
+      return;
+    }
+    const ev = document.getElementById("evidence-drawer");
+    if (ev && !ev.classList.contains("is-hidden")) {
+      closeDrawerEl("evidence-drawer");
+      return;
+    }
+    const ob = document.getElementById("onboarding-drawer");
+    if (ob && !ob.classList.contains("is-hidden")) {
+      closeDrawerEl("onboarding-drawer");
+    }
+  });
+
+  window.addEventListener("scroll", () => {
+    hideChartTooltip();
+    hideGlossaryTooltip();
+  }, { passive: true, capture: true });
+
+  // =========================================================================
+  // GLOBAL PLAIN-LANGUAGE ADTECH GLOSSARY TOOLTIPS (Auto-Decorates All Views)
+  // =========================================================================
+  const ADTECH_GLOSSARY_LIST = [
+    { key: "CTR (link)", title: "CTR (link) · 链接点击率", desc: "链接/出站点击次数 ÷ 总曝光次数 × 100%，与 Meta 后台默认列 CTR (link click-through rate) 严格同口径，跨多组汇总零误差。", bench: "参考：与 CPM、CPC 满足严格传导关系，适合对账与大盘评估。" },
+    { key: "Unique outbound CTR", title: "Unique outbound CTR · 唯一出站点击率", desc: "按人头去重后，看过广告的人里有多少比例点出了站外链接（去除了点赞/评论等无效互动水分）。", bench: "参考：多肽图文建议 ≥ 1.2%；曝光满 500 且 < 0.8% 说明首图抓人能力偏弱。" },
+    { key: "Cost per outbound click", title: "Cost per outbound click · 单次出站点击成本", desc: "平均每带来 1 次跳出 Facebook 进入独立站的点击花了多少美元。", bench: "公式：广告花费 ÷ 出站点击数，由 CPM 和点击率共同决定。" },
+    { key: "Conversion rate ranking", title: "Conversion rate ranking · Meta 转化率排名", desc: "Meta 预估点进你这条广告的人最终完成买单的概率，在同受众同行里的相对排名。", bench: "说明：仅 Ads 广告层级满 500 曝光才出分。" },
+    { key: "Quality ranking", title: "Quality ranking · Meta 质量排名", desc: "Meta 综合用户隐藏、举报、停留等反馈，把你的广告质量与同受众同行对比得出的评级。", bench: "说明：仅 Ads 广告层级满 500 曝光才出分。" },
+    { key: "Outbound clicks", title: "Outbound clicks · 出站点击数", desc: "把用户从 Facebook/Instagram 真正带出到独立站链接的点击次数（剔除站内点赞、展开全文等互动）。", bench: "实操：看进站漏斗时应以出站点击而非全部点击为准。" },
+    { key: "Landing page views", title: "Landing page views (LPV) · 落地页浏览量", desc: "用户点广告后，网页真正加载打开并触发像素的次数。", bench: "参考：落地页打开率（LPV ÷ 出站点击）低于 65% 时优先查加载速度或斗篷。" },
+    { key: "Purchase ROAS", title: "Purchase ROAS · Meta 广告花费回报率", desc: "Meta 后台归因统计的购物销售额 ÷ 广告花费（例如 3.0x 代表花 $1 带来 $3 销售额）。", bench: "提示：因为 CAPI 漏传或跨设备延迟，最终盈亏以独立站实付 ROI 为准。" },
+    { key: "Hook Rate", title: "Hook Rate · 前 3 秒完播率 / 钩子率", desc: "刷到视频广告的人里，停下来看满前 3 秒的比例（3 秒播放 ÷ 曝光量）。", bench: "参考：视频素材建议 ≥ 25%，过低说明前 3 秒开场不够抓人。" },
+    { key: "1-1-1 ABO", title: "1-1-1 ABO · 等预算单图测款结构", desc: "1 个广告系列 → 1 个广告组 → 1 条单图广告，并在广告组层级单独设日预算。", bench: "用途：防止系统把预算全吸给某一条老图，保证每张新图公平跑满 48 小时赛马窗。" },
+    { key: "CAPI 回传差值", title: "CAPI 回传差值 · 站内实付 − Meta 面板", desc: "独立站后台实际收款单数减去 Meta 广告报表里看到的购物数。", bench: "参考：差值 ≥ +3 单说明像素/CAPI 回传丢单，需排查服务器回传配置。" },
+    { key: "单均预警线", title: "单均预警线 · 安全单均广告费上限", desc: "在当前站点客单价与成本结构下，单笔实付订单最多能承受的广告费安全线。", bench: "操作：低于预警线说明盈利健康可放量；明显超过预警线需控本或换图。" },
+    { key: "收银台付款率", title: "收银台付款率 · 支付成功率", desc: "已经进到收银台准备付钱的客户里，最终真正付款成功的比例。", bench: "参考：有结账但 0 实付或付款率骤降时，先保素材、优先排查收银台通道。" },
+    { key: "冷启动观察期", title: "冷启动观察期 · 新计划学习保护窗", desc: "广告刚上线、花费和曝光还很少的初期阶段，算法仍在摸索目标买家人群。", bench: "纪律：未满 48 小时且未达止损线时不要频繁改预算或提前乱砍。" },
+    { key: "点击进站率", title: "点击进站率 · 点广告后真正进站的比例", desc: "独立站实际进站人数（或 LPV）÷ 广告外链点击数。", bench: "参考：低于 75% 且点击满 15 次时，优先查斗篷规则或手机端落地页加载速度。" },
+    { key: "美西结算日", title: "美西结算日 · 固定 UTC-8 业务日", desc: "全系统统一的财务与报表归属日期，固定按美西 UTC-8（每日北京时间 16:00 切日）。", bench: "原因：避免把美国买家的晚间下单高峰拦腰切成两天。" },
+    { key: "日预算水位", title: "日预算水位 · 当前计划预算 ÷ 站点上限", desc: "当前所有在投/建议计划的每日预算总和，占该站点核定日预算上限的比例。", bench: "说明：系统自动控制总预算不超过主管核定的站点上限。" },
+    { key: "前端钩子", title: "前端钩子 · 首屏抓停注意力的核心元素", desc: "用户刷信息流时前 1 秒看到的主图视觉焦点与痛点标题，直接决定是否停下来点击。", bench: "表现：点击率（CTR）过低通常说明前端钩子不够有冲击力。" },
+    { key: "精确归因", title: "精确归因 · 专属追踪码闭环匹配", desc: "这条广告使用了系统生成的专属 ?cr=Cxxxx 链接，访客进站、加购和付款都能精确归到具体哪张图。", bench: "对比：未挂专属链接的老广告无法逐图穿透独立站行为。" },
+    { key: "老站未绑", title: "老站未绑 · 历史无追踪码记录", desc: "未挂系统专属 ?cr= 追踪码的历史广告数据，仅作参考，不会污染新站精准归因。", bench: "建议：以后新开广告前先到【生成投放链接】领取专属链接。" },
+    { key: "发起结账", title: "发起结账 (IC) · 进入结账填单页", desc: "客户点开购物车并进入填写收货地址/联系方式的结账页面，属于明确高意向信号。", bench: "实操：新图出现多次加购/结账但暂未出单时，应留观并检查支付通道。" },
+    { key: "独立站实付", title: "独立站实付 · 站内真实收款订单", desc: "直接从独立站订单库拉取的、客户已经真正付款到账的订单与金额。", bench: "原则：比 Meta 面板归因更准，是判断盈亏的唯一真值。" },
+    { key: "Meta 面板", title: "Meta 面板 · Facebook 广告后台统计口径", desc: "从 Meta Ads Manager 导出报表里显示的点击、加购、购物等数据。", bench: "注意：受浏览器隐私和 CAPI 延迟影响，可能会漏记部分站内真实成交。" },
+    { key: "WA 询盘", title: "WA 询盘 · WhatsApp 批发咨询", desc: "客户从独立站点击 WhatsApp 发起的真实询价或批发咨询。", bench: "提示：多肽大额批发客常走 WhatsApp 成交，属于高价值意向。" },
+    { key: "盘中巡检", title: "盘中巡检 · 实时止损与链路异常监控", desc: "系统结合实时花费与独立站回传，自动检查是否存在超标空烧或落地页掉线。", bench: "状态：绿灯代表无紧急异常；红灯时点击可直接定位异常计划。" },
+    { key: "Post ID", title: "Post ID · Meta 广告帖子编号", desc: "每一条发布在主页/广告里的图文或视频对应的唯一编号。", bench: "技巧：扩量或复制到新组时复用老赢家的 Post ID，可完整保留原有赞评与互动权重。" },
+    { key: "Frequency", title: "Frequency · 广告频次", desc: "平均每个触达的用户刷到你这条广告的次数（曝光量 ÷ 覆盖人数）。", bench: "参考：1.0–1.5 为新客健康区间；静态图文 ≥ 2.2 容易审美疲劳，需准备换新图。" },
+    { key: "UTC-8", title: "UTC-8 · 恒定美西结算时区", desc: "全年固定比北京时间慢 16 小时（不随冬/夏令时漂移），对应每日北京时间 16:00 切日。", bench: "说明：确保每天的财务结算周期严格为 24 小时。" },
+    { key: "Cloak", title: "Cloak · 斗篷分流防护", desc: "识别平台审核机器人/机房 IP 与真实买家的访问分流机制。", bench: "排查：若点击进站率突然暴跌，需第一时间确认斗篷是否误杀了真实买家。" },
+    { key: "CAPI", title: "CAPI · Meta 转化 API（服务端回传）", desc: "Conversions API，由独立站服务器直接把加购、结账、付款事件回传给 Meta 算法。", bench: "作用：弥补浏览器 Cookie/iOS 隐私拦截，让 Meta 更准确找到会买单的人。" },
+    { key: "ROAS", title: "ROAS · 广告花费回报率", desc: "Return on Ad Spend，销售额 ÷ 广告花费（如 3.5x 表示每花 $1 广告费卖了 $3.5）。", bench: "提示：ROAS 只看销售额不扣货本，真实赚钱还要结合单均成本与毛利。" },
+    { key: "POAS", title: "POAS · 毛利广告回报率", desc: "Profit on Ad Spend，订单实收毛利 ÷ 广告花费（仅主管端可见）。", bench: "判断：POAS > 1.0x 才代表扣完货本和通道费后真正净赚。" },
+    { key: "CPQI", title: "CPQI · 单次高意向成本", desc: "广告花费 ÷（独立站有效结账 + 合格批发询盘），用于新图出单前提前判断潜力。", bench: "用途：新图还没出实付单时，用来区分真有购买意向还是纯无效点击。" },
+    { key: "CTR", title: "CTR · 广告点击率", desc: "Click-Through Rate，点击次数 ÷ 展示（曝光）次数 × 100%。衡量首图和标题吸不吸引人点进来。", bench: "参考：多肽图文建议 ≥ 1.2%；满 400 曝光仍 < 0.8% 说明首屏钩子偏弱，需换图。" },
+    { key: "CPM", title: "CPM · 千次展示成本", desc: "Cost Per Mille，你的广告每向用户展示 1,000 次需要花的美元（花费 ÷ 曝光 × 1000）。", bench: "参考：美区核心池通常 $40~$95，波多黎各较便宜（$10~$35）；高 CPM 若带来高客单转化未必是坏事。" },
+    { key: "CPC", title: "CPC · 单次点击成本", desc: "Cost Per Click，平均每获得 1 次链接点击花的广告费（花费 ÷ 点击数）。", bench: "规律：CPM 越低、CTR 越高，CPC 就越便宜。" },
+    { key: "CPA", title: "CPA · 单均成交广告费", desc: "Cost Per Acquisition，平均每出 1 笔实付订单花费的广告费（总花费 ÷ 实付单数）。", bench: "判断：CPA 低于该站单均预警线即为达标赢家，高于则需优化或止损。" },
+    { key: "ROI", title: "ROI · 广告投资回报率", desc: "独立站实付销售额 ÷ 广告花费（倍数越高说明广告回血越快）。", bench: "提示：与 Meta 面板 ROAS 相比，系统里的 ROI 锚定独立站实付真值。" },
+    { key: "LPV", title: "LPV · 落地页浏览量", desc: "Landing Page Views，点击广告后真正把网站页面加载出来的次数。", bench: "排查：点击很多但 LPV 很少，说明网页打开太慢或斗篷拦截，用户没加载完就关了。" },
+    { key: "ATC", title: "ATC · 加入购物车次数", desc: "Add to Cart，访客把商品加入购物车的次数。", bench: "作用：新图跑测试出首单之前，最重要的早期正向购买兴趣信号。" },
+    { key: "ABO", title: "ABO · 广告组层级预算", desc: "Ad Set Budget Optimization，预算单独设在每个广告组上，各组互不抢钱。", bench: "用途：测新素材必用 ABO，确保每张图都能公平拿到测试曝光。" },
+    { key: "CBO", title: "CBO · 广告系列层级预算", desc: "Campaign Budget Optimization，预算设在系列层级，由 Meta 算法自动把钱倾斜给好跑的组。", bench: "用途：适合已经验证出单的老赢家做扩量放量，不适合冷启动测新图。" },
+    { key: "AOV", title: "AOV · 平均客单价", desc: "Average Order Value，总实付销售额 ÷ 实付订单数。", bench: "作用：AOV 越高（例如客户买 10 瓶组合装），可承受的单均广告费预警线就越高。" },
+    { key: "SKU", title: "SKU · 商品规格编码", desc: "Stock Keeping Unit，用来唯一标识具体某款产品和规格的代号（如 RT40、TR30）。", bench: "用途：区分不同货盘拿货成本、售价与爆款热销程度。" },
+    { key: "COA", title: "COA · 第三方纯度检测报告", desc: "Certificate of Analysis，独立实验室出具的多肽纯度与质谱检验报告。", bench: "作用：海外科研/诊所买家最核心的信任背书，极适合做首图信任钩子。" },
+    { key: "IC", title: "IC · 发起结账次数", desc: "Initiated Checkouts，用户进入结账页准备填写地址/付款的次数。", bench: "作用：比加购更靠近买单一步，有 IC 0 实付时优先查收银台通道。" },
+    { key: "频次", title: "频次 (Frequency) · 人均看到广告的次数", desc: "曝光次数 ÷ 触达人数，代表平均同一个人刷到了你这条广告几次。", bench: "参考：1.0–1.5 最健康；静态图文涨到 ≥ 2.2 容易审美疲劳导致点击率下滑。" },
+    { key: "预警线", title: "单均预警线 · 安全获客成本红线", desc: "系统根据站点客单价与毛利测算出的单笔实付订单安全广告费上限。", bench: "判断：单均成本低于预警线代表健康盈利，超过则需要止损或控本。" },
+    { key: "进站率", title: "进站率 · 点击后成功打开网页的比例", desc: "实际进站人数（或落地页浏览）÷ 广告外链点击数。", bench: "参考：低于 75% 时先查手机端打开速度与斗篷配置，不要误杀好图。" },
+    { key: "赛马窗", title: "赛马窗 · 48 小时等预算测试观察期", desc: "给新上的 1-1-1 ABO 测试组预留满 48 小时观察再评判优劣的规则窗口。", bench: "作用：过滤单日随机波动，避免误杀慢热型赢家素材。" },
+    { key: "冷启动", title: "冷启动 · 新广告算法学习期", desc: "新计划刚开始投放、系统正在积累首批点击/加购信号去摸索目标人群的阶段。", bench: "注意：冷启动期间频繁修改预算或定向会重置学习进度。" },
+    { key: "熔断线", title: "熔断线 · 自动止损红线", desc: "当某条广告花费或曝光跑满门槛但点击率/转化极差时触发的止损边界。", bench: "例如：曝光 ≥ 400 次且外链点击率 < 0.8% 时会提示前端钩子偏弱。" },
+    { key: "收银台", title: "收银台 · 独立站最后一步付款页", desc: "客户填完收货信息后进入选择支付方式并付款的最终页面。", bench: "重点：到达收银台但未付款通常与支付方式、通道风控或运费弹窗有关。" },
+    { key: "单次意向", title: "单次意向成本 (CPQI)", desc: "广告花费 ÷ 有效结账/询盘次数，用来在出实付单前衡量引流效率。", bench: "用途：单次意向越低，说明这张图吸引来的精准想买人群越便宜。" },
+    { key: "斗篷", title: "斗篷 (Cloak) · 访客识别分流防护", desc: "自动识别平台审核机房爬虫与真实目标地区买家并分流展示页面的保护层。", bench: "排查：若广告有点击但网站几乎没人进站，首先排查斗篷是否误拦。" },
+    { key: "探针", title: "独立站探针 (?cr=Cxxxx)", desc: "挂在广告落地页网址后面的专属追踪参数，用来记录访客来自哪张素材以及后续加购/付款行为。", bench: "用法：每次上新前在【生成投放链接】领取专属链接即可自动生效。" },
+    { key: "异构", title: "异构翻新 · 换结构重拍防审美疲劳", desc: "保留老赢家的核心卖点，但彻底更换画面构图、景别、主体比例或背景色调重新制作。", bench: "目的：让 Meta 算法识别为全新素材，重新拉高点击率并避开内部自相竞争。" },
+    { key: "加购", title: "加购 (ATC) · 加入购物车", desc: "访客在独立站点击 Add to Cart 把商品放进购物车的行为。", bench: "意义：是新素材出首单之前最直观的正向购买意图信号。" },
+    { key: "留观", title: "留观 · 暂时保留继续观察", desc: "当前样本还不够或已出现加购/结账正向信号，先保持原预算继续跑，不急于关停。", bench: "纪律：避免过早砍掉正在起势的潜力广告。" },
+    { key: "漏传", title: "漏传 · Meta 少统计了站内真实成交", desc: "独立站后台实际已经付款成交，但 Meta 像素 / CAPI 没有把这笔订单回传给广告后台。", bench: "影响：会导致 Meta 面板 ROAS 偏低且算法学不到真实买家特征。" },
+  ];
+
+  const ADTECH_GLOSSARY_MAP = new Map(ADTECH_GLOSSARY_LIST.map(it => [it.key.toLowerCase(), it]));
+  const ADTECH_GLOSSARY_REGEX = (() => {
+    const sorted = [...ADTECH_GLOSSARY_LIST]
+      .sort((a, b) => b.key.length - a.key.length)
+      .map(it => it.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return new RegExp(`(${sorted.join("|")})`, "gi");
+  })();
+
+  let _glossTipEl = null;
+  let _glossDecorating = false;
+  let _glossTimer = null;
+
+  function _ensureGlossaryTooltipEl() {
+    if (_glossTipEl) return _glossTipEl;
+    const el = document.createElement("div");
+    el.id = "global-gloss-tooltip";
+    el.className = "gloss-tooltip is-hidden";
+    el.setAttribute("role", "tooltip");
+    document.body.appendChild(el);
+    _glossTipEl = el;
+    return el;
+  }
+
+  function hideGlossaryTooltip() {
+    if (!_glossTipEl) return;
+    _glossTipEl.classList.remove("is-visible");
+    _glossTipEl.classList.add("is-hidden");
+  }
+
+  function showGlossaryTooltip(targetEl) {
+    if (!targetEl) return;
+    const k = String(targetEl.dataset.glossKey || "").toLowerCase();
+    const item = ADTECH_GLOSSARY_MAP.get(k);
+    if (!item) return;
+    const tip = _ensureGlossaryTooltipEl();
+    tip.innerHTML = `
+      <div class="gloss-tip-title">${esc(item.title)}</div>
+      <div class="gloss-tip-desc">${esc(item.desc)}</div>
+      ${item.bench ? `<div class="gloss-tip-bench">${esc(item.bench)}</div>` : ""}
+    `;
+    tip.classList.remove("is-hidden");
+    tip.style.left = "-9999px";
+    tip.style.top = "-9999px";
+
+    const rect = targetEl.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    const pad = 12;
+    let left = rect.left + (rect.width - tipRect.width) / 2;
+    left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
+    let top = rect.top - tipRect.height - 9;
+    if (top < pad) {
+      top = rect.bottom + 9;
+    }
+    if (top + tipRect.height > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - tipRect.height - pad);
+    }
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+    requestAnimationFrame(() => tip.classList.add("is-visible"));
+  }
+
+  function _isAsciiWordChar(ch) {
+    return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+  }
+
+  function decorateGlossaryTerms(rootEl) {
+    if (!rootEl || _glossDecorating) return;
+    _glossDecorating = true;
+    try {
+      const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "INPUT", "SELECT", "OPTION", "CODE", "PRE", "SVG", "TITLE", "BUTTON"]);
+      const SKIP_CLOSEST = ".gloss-term, .gloss-tooltip, .chart-tooltip-glass, .logo-sync-pop, .clock-tz-pop, .fav-learn-pop, .metric-tooltip, .metric-tooltip-pop, .metric-14d-head, .nav-tabs, #live-stream-md, #cockpit-live-md, [data-no-gloss]";
+      const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (!node.nodeValue || node.nodeValue.trim().length < 2) return NodeFilter.FILTER_REJECT;
+          const p = node.parentElement;
+          if (!p || SKIP_TAGS.has(p.tagName)) return NodeFilter.FILTER_REJECT;
+          if (p.closest(SKIP_CLOSEST)) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      const textNodes = [];
+      let cur;
+      while ((cur = walker.nextNode())) {
+        textNodes.push(cur);
+      }
+
+      for (const tn of textNodes) {
+        const txt = tn.nodeValue;
+        ADTECH_GLOSSARY_REGEX.lastIndex = 0;
+        let match;
+        let lastIdx = 0;
+        let frag = null;
+        while ((match = ADTECH_GLOSSARY_REGEX.exec(txt)) !== null) {
+          const matchedText = match[0];
+          const start = match.index;
+          const end = start + matchedText.length;
+          // For ASCII-starting/ending tokens (CTR, CPM, ABO, IC, etc.), enforce strict boundary so MG_PR_ABO_C0006 or URLs are NEVER split!
+          const firstCh = matchedText[0];
+          const lastCh = matchedText[matchedText.length - 1];
+          if (_isAsciiWordChar(firstCh) && start > 0 && _isAsciiWordChar(txt[start - 1])) continue;
+          if (_isAsciiWordChar(lastCh) && end < txt.length && _isAsciiWordChar(txt[end])) continue;
+          const entry = ADTECH_GLOSSARY_MAP.get(matchedText.toLowerCase());
+          if (!entry) continue;
+
+          if (!frag) frag = document.createDocumentFragment();
+          if (start > lastIdx) frag.appendChild(document.createTextNode(txt.slice(lastIdx, start)));
+          const span = document.createElement("span");
+          span.className = "gloss-term";
+          span.dataset.glossKey = entry.key;
+          span.tabIndex = 0;
+          span.textContent = matchedText;
+          frag.appendChild(span);
+          lastIdx = end;
+        }
+        if (frag && tn.parentNode) {
+          if (lastIdx < txt.length) frag.appendChild(document.createTextNode(txt.slice(lastIdx)));
+          tn.parentNode.replaceChild(frag, tn);
+        }
+      }
+    } finally {
+      _glossDecorating = false;
+    }
+  }
+
+  function scheduleGlossaryDecoration() {
+    clearTimeout(_glossTimer);
+    _glossTimer = setTimeout(() => {
+      const mainEl = document.getElementById("app-main");
+      if (mainEl && !document.getElementById("app-shell")?.classList.contains("is-hidden")) {
+        const revStream = document.getElementById("review-chat-stream");
+        const cpStream = document.getElementById("cockpit-ai-chat-stream");
+        const revTop = revStream ? revStream.scrollTop : null;
+        const cpTop = cpStream ? cpStream.scrollTop : null;
+        decorateGlossaryTerms(mainEl);
+        if (revStream && revTop !== null && revStream.scrollTop !== revTop) revStream.scrollTop = revTop;
+        if (cpStream && cpTop !== null && cpStream.scrollTop !== cpTop) cpStream.scrollTop = cpTop;
+      }
+      const modal = document.getElementById("global-modal");
+      if (modal && !modal.classList.contains("is-hidden")) decorateGlossaryTerms(modal);
+      const ev = document.getElementById("evidence-drawer");
+      if (ev && !ev.classList.contains("is-hidden")) decorateGlossaryTerms(ev);
+    }, 60);
+  }
+
+  // Single event delegation for hover & keyboard focus across the entire app
+  document.addEventListener("pointerover", e => {
+    const t = e.target?.closest?.(".gloss-term");
+    if (t) showGlossaryTooltip(t);
+  });
+  document.addEventListener("pointerout", e => {
+    const from = e.target?.closest?.(".gloss-term");
+    if (!from) return;
+    const to = e.relatedTarget?.closest?.(".gloss-term");
+    if (to !== from) hideGlossaryTooltip();
+  });
+  document.addEventListener("focusin", e => {
+    const t = e.target?.closest?.(".gloss-term");
+    if (t) showGlossaryTooltip(t);
+  });
+  document.addEventListener("focusout", e => {
+    if (e.target?.closest?.(".gloss-term")) hideGlossaryTooltip();
+  });
+
+  if (typeof MutationObserver !== "undefined") {
+    const glossObs = new MutationObserver(() => {
+      if (!_glossDecorating) scheduleGlossaryDecoration();
+    });
+    // Observe `#app-main` (NOT `#app-shell`) so 1s topbar clock ticks & 250ms logo sync ring never trigger full-DOM glossary scans!
+    ["app-main", "global-modal", "evidence-drawer"].forEach(id => {
+      const node = document.getElementById(id);
+      if (node) glossObs.observe(node, { childList: true, subtree: true });
+    });
+  }
 
   document.getElementById("admin-preview-select").addEventListener("change", async e => {
     if (e.target.value === "__MANAGE__") {
@@ -8849,6 +15172,12 @@
       return;
     }
     STATE.previewUserId = e.target.value;
+    STATE.adlibSiteScope = "";
+    STATE.adlibFavFolder = "";
+    STATE.labSiteId = "";
+    STATE.labFavFolder = "";
+    STATE.labSelectedFolder = "";
+    STATE.labSelectedIntelIds = new Set();
     STATE.activeTab = STATE.previewUserId ? "my_cockpit" : "overview";
     renderNavTabs();
     await switchTab(STATE.activeTab);

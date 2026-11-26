@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS sites (
     store_timezone           TEXT,
     capi_primary_slot        TEXT,
     daily_budget_cap_usd     REAL NOT NULL DEFAULT 250.0,
+    default_daily_budget_cap_usd REAL,
+    admin_override_budget_cap_usd REAL,
+    budget_override_by       TEXT,
+    budget_override_updated_at TEXT,
     secondary_geo_cap_usd    REAL NOT NULL DEFAULT 40.0,
     active_promos_json       TEXT,
     site_status              TEXT NOT NULL DEFAULT 'ACTIVE',
@@ -237,6 +241,7 @@ CREATE TABLE IF NOT EXISTS creatives_vault (
     t3_settled_at            TEXT,
     attribution_mode         TEXT NOT NULL DEFAULT 'BOUND_VERIFIED',
     lifecycle_state          TEXT NOT NULL DEFAULT 'DRAFT',
+    links_vault_archived     INTEGER NOT NULL DEFAULT 0,
     created_at               TEXT NOT NULL,
     UNIQUE(site_id, store_cr_code)
 );
@@ -310,8 +315,12 @@ CREATE TABLE IF NOT EXISTS ad_insights_snapshots (
     frequency                REAL NOT NULL DEFAULT 0.0,
     cpm_usd                  REAL,
     link_clicks              INTEGER NOT NULL DEFAULT 0,
+    outbound_clicks          INTEGER NOT NULL DEFAULT 0,
+    unique_outbound_clicks   INTEGER NOT NULL DEFAULT 0,
     cpc_link_usd             REAL,
     ctr_link_pct             REAL,
+    quality_ranking          TEXT,
+    conversion_rate_ranking  TEXT,
     hook_rate_pct            REAL,
     video_3s_views           INTEGER NOT NULL DEFAULT 0,
     post_engagements         INTEGER NOT NULL DEFAULT 0,
@@ -523,6 +532,9 @@ CREATE TABLE IF NOT EXISTS ai_review_sessions (
     scope_json               TEXT NOT NULL DEFAULT '{}',
     mounted_context_json     TEXT NOT NULL DEFAULT '{}',
     injected_memory_ids_json TEXT NOT NULL DEFAULT '[]',
+    run_status               TEXT NOT NULL DEFAULT 'IDLE',
+    run_stage_cn             TEXT,
+    active_assistant_msg_id  INTEGER,
     created_at               TEXT NOT NULL,
     updated_at               TEXT NOT NULL
 );
@@ -539,6 +551,7 @@ CREATE TABLE IF NOT EXISTS ai_review_messages (
     memory_proposal_json     TEXT,
     rule_proposal_json       TEXT,
     prompt_snapshot_text     TEXT,
+    msg_status               TEXT NOT NULL DEFAULT 'DONE',
     created_at               TEXT NOT NULL
 );
 
@@ -600,6 +613,10 @@ CREATE TABLE IF NOT EXISTS intel_creatives (
     ai_model TEXT DEFAULT '',
     starred INTEGER DEFAULT 0,
     archived INTEGER DEFAULT 0,
+    learning_status TEXT NOT NULL DEFAULT 'NONE',
+    queued_for_learn_at TEXT,
+    learned_at TEXT,
+    learned_summary_json TEXT,
     first_seen_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL
 );
@@ -664,6 +681,18 @@ CREATE TABLE IF NOT EXISTS site_winner_staging_slots (
     cbo_batch_code           TEXT,
     staged_at_gmt            TEXT NOT NULL,
     UNIQUE(site_id, global_cr_id)
+);
+
+-- 32. CSV 上传后 Meta × 独立站联合体检与 AI 研判持久化缓存（按站点保存最新一次，刷新页面不丢失）
+CREATE TABLE IF NOT EXISTS site_upload_ai_diagnoses (
+    site_id                  TEXT PRIMARY KEY REFERENCES sites(site_id),
+    batch_id                 TEXT,
+    settlement_dates_json    TEXT,
+    receipt_summary_json     TEXT,
+    joint_diagnosis_json     TEXT NOT NULL,
+    ai_verdict_json          TEXT,
+    updated_by_user_id       TEXT,
+    updated_at               TEXT NOT NULL
 );
 """
 
@@ -830,6 +859,9 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
     _ensure_column(con, "sites", "retired_at", "TEXT")
     _ensure_column(con, "ad_accounts_ledger", "status_reason", "TEXT")
     _ensure_column(con, "ad_accounts_ledger", "disabled_at", "TEXT")
+    _ensure_column(con, "ad_accounts_ledger", "account_name", "TEXT")
+    _ensure_column(con, "ad_accounts_ledger", "bm_note", "TEXT")
+    _ensure_column(con, "ad_accounts_ledger", "market_note", "TEXT")
     _ensure_column(con, "creatives_vault", "attribution_mode", "TEXT NOT NULL DEFAULT 'BOUND_VERIFIED'")
     _ensure_column(con, "ad_insights_snapshots", "attribution_mode", "TEXT NOT NULL DEFAULT 'BOUND_VERIFIED'")
     _ensure_column(con, "ad_insights_snapshots", "ad_is_operable_hint", "INTEGER NOT NULL DEFAULT 1")
@@ -992,7 +1024,8 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
         ("cpqi_target_usd", "35.0", "赛马合格高意向目标成本生死线（CPQI <= $35，对应行业冷启动先验 μ_0 ≈ 2.857）"),
         ("site_prior_tau_usd", "300.0", "站点动态先验基线 μ_s 平滑权重 τ_site（美元）"),
         ("creative_prior_tau_usd", "50.0", "单图经验贝叶斯收缩权重 τ（美元）"),
-        ("clean_visit_sentinel_min_pct", "75.0", "S级洁净进站率斗篷/测速哨兵门禁下限（%）"),
+        ("clean_visit_sentinel_min_pct", "50.0", "落地页真实加载率断链/测速哨兵门禁下限（%）"),
+        ("link_anomaly_sentinel_enabled", "true", "是否启用链路排障挂起（已校准为真实加载率 <50%、clicks>=15 且无加购/结账/成交反证口径）"),
         ("early_low_ctr_fuse_pct", "0.8", "24h 极低外链点击率熔断阈值（%）"),
         ("executive_monthly_fixed_cost_usd", "4500.0", "公司级盈亏与扩量沙盘默认月固定运营开支（人力/服务器/养户固定杂费 USD）"),
         ("executive_seat_monthly_cost_cny", "15000.0", "扩招单名投手综合人力月成本（CNY，用于测算养活新工位所需增量消耗）"),
@@ -1225,6 +1258,266 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
     _ensure_column(con, "creatives_vault", "center_crop_dhash", "TEXT")
     _ensure_column(con, "creatives_vault", "flipped_phash", "TEXT")
     _ensure_column(con, "creatives_vault", "is_censored_early_ban", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(con, "creatives_vault", "links_vault_archived", "INTEGER NOT NULL DEFAULT 0")
+
+    # =========================================================================
+    # V4 Prototype Refactor Idempotent Migrations (Section 3.1 Items 1–9)
+    # =========================================================================
+    # 1 & 2. Dual-layer site daily budget caps (`default_daily_budget_cap_usd` + `admin_override_budget_cap_usd`)
+    _ensure_column(con, "sites", "default_daily_budget_cap_usd", "REAL")
+    _ensure_column(con, "sites", "admin_override_budget_cap_usd", "REAL")
+    _ensure_column(con, "sites", "budget_override_by", "TEXT")
+    _ensure_column(con, "sites", "budget_override_updated_at", "TEXT")
+    con.execute(
+        """
+        UPDATE sites
+        SET default_daily_budget_cap_usd = COALESCE(daily_budget_cap_usd, 250.0)
+        WHERE default_daily_budget_cap_usd IS NULL
+        """
+    )
+
+    # 3. Bound ad-account composite index & 14-dim period board metrics on `ad_insights_snapshots`
+    _ensure_column(con, "ad_insights_snapshots", "outbound_clicks", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(con, "ad_insights_snapshots", "unique_outbound_clicks", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(con, "ad_insights_snapshots", "quality_ranking", "TEXT")
+    _ensure_column(con, "ad_insights_snapshots", "conversion_rate_ranking", "TEXT")
+    con.execute(
+        """
+        CREATE INDEX IF NOT EXISTS ix_ais_site_account_date
+        ON ad_insights_snapshots(site_id, ad_account_id, settlement_date_pt)
+        """
+    )
+
+    # 4 & 5. Manual 09:00 BJT Favorites Learning State Machine & Audit Columns on `intel_creatives`
+    _ensure_column(con, "intel_creatives", "learning_status", "TEXT NOT NULL DEFAULT 'NONE'")
+    _ensure_column(con, "intel_creatives", "queued_for_learn_at", "TEXT")
+    _ensure_column(con, "intel_creatives", "learned_at", "TEXT")
+    _ensure_column(con, "intel_creatives", "learned_summary_json", "TEXT")
+    con.execute(
+        """
+        UPDATE intel_creatives
+        SET learning_status = 'NONE'
+        WHERE learning_status IS NULL OR TRIM(learning_status) = ''
+        """
+    )
+
+    # 5b. Durable background-running session state on `ai_review_sessions` & `ai_review_messages`
+    _ensure_column(con, "ai_review_sessions", "run_status", "TEXT NOT NULL DEFAULT 'IDLE'")
+    _ensure_column(con, "ai_review_sessions", "run_stage_cn", "TEXT")
+    _ensure_column(con, "ai_review_sessions", "active_assistant_msg_id", "INTEGER")
+    _ensure_column(con, "ai_review_messages", "msg_status", "TEXT NOT NULL DEFAULT 'DONE'")
+
+    # 6 & 7. AI Generated Content Feedback Table (`LIKE` / `DISLIKE`) with Idempotent Unique Key
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS ai_content_feedback (
+            feedback_id              TEXT PRIMARY KEY,
+            user_id                  TEXT NOT NULL REFERENCES users_and_buyers(user_id),
+            site_id                  TEXT,
+            target_type              TEXT NOT NULL,
+            target_ref_id            TEXT NOT NULL,
+            rating                   TEXT NOT NULL,
+            comment_text             TEXT,
+            created_at               TEXT NOT NULL,
+            updated_at               TEXT NOT NULL,
+            UNIQUE(user_id, target_type, target_ref_id)
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_ai_feedback_user_target
+        ON ai_content_feedback(user_id, target_type, target_ref_id);
+
+        -- 8. External Bridge Incremental Cursors Table (Account Hub & SCRM Buffer)
+        CREATE TABLE IF NOT EXISTS external_sync_cursors (
+            bridge_name              TEXT NOT NULL,
+            scope_key                TEXT NOT NULL,
+            cursor_token             TEXT,
+            last_sync_at             TEXT,
+            last_status_json         TEXT,
+            PRIMARY KEY (bridge_name, scope_key)
+        );
+        """
+    )
+
+    # 9. Soft-quarantine historical passive auto-learned external intel summaries & rules
+    _ensure_column(con, "intel_ai_summaries", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'")
+    con.execute(
+        """
+        UPDATE intel_ai_summaries
+        SET status = 'INACTIVE'
+        WHERE COALESCE(status, 'ACTIVE') = 'ACTIVE'
+          AND COALESCE(model, '') IN ('', 'local_rule', 'auto_passive')
+        """
+    )
+    con.execute(
+        """
+        UPDATE domain_rule_memory
+        SET status = 'ARCHIVED'
+        WHERE status = 'ACTIVE'
+          AND (rule_code LIKE 'AUTO_EXTERNAL_INTEL%' OR rule_code LIKE 'INTEL_AUTO_%' OR rule_code LIKE 'ADLIB_AUTO_%')
+        """
+    )
+    con.execute(
+        """
+        UPDATE intel_creatives
+        SET learning_status = 'NONE'
+        WHERE COALESCE(starred, 0) = 0 AND learning_status IN ('QUEUED', 'LEARNING', 'LEARNED')
+        """
+    )
+
+    # V4.3 Per-Site Isolated AdLib Favorites, Learning & Monitoring Baselines
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS site_adlib_favorites (
+            site_id TEXT NOT NULL,
+            intel_id INTEGER NOT NULL,
+            ext_ad_id TEXT NOT NULL DEFAULT '',
+            starred INTEGER NOT NULL DEFAULT 1,
+            folder_name TEXT NOT NULL DEFAULT '默认收藏',
+            note TEXT NOT NULL DEFAULT '',
+            saved_by_user_id TEXT NOT NULL DEFAULT '',
+            saved_by_name TEXT NOT NULL DEFAULT '',
+            saved_at TEXT NOT NULL,
+            learning_status TEXT NOT NULL DEFAULT 'NONE',
+            queued_for_learn_at TEXT,
+            scheduled_settle_at TEXT,
+            learned_at TEXT,
+            learned_summary_json TEXT,
+            PRIMARY KEY (site_id, intel_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_site_adlib_fav_site_learn
+            ON site_adlib_favorites(site_id, starred, learning_status, scheduled_settle_at);
+        CREATE INDEX IF NOT EXISTS idx_site_adlib_fav_ext
+            ON site_adlib_favorites(site_id, ext_ad_id);
+        """
+    )
+    _ensure_column(con, "adlib_monitoring_baselines", "site_id", "TEXT NOT NULL DEFAULT '__ADMIN__'")
+    con.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_adlib_base_site_scope
+        ON adlib_monitoring_baselines(site_id, scope_key, created_at DESC)
+        """
+    )
+
+    # One-time idempotent migration from legacy global `intel_creatives.starred` -> per-site `site_adlib_favorites`
+    mig_row = con.execute(
+        "SELECT config_value_json FROM system_hyperparams_and_dicts WHERE config_key = 'adlib_site_favorites_migrated_v1'"
+    ).fetchone()
+    if not mig_row:
+        from ..utils.tz_clock import next_0900_bjt_iso
+
+        user_site_map: dict[str, str] = {}
+        try:
+            for ur in con.execute(
+                """
+                SELECT user_id, site_id
+                FROM site_buyer_assignments
+                WHERE effective_to_gmt IS NULL
+                ORDER BY CASE WHEN assignment_role = 'PRIMARY_BUYER' THEN 0 ELSE 1 END, site_id ASC
+                """
+            ).fetchall():
+                uid_k = str(ur["user_id"] or "").strip()
+                if uid_k and uid_k not in user_site_map:
+                    user_site_map[uid_k] = str(ur["site_id"] or "").strip()
+        except Exception:
+            pass
+
+        # Backfill existing baselines to creator's site
+        for br in con.execute(
+            "SELECT baseline_id, created_by_user_id FROM adlib_monitoring_baselines WHERE COALESCE(site_id, '') IN ('', '__ADMIN__')"
+        ).fetchall():
+            b_uid = str(br["created_by_user_id"] or "").strip()
+            b_sid = user_site_map.get(b_uid) or "__ADMIN__"
+            con.execute(
+                "UPDATE adlib_monitoring_baselines SET site_id = ? WHERE baseline_id = ?",
+                (b_sid, br["baseline_id"]),
+            )
+
+        next_slot_iso = next_0900_bjt_iso()
+        migrated_sites: set[str] = set()
+        for ir in con.execute(
+            """
+            SELECT id, ext_ad_id, funnel_intel_json, last_seen_at,
+                   learning_status, queued_for_learn_at, learned_at, learned_summary_json
+            FROM intel_creatives
+            WHERE archived = 0 AND COALESCE(starred, 0) = 1
+            """
+        ).fetchall():
+            fi = {}
+            try:
+                fi = json.loads(ir["funnel_intel_json"] or "{}") if ir["funnel_intel_json"] else {}
+            except ValueError:
+                fi = {}
+            fav = fi.get("favorite") if isinstance(fi, dict) and isinstance(fi.get("favorite"), dict) else {}
+            saved_uid = str(fav.get("saved_by_user_id") or "").strip()
+            target_sid = user_site_map.get(saved_uid) or "__ADMIN__"
+            migrated_sites.add(target_sid)
+            ls = str(ir["learning_status"] or "NONE").strip().upper()
+            if ls not in ("NONE", "QUEUED", "LEARNING", "LEARNED"):
+                ls = "NONE"
+            if ls == "LEARNING":
+                ls = "QUEUED"
+            # User decision 2.B: migrated QUEUED rows settle cleanly at next 09:00 AM BJT
+            sched_at = next_slot_iso if ls == "QUEUED" else None
+            con.execute(
+                """
+                INSERT OR IGNORE INTO site_adlib_favorites (
+                    site_id, intel_id, ext_ad_id, starred, folder_name, note,
+                    saved_by_user_id, saved_by_name, saved_at,
+                    learning_status, queued_for_learn_at, scheduled_settle_at,
+                    learned_at, learned_summary_json
+                ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    target_sid,
+                    int(ir["id"]),
+                    str(ir["ext_ad_id"] or ""),
+                    str(fav.get("folder") or "默认收藏").strip()[:24] or "默认收藏",
+                    str(fav.get("note") or "").strip()[:160],
+                    saved_uid,
+                    str(fav.get("saved_by_name") or "").strip(),
+                    str(fav.get("saved_at") or ir["last_seen_at"] or ""),
+                    ls,
+                    ir["queued_for_learn_at"] if ls in ("QUEUED", "LEARNED") else None,
+                    sched_at,
+                    ir["learned_at"] if ls == "LEARNED" else None,
+                    ir["learned_summary_json"] if ls == "LEARNED" else None,
+                ),
+            )
+
+        # Migrate custom folder list only to sites that actually owned legacy favorites
+        legacy_folders_row = con.execute(
+            "SELECT config_value_json FROM system_hyperparams_and_dicts WHERE config_key = 'adlib_favorite_folders_json'"
+        ).fetchone()
+        if legacy_folders_row and migrated_sites:
+            try:
+                lf = json.loads(legacy_folders_row["config_value_json"] or "[]")
+            except ValueError:
+                lf = []
+            if isinstance(lf, list) and len(lf) > 1:
+                for msid in migrated_sites:
+                    con.execute(
+                        """
+                        INSERT OR IGNORE INTO system_hyperparams_and_dicts
+                        (config_key, config_value_json, description_cn, updated_at)
+                        VALUES (?, ?, ?, datetime('now'))
+                        """,
+                        (
+                            f"adlib_favorite_folders_json:{msid}",
+                            json.dumps(lf, ensure_ascii=False),
+                            f"站点 {msid} 外部素材库自定义收藏夹列表",
+                        ),
+                    )
+
+        con.execute(
+            """
+            INSERT OR REPLACE INTO system_hyperparams_and_dicts
+            (config_key, config_value_json, description_cn, updated_at)
+            VALUES ('adlib_site_favorites_migrated_v1', 'true', '外部素材收藏夹按站隔离迁移标记', datetime('now'))
+            """
+        )
+
+    # Refresh canonical view AFTER all newly added `ad_insights_snapshots` columns exist
+    con.executescript(VIEW_CANONICAL_SQL)
 
     # Ensure WhatsApp inquiry ledger and creatives_vault scalar stay 100% aligned
     _sync_wa_ledger_from_legacy_scalar(con)

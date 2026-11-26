@@ -259,7 +259,7 @@ def diagnose_horse_race_reuse_plan(
             "paid_revenue_usd": round(paid_rev, 2),
             "realized_cpa_usd": cpa_usd,
             "breakeven_cpa_usd": round(be_cpa, 2),
-            "cash_poas_ratio": poas_val,
+            **({"cash_poas_ratio": poas_val} if str(viewer_role or "").upper() == "ADMIN" else {}),
             "cpqi_usd": cpqi_usd,
             "qualified_intent_actions": ic_cnt + wa_cnt,
             "frequency": round(freq_val, 2),
@@ -301,9 +301,10 @@ def diagnose_horse_race_reuse_plan(
             "你是跨境多肽独立站矩阵的【首席赛马复用与防关联扩量架构师】。\n"
             "请结合输入的赛马素材画面与真实转化漏斗，严格按《双层像素生命周期状态机》独立决策本命站复用方式，并提炼 3 条纯抽象爆款基因 `core_winning_dna`：\n"
             "- 若频次 `frequency >= 2.35` 出现疲劳苗头：选 `SAME_SITE_DERIVATIVE`（锁死出单钩子与报价逻辑，换新机位载体生成接力图）；\n"
-            "- 若已出单跑赢保本线（或 Cash POAS >= 1.0x / CPQI <= $35）且频次健康：选 `POST_ID_MAIN_SCALE`（在 Meta 选『使用现有帖子』锁死原帖 Post ID 保留点赞评论背书，且严禁更换 ?cr=Cxxxx 追踪码；Stage A 或单赢家保持独立 1-1-1 扩量 <=20%，>=2 条赢家合入 70% 主力 CBO）；\n"
-            "- 若美区已验证稳跑、尚未投过波多黎各 (`already_tested_in_pr = false`) 且副仓预算充足：可推荐 `CROSS_GEO_PR_FEEDER`（单独建 PR ABO 副仓突出海岛 5-8 天平价直邮无附加费，沿用原 ?cr=Cxxxx）；\n"
-            "- 若花费尚浅未满测试窗且零转化信号：选 `OBSERVE_HOLD`。"
+            "- 若已出单跑赢预警线（或 Cash POAS >= 1.0x / CPQI <= $35）且频次健康：选 `POST_ID_MAIN_SCALE`（在 Meta 选『使用现有帖子』锁死原帖 Post ID 保留点赞评论背书，且严禁更换 ?cr=Cxxxx 追踪码；Stage A 或单赢家保持独立 1-1-1 扩量 <=20%，>=2 条赢家合入 70% 主力 CBO）；\n"
+            "- 若美区已验证稳跑、尚未投过波多黎各 (`already_tested_in_pr = false`) 且副仓预算充足：可推荐 `CROSS_GEO_PR_FEEDER`（单独建波多黎各系列突出价格优势与 5-8 天物流时效，沿用原 ?cr=Cxxxx）；\n"
+            "- 若花费尚浅未满测试窗且零转化信号：选 `OBSERVE_HOLD`；\n"
+            "- 【全站文案双禁令铁律】：① 所有生成文案（主文案/标题/副标题）严禁出现任何站点域名或网址（.com/.net/.org/.shop/.store/.io 或 http/www，行动号召统一改为引导点击广告下方按钮如 Tap 'Shop Now' below）；② 我方独立站无分期付款选项，严禁出现 Klarna / Afterpay / Affirm / Clearpay / Sezzle / Zip Pay / Pay in 4 / 4-Pay / 4 pagos / installment / BNPL / 分期付款等词汇。"
         )
         usr_same = (
             f"待诊断赛马素材真值：{json.dumps(seed_truth, ensure_ascii=False)}\n"
@@ -326,7 +327,7 @@ def diagnose_horse_race_reuse_plan(
         if is_admin and sibling_briefs:
             sys_cross = (
                 "你是跨境多肽矩阵【跨 BM 防关联基因克隆总监】。铁律：只传抽象爆款配方、绝对严禁传原图（严禁写上传原图改图）！\n"
-                "请针对输入的目标兄弟站，严格按其 `mandatory_disjoint_skin`（机位/载体/精确瓶数/瓶盖色 100% 匹配）、专属品牌名与真实促销，生成独立英文 `1:1 (1024x1024)` 商业广告海报文生图提示词（含 1~6 六段结构）与三槽位英文文案。"
+                "请针对输入的目标兄弟站，严格按其 `mandatory_disjoint_skin`（机位/载体/精确瓶数/瓶盖色 100% 匹配）、专属品牌名与真实促销，生成独立英文 `1:1 (1024x1024)` 商业广告海报文生图提示词（含 1~6 六段结构）与三槽位英文文案（双禁令铁律：严禁出现任何站点域名/网址，且严禁出现 Klarna / Afterpay / Affirm / Pay in 4 / 4-Pay / installment / 分期等字样）。"
             )
             seed_hook_meta = {
                 k: seed_truth[k]
@@ -375,11 +376,11 @@ def diagnose_horse_race_reuse_plan(
     deriv_reason_tail = (
         "频次已接近疲劳阈值，建议保留原钩子与阶梯报价逻辑，使用下方新机位衍生图同站接力。"
         if freq_val >= 2.35
-        else "该赢家已在主力池稳定出单（CPA 显著优于保本线），建议保持原帖稳产的同时，用下方新机位衍生图同站扩圈储备接力素材。"
+        else "该赢家已在主力池稳定出单（CPA 显著优于预警线），建议保持原帖稳产的同时，用下方新机位衍生图同站扩圈储备接力素材。"
     )
     default_diag_cn = (
         f"当前素材在 {cv.get('site_display_name')} 已累计花费 ${spend_usd:.2f}、实付 {paid_cnt} 单"
-        + (f"（单均 CPA ${cpa_usd:.2f} vs 保本线 ${be_cpa:.2f}）" if cpa_usd is not None else "")
+        + (f"（单均 CPA ${cpa_usd:.2f} vs 预警线 ${be_cpa:.2f}）" if cpa_usd is not None else "")
         + f"，14维 B2B 画像 {persona_score:.0f} 分，频次 {freq_val:.2f}；{pixel_stage_cn}。"
         + (
             deriv_reason_tail
@@ -388,7 +389,7 @@ def diagnose_horse_race_reuse_plan(
                 "建议在 Meta 后台选『使用现有帖子』锁死原帖 Post ID 承接社交点赞评论背书，并直接沿用原 ?cr=Cxxxx 追踪链接稳步放量（单次加幅 <=20%）。"
                 if rec_mode == "POST_ID_MAIN_SCALE"
                 else (
-                    "美区模型已跑通且尚未覆盖波多黎各（PR），建议单独建 PR 独立 ABO 副仓复用该胜图吃低 CPM 海岛红利。"
+                    "美区模型已跑通且尚未覆盖波多黎各（PR），建议单独建波多黎各独立系列复用该胜图获取更低竞价流量。"
                     if rec_mode == "CROSS_GEO_PR_FEEDER"
                     else "当前处于测试样本积累窗口，请保持预算与定向锁手不动，待跑满保护窗后再执行晋升或衍生。"
                 )
@@ -421,9 +422,9 @@ def diagnose_horse_race_reuse_plan(
         "rationale_cn": str(
             ai_pr.get("rationale_cn")
             or (
-                f"波多黎各（PR）属美属低竞价单价海岛市场，单独建 1-1-1 PR ABO 副仓（预算上限 ${sec_cap:g}/天），复用原 `{cv.get('store_cr_code') or 'Cxxxx'}` 链接并改用海岛平价运费文案即可低成本捡漏。"
+                f"波多黎各（PR）竞价成本更低，单独建 1-1-1 波多黎各测试系列（预算上限 ${sec_cap:g}/天），复用原 `{cv.get('store_cr_code') or 'Cxxxx'}` 链接并改用价格优势与物流时效文案即可低成本拓量。"
                 if not has_pr_run
-                else "该素材已有波多黎各投放记录，可关注频次按需补充海岛本地化新图。"
+                else "该素材已有波多黎各投放记录，可关注频次按需补充波多黎各本地化新图。"
             )
         ),
         "primary_text": str(
@@ -475,6 +476,12 @@ def diagnose_horse_race_reuse_plan(
             "description": str(ai_deriv.get("description") or cv.get("description_text") or "5-8 Day Tracked Dispatch · Tiered Bulk Pricing"),
         },
     }
+
+    from .compliance_scanner import collect_all_site_domains, sanitize_ad_copy_prohibitions, sanitize_copy_dict_prohibitions
+
+    all_site_doms = collect_all_site_domains(reg)
+    pr_pack = sanitize_copy_dict_prohibitions(pr_pack, all_site_doms)
+    deriv_pack["ad_copy_pack"] = sanitize_copy_dict_prohibitions(deriv_pack["ad_copy_pack"], all_site_doms)
 
     prim_u, _ = resolve_creative_media_urls(seed_global_cr_id, cv.get("file_path"), cv.get("thumb_url"))
 
@@ -542,16 +549,15 @@ def diagnose_horse_race_reuse_plan(
                     layout_archetype_en=str(hit.get("chosen_layout_type_cn") or ""),
                 )
 
-            dom_tail = f" at {t_dom}" if t_dom else " on our website"
             default_clone_copy = (
                 f"{t_brand} Factory-Direct Lyophilized 10-Vial Kits ({t_sku_join}) — Engineered for research clinics, labs & volume buyers.\n\n"
                 f"Skip middleman markups with verified >=99% batch HPLC COA purity and temperature-controlled US stock.\n\n"
-                f"{t_p_en}. View live multi-kit tiered pricing{dom_tail}."
+                f"{t_p_en}. View live multi-kit tiered pricing — tap 'Shop Now' below."
             )
             raw_ai_copy = str(hit.get("primary_text") or "").strip()
-            if raw_ai_copy and t_dom and t_dom.lower() not in raw_ai_copy.lower():
-                raw_ai_copy = f"{raw_ai_copy}\n\nShop direct at {t_dom}."
-            final_clone_copy = raw_ai_copy or default_clone_copy
+            final_clone_copy = sanitize_ad_copy_prohibitions(raw_ai_copy or default_clone_copy, all_site_doms)
+            clone_hl = sanitize_ad_copy_prohibitions(str(hit.get("headline") or f"{t_brand} · >=99% COA 10-Vial Kits ({t_sku_join})").strip(), all_site_doms)
+            clone_ds = sanitize_ad_copy_prohibitions(str(hit.get("description") or "Factory-Direct Tiered Pricing · 5-8 Day US Dispatch").strip(), all_site_doms)
             cross_site_prescriptions.append(
                 {
                     "site_id": tsid,
@@ -577,8 +583,8 @@ def diagnose_horse_race_reuse_plan(
                     "ad_copy": final_clone_copy,
                     "ad_copy_pack": {
                         "primary_text": final_clone_copy,
-                        "headline": str(hit.get("headline") or f"{t_brand} · >=99% COA 10-Vial Kits ({t_sku_join})").strip(),
-                        "description": str(hit.get("description") or "Factory-Direct Tiered Pricing · 5-8 Day US Dispatch").strip(),
+                        "headline": clone_hl,
+                        "description": clone_ds,
                         "promo_rule_cn": t_p_cn,
                         "url_params_reminder_cn": "完整带 ?cr=Cxxxx 探针的追踪链接请粘贴至 Meta『网站网址 (Website URL)』，底下的『网址参数 (URL parameters)』框保持留空。",
                     },

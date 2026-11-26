@@ -26,6 +26,7 @@ from ..engines.horse_race_engine import (
     infer_l1_and_l2b_features,
 )
 from ..engines.rubric_calibrator import get_enforcement_phase_status
+from ..engines.sku_market_demand import rank_skus_by_market_demand_and_margin
 from ..integrations.store_link_api import (
     StoreBridgeError,
     StoreLinkAPIClient,
@@ -41,9 +42,22 @@ from ..utils.image_hash import (
 )
 from ..utils.tz_clock import get_dual_clock_status
 from .compliance_scanner import (
+    DUAL_COPY_PROHIBITION_PROMPT_CN,
     PCT_OFF_RE,
     SKU_TOKEN_RE,
+    collect_all_site_domains,
+    sanitize_ad_copy_prohibitions,
+    sanitize_copy_dict_prohibitions,
     scan_deterministic_compliance_and_duplicates,
+)
+from .copy_diversifier import (
+    ANGLE_BY_CODE,
+    audit_generated_copies_for_homogenization,
+    build_anti_homogenization_prompt_block,
+    build_diverse_fallback_prescriptions,
+    build_targeted_dedup_rewrite_prompt,
+    collect_recent_copy_memory,
+    select_diverse_angle_trio,
 )
 from .llm_router import LLMRouter
 from .visual_exclusivity_lock import (
@@ -76,6 +90,70 @@ META_CTA_LABELS_CN = {
     "LEARN_MORE": "了解更多 (Learn More)",
     "ORDER_NOW": "立即下单 (Order Now)",
 }
+
+_LLM_PROMO_RULE_CODE_RE = re.compile(
+    r"(PROMO|SEASON|HOLIDAY|FESTIVAL|CAMPAIGN|OFFER|DISCOUNT|SALE|EVENT|TIMING|DATE_CHECK|BLACK_FRIDAY|CYBER_MONDAY|URGENCY)",
+    re.I,
+)
+_LLM_PROMO_RULE_TEXT_RE = re.compile(
+    r"(黑五|黑色星期五|网一|节日节点|活动档期|活动规则|活动期|促销期|促销活动|时效穿帮|虚假促销|满减|折扣力度|优惠活动|买赠|"
+    r"black\s*friday|cyber\s*monday|special\s+offers?|flash\s+sale|holiday\s+sale|seasonal\s+promo|limited[\s-]time\s+offer)",
+    re.I,
+)
+_HARD_MEDICAL_SAFETY_RE = re.compile(
+    r"(注射|针头|针管|胰岛素笔|医疗治愈|处方药|减肥承诺|裸露|软尺量腰|syringe|needle|injection|ozempic|semaglutide|tirzepatide|retatrutide|fda\s*approved)",
+    re.I,
+)
+
+
+def _filter_llm_hard_violations(
+    raw_items: list[Any] | None,
+    *,
+    cur_brand_lbl: str,
+    clean_dom_word: str,
+    exclusive_brand_on: bool,
+    default_match: str = "画面高危特征",
+) -> list[dict[str, str]]:
+    """Filter LLM-returned hard gate violations to prevent false blocks on self-defined promo/campaign rules
+    and clean-domain brand false positives."""
+    kept: list[dict[str, str]] = []
+    if not isinstance(raw_items, list):
+        return kept
+    for hv in raw_items:
+        if not isinstance(hv, dict) or not hv.get("reason"):
+            continue
+        v_code = str(hv.get("code") or "VISION_HARD_GATE").strip().upper()
+        v_match = str(hv.get("match") or default_match)
+        v_reason = str(hv["reason"])
+        blob_v = f"{v_code} {v_match} {v_reason}"
+        blob_low = blob_v.lower()
+
+        # Campaign/promo themes, seasonal holiday banners (Black Friday / Special Offers / Discounts / Timing)
+        # are decided by the business team and must NEVER be hard-blocked by AI vision checks.
+        is_promo_or_campaign_rule = bool(
+            _LLM_PROMO_RULE_CODE_RE.search(v_code) or _LLM_PROMO_RULE_TEXT_RE.search(blob_v)
+        )
+        if is_promo_or_campaign_rule and not _HARD_MEDICAL_SAFETY_RE.search(blob_v):
+            continue
+
+        is_brand_issue = (
+            "brand" in v_code.lower()
+            or "mismatch" in v_code.lower()
+            or ("品牌" in v_reason and "logo" in blob_low)
+        )
+        if is_brand_issue:
+            if (
+                clean_dom_word
+                and len(clean_dom_word) >= 4
+                and clean_dom_word in v_reason.lower()
+                and clean_dom_word != cur_brand_lbl.lower()
+            ):
+                continue
+            if (not exclusive_brand_on) or (cur_brand_lbl and cur_brand_lbl.lower() in v_match.lower()):
+                continue
+
+        kept.append({"code": v_code, "match": v_match, "reason": v_reason})
+    return kept
 
 
 def build_standard_ad_name(
@@ -243,6 +321,10 @@ def audit_and_prepare_link_package(
     vial_arrangement_tag: str | None = None,
     cap_palette_tag: str | None = None,
     prescription_id: str | None = None,
+    precheck_copy_suggestions: list[dict[str, Any]] | None = None,
+    precheck_verified_md5: str = "",
+    precheck_hard_violations: list[dict[str, Any]] | None = None,
+    precheck_visual_anchor_cn: str = "",
 ) -> dict[str, Any]:
     reg = DynamicRegistry(con)
     site = reg.get_site(site_id)
@@ -318,8 +400,26 @@ def audit_and_prepare_link_package(
     rubric_ver = int(con.execute("SELECT COALESCE(MAX(rubric_version), 1) AS v FROM scoring_rubric_weights").fetchone()["v"] or 1)
     phase_info = get_enforcement_phase_status(reg)
 
+    precheck_reused = bool(precheck_verified_md5 and precheck_verified_md5.strip().lower() == md5_hex.lower())
     ai_resp = None
-    if router.public_status()["active"]:
+    if precheck_reused:
+        # Buyer already ran multimodal AI Precheck on this exact image MD5 -> skip duplicate LLM reasoning!
+        if isinstance(precheck_hard_violations, list):
+            seen_hv = {(str(v.get("code") or ""), str(v.get("match") or "")) for v in hard_violations}
+            for pv in precheck_hard_violations:
+                if not isinstance(pv, dict):
+                    continue
+                hv_key = (str(pv.get("code") or ""), str(pv.get("match") or ""))
+                if hv_key not in seen_hv and (hv_key[0] or hv_key[1]):
+                    hard_violations.append(
+                        {
+                            "code": hv_key[0] or "PRECHECK_FLAG",
+                            "match": hv_key[1] or "预检提醒",
+                            "reason": str(pv.get("reason") or ""),
+                        }
+                    )
+                    seen_hv.add(hv_key)
+    elif router.public_status()["active"]:
         cur_brand_lbl = str(site.get("current_brand_name") or "VialCove").strip()
         exclusive_brand_on = bool(int(site.get("enforce_exclusive_brand") or 0))
         clean_dom_word = str(site.get("active_clean_domain") or "").split(".", 1)[0].lower()
@@ -334,7 +434,8 @@ def audit_and_prepare_link_package(
             f"你是跨境多肽广告素材上新合规检查与转化优化助手（全程大白话，严禁出现股市炒股词）。\n"
             f"目标市场: {cc} (语言: {c_rule['default_lang_tag']}) | 站点ID: {site_id} | 对客展示品牌: {cur_brand_lbl} | Meta过审域名: {site['active_clean_domain']}\n"
             f"{brand_rule_line}"
-            f"【硬红线范围】：画面出现真实针头/注射器/胰岛素笔、裸露身材对比/软尺量腰、直白减肥治病医疗词或受控处方药全称时写入 hard_gate_violations。\n"
+            f"【硬红线范围（文案创意尺度从宽，严禁拦截自定活动规则）】：仅当画面直接出现真实针头扎皮肤/注射器/胰岛素笔、裸露身材对比/软尺量腰，或正文直白拿 Ozempic/Semaglutide 等处方药全称/减肥治病承诺当主打卖点时才写入 hard_gate_violations；对投手的常规创意表达、科研免责声明（如 Not for human consumption / For research use only）以及我方自主制定的所有营销活动主题、节日档期横幅与促销优惠（如 Black Friday / Cyber Monday / Special Offers / 满减折扣 / 买赠活动等）一律放行，严禁以活动时效、节日节点或促销规则为由写入 hard_gate_violations！\n"
+            f"{DUAL_COPY_PROHIBITION_PROMPT_CN}\n"
             f"版式: {post_format} | 主文案: {primary_text} | 标题: {headline_text} | 副标题: {description_text} | 主页: {page_name_used}\n"
             f"合法生链选项字典: {json.dumps(link_options, ensure_ascii=False)}\n"
             "输出 JSON: {\"hard_gate_violations\": [{\"code\":..., \"match\":..., \"reason\":...}], "
@@ -346,27 +447,18 @@ def audit_and_prepare_link_package(
             "\"prefilled_link_package\": {\"hook_tag\":..., \"format_tag\":..., \"selling_point_tag\":..., \"lang_tag\":..., \"landing_type\":..., \"landing_value\":..., \"remark\":...}, "
             "\"optimized_copy\": {\"primary_text\":..., \"headline_text\":..., \"description_text\":...}}"
         )
+        router._interactive_timeout_sec = 20.0
         ai_resp = router.generate_json(prompt, image_bytes=image_bytes, reasoning_effort="low")
         if ai_resp and isinstance(ai_resp.get("hard_gate_violations"), list):
-            for hv in ai_resp["hard_gate_violations"]:
-                if isinstance(hv, dict) and hv.get("reason"):
-                    v_code = str(hv.get("code") or "VISION_HARD_GATE").strip().upper()
-                    v_match = str(hv.get("match") or "画面高危特征")
-                    v_reason = str(hv["reason"])
-                    blob_v = f"{v_code} {v_match} {v_reason}".lower()
-                    is_brand_issue = "brand" in v_code.lower() or "mismatch" in v_code.lower() or ("品牌" in v_reason and "logo" in blob_v)
-                    if is_brand_issue:
-                        if clean_dom_word and len(clean_dom_word) >= 4 and clean_dom_word in v_reason.lower() and clean_dom_word != cur_brand_lbl.lower():
-                            continue
-                        if (not exclusive_brand_on) or (cur_brand_lbl and cur_brand_lbl.lower() in v_match.lower()):
-                            continue
-                    hard_violations.append(
-                        {
-                            "code": v_code,
-                            "match": v_match,
-                            "reason": v_reason,
-                        }
-                    )
+            hard_violations.extend(
+                _filter_llm_hard_violations(
+                    ai_resp.get("hard_gate_violations"),
+                    cur_brand_lbl=cur_brand_lbl,
+                    clean_dom_word=clean_dom_word,
+                    exclusive_brand_on=exclusive_brand_on,
+                    default_match="画面高危特征",
+                )
+            )
 
     ai_skin = (ai_resp or {}).get("visual_skin") if isinstance((ai_resp or {}).get("visual_skin"), dict) else {}
     skin_tags = infer_skin_tags_from_hints(
@@ -557,16 +649,19 @@ def audit_and_prepare_link_package(
     draft_id = f"DRAFT_{site_id}_{uuid.uuid4().hex[:10]}"
     lifecycle = "HARD_BLOCKED" if hard_violations else "DRAFT"
 
+    all_site_doms = collect_all_site_domains(reg)
+    is_es_cc = c_rule["default_lang_tag"] != "英文"
     optimized_copy = (ai_resp or {}).get("optimized_copy") or {
         "primary_text": (
             f"HPLC >=99% Batch COA Verified ({', '.join(detected_skus[:3]) or '10-Vial Lyophilized Kits'}). "
-            f"Cold-chain stocked & ready to order online — transparent tiered pricing on our website ({site['active_clean_domain']})."
-            if c_rule["default_lang_tag"] == "英文"
-            else f"Pureza >=99% verificada por COA ({', '.join(detected_skus[:3]) or 'Kits de 10 viales'}). Compra directa online con precios transparentes en {site['active_clean_domain']}."
+            f"Cold-chain stocked & ready to order online — transparent tiered pricing when you tap 'Shop Now' below."
+            if not is_es_cc
+            else f"Pureza >=99% verificada por COA ({', '.join(detected_skus[:3]) or 'Kits de 10 viales'}). Compra directa online con precios transparentes — toca 'Comprar ahora' abajo."
         ),
         "headline_text": f"{site['current_brand_name']} · >=99% COA 10-Vial Kits · Shop Direct Online",
-        "description_text": "Cold-Storage Verified · 5-8 Days Tracked Delivery · Apple Pay & Klarna Supported",
+        "description_text": "Cold-Storage Verified · 5-8 Days Tracked Delivery · Secure Card & Apple Pay",
     }
+    optimized_copy = sanitize_copy_dict_prohibitions(optimized_copy, all_site_doms, is_spanish=is_es_cc)
 
     schedule_tip = (
         f"排期提醒：新建测新图计划建议将启动时间排期在美西 {clock_info['recommended_schedule_pt']}"
@@ -589,8 +684,23 @@ def audit_and_prepare_link_package(
         description_text=description_text,
     )
     clean_rx_id = str(prescription_id or "").strip() or None
+    saved_copy_suggestions: list[dict[str, str]] = []
+    if isinstance(precheck_copy_suggestions, list):
+        for item in precheck_copy_suggestions[:6]:
+            if isinstance(item, dict) and (str(item.get("primary_text") or "").strip() or str(item.get("headline_text") or "").strip()):
+                saved_copy_suggestions.append(
+                    {
+                        "style_code": str(item.get("style_code") or "").strip().upper(),
+                        "style_badge": str(item.get("style_badge") or "").strip(),
+                        "angle": str(item.get("angle") or f"配套文案 {len(saved_copy_suggestions) + 1}").strip(),
+                        "primary_text": str(item.get("primary_text") or "").strip(),
+                        "headline_text": str(item.get("headline_text") or "").strip(),
+                        "description_text": str(item.get("description_text") or "").strip(),
+                    }
+                )
     audit_bundle = {
         "verdict": verdict,
+        "original_filename": Path(filename or "").name,
         "lab_analysis_id": clean_lab_id,
         "prescription_id": clean_rx_id,
         "visual_skin": skin_tags,
@@ -603,6 +713,9 @@ def audit_and_prepare_link_package(
         "phase": phase,
         "dynamic_pass_score": pass_line,
         "optimized_copy": optimized_copy,
+        "copy_suggestions": saved_copy_suggestions,
+        "copy_visual_anchor_cn": str(precheck_visual_anchor_cn or "").strip()[:120],
+        "precheck_reused": precheck_reused,
         "schedule_tip_cn": schedule_tip,
         "meta_ads_setup_card": meta_setup_card,
         "target_bucket_advice": (
@@ -703,6 +816,7 @@ def audit_and_prepare_link_package(
         "gate_summary": gate_summary,
         "can_issue_link": can_issue_link,
         "can_explore_bypass": can_explore_bypass,
+        "can_force_override": True,
         "remaining_explore_quota": remaining_explore,
         "hard_gate_violations": hard_violations,
         "soft_penalties": soft_penalties,
@@ -718,6 +832,7 @@ def audit_and_prepare_link_package(
         "meta_ads_setup_card": meta_setup_card,
         "file_md5": md5_hex,
         "image_phash": phash_hex,
+        "precheck_reused": precheck_reused,
     }
 
 
@@ -729,6 +844,7 @@ def confirm_and_issue_store_link(
     user_id: str,
     overrides: dict[str, Any] | None = None,
     use_exploration_bypass: bool = False,
+    force_issue: bool = False,
 ) -> dict[str, Any]:
     """Buyer confirms prefilled link options -> call Store API (Iron Law #2) -> return tracking URL, standard ad name & 04:00 PT schedule tip."""
     reg = DynamicRegistry(con)
@@ -778,11 +894,13 @@ def confirm_and_issue_store_link(
             "schedule_tip_cn": schedule_tip,
         }
 
-    if cv["lifecycle_state"] == "HARD_BLOCKED":
+    was_hard_blocked = cv["lifecycle_state"] == "HARD_BLOCKED"
+    if was_hard_blocked and not force_issue:
         raise PermissionError("违规必改项未通过（HARD_GATE_BLOCK），严禁调用独立站接口签发追踪链接！")
 
     audit = json.loads(cv.get("ai_audit_json") or "{}")
-    if audit.get("verdict") == "SOFT_GATE_HOLD":
+    was_soft_hold = audit.get("verdict") == "SOFT_GATE_HOLD"
+    if was_soft_hold and not force_issue:
         if not use_exploration_bypass:
             raise PermissionError("当前效果建议分未达标，请先优化素材文案，或勾选消耗 1 个【新创意试错名额】放行。")
         u = con.execute("SELECT weekly_explore_quota, weekly_explore_used FROM users_and_buyers WHERE user_id = ?", (user_id,)).fetchone()
@@ -821,16 +939,29 @@ def confirm_and_issue_store_link(
 
     dup = con.execute(
         """
-        SELECT global_cr_id, store_cr_code, tracking_url, suggested_ad_name
+        SELECT global_cr_id, store_cr_code, tracking_url, suggested_ad_name, ai_audit_json
         FROM creatives_vault
         WHERE site_id = ? AND file_md5 = ? AND landing_type = ? AND landing_value = ?
-          AND lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED')
+          AND lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')
           AND store_cr_code IS NOT NULL
         LIMIT 1
         """,
         (cv["site_id"], cv["file_md5"], landing_type, landing_value),
     ).fetchone()
     if dup:
+        draft_sugs = audit.get("copy_suggestions") if isinstance(audit, dict) else None
+        if isinstance(draft_sugs, list) and draft_sugs:
+            try:
+                dup_audit = json.loads(dup["ai_audit_json"] or "{}") if dup["ai_audit_json"] else {}
+                if not isinstance(dup_audit, dict):
+                    dup_audit = {}
+            except ValueError:
+                dup_audit = {}
+            dup_audit["copy_suggestions"] = draft_sugs
+            con.execute(
+                "UPDATE creatives_vault SET ai_audit_json = ? WHERE global_cr_id = ?",
+                (json.dumps(dup_audit, ensure_ascii=False), dup["global_cr_id"]),
+            )
         con.execute(
             """
             DELETE FROM creatives_vault
@@ -882,8 +1013,26 @@ def confirm_and_issue_store_link(
     raw_img_bytes = abs_file.read_bytes() if abs_file.exists() else b""
     b64_thumb = compress_image_to_base64_thumb(raw_img_bytes) if raw_img_bytes else ""
     img_fname = f"{Path(cv['file_path']).stem or 'creative'}.jpg"
+    cc_low = str(cv.get("target_country") or "US").strip().lower() or "us"
     idem_suffix = f"_{lp_ver.lower()}" if lp_ver else ""
-    idem_key = f"{cv['site_id']}_{cv['file_md5']}_{landing_type.lower()}_{landing_value.lower()}{idem_suffix}"
+    base_idem_key = f"{cv['site_id']}_{cv['file_md5']}_{cc_low}_{landing_type.lower()}_{landing_value.lower()}{idem_suffix}"[:112]
+    # If this exact key (or legacy non-country key) was previously deleted locally, mint a fresh reissue suffix
+    # so live WP `/creatives/issue` issues a brand-new code instead of replaying the dead code.
+    legacy_idem_key = f"{cv['site_id']}_{cv['file_md5']}_{landing_type.lower()}_{landing_value.lower()}{idem_suffix}"[:112]
+    prior_del_cnt = int(
+        con.execute(
+            """
+            SELECT COUNT(*) FROM creatives_vault
+            WHERE site_id = ?
+              AND lifecycle_state = 'LEGACY_ARCHIVED'
+              AND COALESCE(file_path, '') = 'deleted_by_user'
+              AND (idempotency_key = ? OR idempotency_key LIKE ? OR idempotency_key = ?)
+            """,
+            (cv["site_id"], base_idem_key, f"{base_idem_key}_r%", legacy_idem_key),
+        ).fetchone()[0]
+    )
+    idem_key = f"{base_idem_key}_r{prior_del_cnt + 1}" if prior_del_cnt > 0 else base_idem_key
+    idem_key = idem_key[:128]
 
     store_client = StoreLinkAPIClient(settings, con)
     issued = store_client.register_creative_link(
@@ -929,7 +1078,7 @@ def confirm_and_issue_store_link(
 
     existing_code_row = con.execute(
         """
-        SELECT global_cr_id FROM creatives_vault
+        SELECT global_cr_id, lifecycle_state FROM creatives_vault
         WHERE (global_cr_id = ? OR (site_id = ? AND store_cr_code = ?))
           AND global_cr_id <> ?
         LIMIT 1
@@ -939,6 +1088,8 @@ def confirm_and_issue_store_link(
 
     if existing_code_row:
         global_cr_id = str(existing_code_row["global_cr_id"])
+        was_revived_from_deleted = str(existing_code_row["lifecycle_state"] or "").upper() == "LEGACY_ARCHIVED"
+        revive_now = utc_now_iso()
         # Delete draft first so ux_cv_site_md5_landing unique index never collides during merge
         con.execute("DELETE FROM creatives_vault WHERE global_cr_id = ?", (draft_cr_id,))
         con.execute(
@@ -986,7 +1137,9 @@ def confirm_and_issue_store_link(
                 l2b_selling_points_json = COALESCE(?, l2b_selling_points_json),
                 color_signature_json = COALESCE(?, color_signature_json),
                 is_exploration_bypass = ?,
-                lifecycle_state = CASE WHEN lifecycle_state IN ('DRAFT', 'TESTING_ABO') THEN 'TESTING_ABO' ELSE lifecycle_state END
+                lifecycle_state = CASE WHEN lifecycle_state IN ('DRAFT', 'TESTING_ABO', 'HARD_BLOCKED', 'LEGACY_ARCHIVED') THEN 'TESTING_ABO' ELSE lifecycle_state END,
+                links_vault_archived = CASE WHEN ? = 1 THEN 0 ELSE links_vault_archived END,
+                created_at = CASE WHEN ? = 1 THEN ? ELSE created_at END
             WHERE global_cr_id = ?
             """,
             (
@@ -1040,6 +1193,9 @@ def confirm_and_issue_store_link(
                 cv.get("l2b_selling_points_json"),
                 cv.get("color_signature_json"),
                 1 if use_exploration_bypass else 0,
+                1 if was_revived_from_deleted else 0,
+                1 if was_revived_from_deleted else 0,
+                revive_now,
                 global_cr_id,
             ),
         )
@@ -1091,7 +1247,7 @@ def confirm_and_issue_store_link(
           AND created_by_user_id = ?
           AND file_md5 = ?
           AND store_cr_code IS NULL
-          AND lifecycle_state = 'DRAFT'
+          AND lifecycle_state IN ('DRAFT', 'HARD_BLOCKED')
           AND global_cr_id <> ?
         """,
         (cv["site_id"], user_id, cv["file_md5"], global_cr_id),
@@ -1161,5 +1317,596 @@ def confirm_and_issue_store_link(
         "meta_ads_setup_card": setup_card,
         "spawned_from_lab_analysis_id": linked_lab_id,
         "used_exploration_bypass": bool(use_exploration_bypass),
+        "forced_override": bool(force_issue and (was_hard_blocked or was_soft_hold)),
         "schedule_tip_cn": schedule_tip,
+    }
+
+
+def run_creative_precheck(
+    settings: AppSettings,
+    con: sqlite3.Connection,
+    *,
+    site_id: str,
+    user_id: str,
+    target_country: str = "US",
+    media_type: str = "STATIC_IMAGE",
+    hook_tag: str = "",
+    selling_point_tag: str = "",
+    landing_type: str = "CATEGORY",
+    landing_value: str = "",
+    primary_text: str = "",
+    headline_text: str = "",
+    description_text: str = "",
+    image_bytes: bytes | None = None,
+    filename: str = "creative.png",
+    lab_analysis_id: str | None = None,
+    allow_llm: bool = True,
+) -> dict[str, Any]:
+    """Strictly READ-ONLY inline Pre-Check (`POST /api/creatives/precheck`) for 【生成投放链接】 (Section 2.6 图 8).
+    Iron Law #2:
+    - ZERO calls to `StoreLinkAPIClient.register_creative_link(...)`.
+    - ZERO `Cxxxx` issuance, ZERO DB writes to `creatives_vault`, ZERO quota deduction.
+    Runs compliance + dual-stage brand verification, cross-site pHash collision detection,
+    landing-page alignment check, and multimodal AI QA + ready-to-replace copy suggestions.
+    """
+    from .creative_analyzer import _three_copy_prescriptions
+
+    reg = DynamicRegistry(con)
+    site = reg.get_site(site_id)
+    if not site:
+        raise ValueError(f"未知站点: {site_id}")
+
+    user_row = con.execute("SELECT role FROM users_and_buyers WHERE user_id = ?", (user_id,)).fetchone()
+    viewer_role = str(user_row["role"] or "BUYER").upper() if user_row else "BUYER"
+
+    clean_lab_id = str(lab_analysis_id or "").strip() or None
+    if (not image_bytes) and clean_lab_id:
+        lab_row = con.execute(
+            "SELECT user_id, image_path FROM creative_lab_analyses WHERE analysis_id = ?",
+            (clean_lab_id,),
+        ).fetchone()
+        if not lab_row:
+            raise ValueError(f"未找到关联审图记录: {clean_lab_id}")
+        if viewer_role != "ADMIN" and str(lab_row["user_id"]) != str(user_id):
+            raise PermissionError("无权引用他人审图文件")
+        rel_img = str(lab_row["image_path"] or "").strip()
+        if rel_img:
+            abs_p = (settings.root_dir.resolve() / rel_img).resolve()
+            if abs_p.is_relative_to(settings.root_dir.resolve()) and abs_p.exists():
+                image_bytes = abs_p.read_bytes()
+                filename = abs_p.name
+
+    if not image_bytes:
+        raise ValueError("请先选择或上传待检广告素材图片，再点击【预检】")
+    validate_raster_image_upload(image_bytes, filename)
+
+    cc = (target_country or "US").strip().upper()
+    c_rule = reg.get_country_rule(cc)
+    cur_brand = str(site.get("current_brand_name") or "VialCove").strip()
+    domain = str(site.get("active_clean_domain") or "").strip()
+    exclusive_brand_on = bool(int(site.get("enforce_exclusive_brand") or 0))
+
+    anti_hashes = compute_anti_lazy_hashes(image_bytes)
+    md5_hex = str(anti_hashes["md5"] or "")
+    phash_hex = anti_hashes["image_phash"]
+    embedded_txt = extract_embedded_text(image_bytes, filename)
+    combined_text = "\n".join(filter(None, [primary_text, headline_text, description_text, embedded_txt]))
+    color_sig = compute_image_color_signature(image_bytes)
+
+    scan = scan_deterministic_compliance_and_duplicates(
+        reg,
+        site_id=site_id,
+        combined_text=combined_text,
+        page_name_used="",
+        md5_hex=md5_hex,
+        phash_hex=phash_hex,
+    )
+    hard_violations: list[dict[str, str]] = list(scan["hard_violations"])
+    soft_warnings: list[dict[str, str]] = list(scan["soft_penalties"])
+    duplicates: list[dict[str, Any]] = list(scan["duplicates"])
+    detected_skus: list[str] = list(scan["detected_skus"])
+
+    skin_tags = infer_skin_tags_from_hints(text_blob=combined_text, color_sig=color_sig)
+    anti_col = check_upload_anti_collision_gate(
+        con,
+        site_id=site_id,
+        anti_hashes=anti_hashes,
+        skin_tags=skin_tags,
+        cross_site_max_sim=reg.get_float("phash_cross_site_max_sim", 0.80),
+    )
+    existing_codes = {v.get("code") for v in hard_violations}
+    for hb in anti_col["hard_blocks"]:
+        if hb.get("code") not in existing_codes:
+            hard_violations.append(hb)
+    for sw in anti_col["soft_warnings"]:
+        soft_warnings.append(sw)
+
+    # Landing page & hook/selling-point alignment check (read-only)
+    lp_val = str(landing_value or "").strip()
+    lp_type = str(landing_type or "CATEGORY").strip().upper()
+    landing_notes: list[str] = []
+    landing_ok = True
+    if not lp_val:
+        landing_ok = False
+        landing_notes.append("尚未选择目标落地页，请在左侧选择对应分类页或具体商品页")
+    elif lp_type == "PRODUCT" and detected_skus:
+        if not any(sk.lower() in lp_val.lower() for sk in detected_skus):
+            landing_ok = False
+            landing_notes.append(f"文案/图片提到规格 {', '.join(detected_skus)}，但所选单品落地页为「{lp_val}」，建议核对是否跳错商品页")
+        else:
+            landing_notes.append(f"单品落地页「{lp_val}」与素材规格一致")
+    else:
+        landing_notes.append(f"落地页（{lp_type}: {lp_val}）与「{hook_tag or '默认钩子'} × {selling_point_tag or '默认卖点'}」承接匹配")
+
+    if not primary_text.strip() or not headline_text.strip():
+        soft_warnings.append(
+            {
+                "code": "COPY_SLOTS_INCOMPLETE",
+                "match": "待投文案或标题未填",
+                "reason": "左侧待投主文案或标题留空，可直接一键采用右侧生成的优化文案建议后再发号",
+            }
+        )
+
+    # Dynamic cross-site anti-homogenization memory & angle selection (1.A + 2.A)
+    lang_tag_pc = str(c_rule.get("default_lang_tag") or "英文")
+    sku_brief_pc: list[dict[str, Any]] = []
+    try:
+        dem_pc = rank_skus_by_market_demand_and_margin(reg, country_code=cc, viewer_role=viewer_role)
+        sku_brief_pc = [
+            {"sku": s["sku_code"], "spec": s.get("spec_label"), "retail_usd": s.get("retail_price_usd")}
+            for s in (dem_pc.get("all_skus") or [])[:10]
+        ]
+    except Exception:
+        sku_brief_pc = []
+    copy_skus = detected_skus or [s["sku"] for s in sku_brief_pc[:3] if s.get("sku")] or ["RT40", "TR30", "NAD100"]
+    copy_memory_pc = collect_recent_copy_memory(con, site_id=site_id)
+    selected_trio_pc = select_diverse_angle_trio(
+        seed_key=f"precheck:{site_id}:{md5_hex}:{cc}:{hook_tag}:{selling_point_tag}:{lp_val}",
+        hook_tag=hook_tag,
+        selling_point_tag=selling_point_tag,
+        landing_type=lp_type,
+        landing_value=lp_val,
+        memory=copy_memory_pc,
+    )
+    copy_suggestions = _three_copy_prescriptions(
+        cur_brand,
+        domain or f"{site_id}.example.com",
+        copy_skus,
+        lang_tag_pc,
+        intensity="AGGRESSIVE",
+        selected_trio=selected_trio_pc,
+        target_country=cc,
+        memory=copy_memory_pc,
+    )
+    visual_anchor_cn = ""
+
+    visual_qa_points: list[str] = [
+        f"跨站撞图核验：{'命中 ' + str(len(duplicates)) + ' 张高相似图（需更换构图/背景）' if duplicates else '通过（未与友站或历史废图撞脸）'}",
+        f"品牌红线核验：{'独占蓝V模式，仅允许 ' + cur_brand if exclusive_brand_on else '共牌期允许 ' + cur_brand}（不以跳转域名 {domain} 误判）",
+        f"合规词扫描：{'拦截 ' + str(len(hard_violations)) + ' 项硬红线' if hard_violations else '0 项硬违规词'}",
+    ]
+    engine_mode = "READONLY_DETERMINISTIC_PRECHECK"
+    model_used = "local-precheck-gate"
+
+    if allow_llm:
+        router = LLMRouter(settings)
+        st = router.public_status()
+        if st.get("active"):
+            clean_dom_word = domain.split(".", 1)[0].lower() if domain else ""
+            brand_rule = (
+                f"独占蓝V品牌严格要求：{cur_brand}（域名 {domain} 仅作审核域，勿拿域名判断品牌）。"
+                if exclusive_brand_on
+                else f"对客品牌为 {cur_brand}，严禁因画面未写域名 {domain} 而报 BRAND_MISMATCH。"
+            )
+            anti_homo_pc = build_anti_homogenization_prompt_block(
+                selected_trio=selected_trio_pc,
+                memory=copy_memory_pc,
+                lang_tag=lang_tag_pc,
+                sku_catalog_brief=sku_brief_pc,
+            )
+            trio_schema_pc = ", ".join(
+                f'{{"style_code": "{a["style_code"]}", "style_badge": "{a["style_badge"]}", "angle": "{a["style_badge"]}（结合画面的具体切入点）", "primary_text": "...", "headline_text": "...", "description_text": "..."}}'
+                for a in selected_trio_pc[:3]
+            )
+            prompt = (
+                f"你是跨境多肽投放生链前【只读 AI 预检专家】。只做质检与差异化文案建议，绝不编造链接编号。\n"
+                f"站点：{site['site_display_name']} | 品牌：{cur_brand} | 市场：{cc}（主语言：{lang_tag_pc}） | 钩子：{hook_tag} | 卖点：{selling_point_tag} | 落地页：{lp_type}:{lp_val}\n"
+                f"{brand_rule}\n"
+                f"【硬红线范围（严格收口，严禁拦截自定活动规则）】：仅当画面直接出现真实针头扎皮肤/注射器/胰岛素笔、裸露身材对比/软尺量腰、严重影响专业度的明显AI拼写错误（核实字母确实拼错才报，禁止前后字母完全相同的误报），或正文直白拿 Ozempic/Semaglutide 等处方药全称/医疗治病减肥承诺当主打卖点时，才写入 hard_gate_violations；\n"
+                f"【活动与促销规则绝对放行】：所有营销活动主题、节日档期横幅、优惠活动文案与促销规则（如 Black Friday / Cyber Monday / Holiday / Flash Sale / Special Offers / 满减折扣 / 买赠等）均由我方运营自行制定，一律放行！严禁以“非黑五期/活动时效穿帮/节日档期/促销规则”为由写入 hard_gate_violations！\n"
+                f"{DUAL_COPY_PROHIBITION_PROMPT_CN}\n"
+                f"{anti_homo_pc}\n"
+                f"待投主文案：{primary_text or '（空）'}\n待投标题：{headline_text or '（空）'}\n待投副标题：{description_text or '（空）'}\n"
+                '输出严格 JSON：{"hard_gate_violations": [{"code":"...","match":"...","reason":"..."}], '
+                '"visual_qa_points": ["视觉/图文匹配结论1", "结论2", "结论3"], '
+                '"visual_anchor_cn": "20-40字总结当前图片最独特的SKU/形态/活动锚点", '
+                '"landing_match_note": "落地页承接评估一句话", '
+                f'"copy_suggestions": [{trio_schema_pc}]}}'
+            )
+            router._interactive_timeout_sec = 25.0
+            ai_res = router.generate_json(prompt, image_bytes=image_bytes, reasoning_effort="low")
+            if isinstance(ai_res, dict):
+                engine_mode = str(st.get("engine_mode") or "LLM_LIVE")
+                model_used = str(getattr(router, "last_model_used", "") or st.get("model") or "gemini")
+                hard_violations.extend(
+                    _filter_llm_hard_violations(
+                        ai_res.get("hard_gate_violations"),
+                        cur_brand_lbl=cur_brand,
+                        clean_dom_word=clean_dom_word,
+                        exclusive_brand_on=exclusive_brand_on,
+                        default_match="画面风险",
+                    )
+                )
+                if isinstance(ai_res.get("visual_qa_points"), list) and ai_res["visual_qa_points"]:
+                    visual_qa_points = [str(x) for x in ai_res["visual_qa_points"][:4] if str(x).strip()]
+                if ai_res.get("visual_anchor_cn"):
+                    visual_anchor_cn = str(ai_res["visual_anchor_cn"]).strip()[:120]
+                if ai_res.get("landing_match_note"):
+                    landing_notes.append(str(ai_res["landing_match_note"]))
+                if isinstance(ai_res.get("copy_suggestions"), list) and ai_res["copy_suggestions"]:
+                    all_doms_pc = collect_all_site_domains(reg)
+                    is_es_pc = "西" in lang_tag_pc
+
+                    def _parse_pc_copies(raw_list: list[Any]) -> list[dict[str, str]]:
+                        parsed: list[dict[str, str]] = []
+                        used_c: set[str] = set()
+                        for idx_p, c_sug in enumerate(raw_list[:3]):
+                            if not isinstance(c_sug, dict) or not str(c_sug.get("primary_text") or "").strip():
+                                continue
+                            pt_s = sanitize_ad_copy_prohibitions(str(c_sug.get("primary_text") or ""), all_doms_pc, is_spanish=is_es_pc)
+                            hl_s = sanitize_ad_copy_prohibitions(str(c_sug.get("headline_text") or ""), all_doms_pc, is_spanish=is_es_pc)
+                            ds_s = sanitize_ad_copy_prohibitions(str(c_sug.get("description_text") or ""), all_doms_pc, is_spanish=is_es_pc)
+                            if not pt_s:
+                                continue
+                            sc = scan_deterministic_compliance_and_duplicates(
+                                reg,
+                                site_id=site_id,
+                                combined_text=f"{pt_s}\n{hl_s}\n{ds_s}",
+                            )
+                            if sc["hard_violations"]:
+                                continue
+                            slot_m = selected_trio_pc[idx_p % len(selected_trio_pc)]
+                            sc_code = str(c_sug.get("style_code") or slot_m["style_code"]).strip().upper()
+                            if sc_code in used_c:
+                                sc_code = slot_m["style_code"]
+                            used_c.add(sc_code)
+                            ref_m = ANGLE_BY_CODE.get(sc_code) or slot_m
+                            badge_s = str(c_sug.get("style_badge") or ref_m["style_badge"]).strip()
+                            parsed.append(
+                                {
+                                    "style_code": sc_code,
+                                    "style_badge": badge_s,
+                                    "angle": str(c_sug.get("angle") or f"{badge_s}（{ref_m['angle_title_cn']}）").strip(),
+                                    "primary_text": pt_s,
+                                    "headline_text": hl_s,
+                                    "description_text": ds_s,
+                                }
+                            )
+                        return parsed
+
+                    clean_sugs = _parse_pc_copies(ai_res["copy_suggestions"])
+                    if clean_sugs:
+                        homog_pc = audit_generated_copies_for_homogenization(clean_sugs, copy_memory_pc)
+                        if homog_pc["needs_rewrite"]:
+                            rw_prompt_pc = build_targeted_dedup_rewrite_prompt(
+                                original_prompt=(
+                                    f"品牌：{cur_brand} | 市场：{cc}（语言：{lang_tag_pc}） | 落地页：{lp_type}:{lp_val}\n"
+                                    f"{DUAL_COPY_PROHIBITION_PROMPT_CN}\n{anti_homo_pc}\n"
+                                    f'仅输出严格 JSON：{{"visual_anchor_cn": "...", "copy_suggestions": [{trio_schema_pc}]}}'
+                                ),
+                                draft_copies=clean_sugs,
+                                audit_report=homog_pc,
+                                selected_trio=selected_trio_pc,
+                            )
+                            rw_res_pc = router.generate_json(rw_prompt_pc, image_bytes=image_bytes, reasoning_effort="low")
+                            if isinstance(rw_res_pc, dict) and isinstance(rw_res_pc.get("copy_suggestions"), list):
+                                rw_sugs_pc = _parse_pc_copies(rw_res_pc["copy_suggestions"])
+                                if rw_sugs_pc:
+                                    rw_audit_pc = audit_generated_copies_for_homogenization(rw_sugs_pc, copy_memory_pc)
+                                    if rw_audit_pc["max_similarity"] <= homog_pc["max_similarity"]:
+                                        clean_sugs = rw_sugs_pc
+                                        if rw_res_pc.get("visual_anchor_cn"):
+                                            visual_anchor_cn = str(rw_res_pc["visual_anchor_cn"]).strip()[:120]
+                        if len(clean_sugs) < 3:
+                            seen_codes_pc = {x["style_code"] for x in clean_sugs}
+                            for fb_c in copy_suggestions:
+                                if len(clean_sugs) >= 3:
+                                    break
+                                if fb_c.get("style_code") not in seen_codes_pc:
+                                    clean_sugs.append(fb_c)
+                                    seen_codes_pc.add(str(fb_c.get("style_code") or ""))
+                        copy_suggestions = clean_sugs[:3]
+
+    all_doms_out = collect_all_site_domains(reg)
+    is_es_out = "西" in lang_tag_pc
+    copy_suggestions = [sanitize_copy_dict_prohibitions(x, all_doms_out, is_spanish=is_es_out) for x in copy_suggestions]
+
+    if hard_violations:
+        verdict = "BLOCK"
+        verdict_label_cn = f"预检发现 {len(hard_violations)} 项高风险提醒（不做硬拦截，确认要投仍可直接点左侧「上传并生成专属链接」）"
+    elif soft_warnings or not landing_ok:
+        verdict = "WARN"
+        verdict_label_cn = f"预检预警：无高风险提醒，但有 {len(soft_warnings) + (0 if landing_ok else 1)} 项优化提示，建议微调后领链"
+    else:
+        verdict = "PASS"
+        verdict_label_cn = "预检通过：合规、防撞图与落地页承接均合格，可点击【上传并生成专属链接】正式领码"
+
+    return {
+        "ok": True,
+        "zero_side_effects": True,
+        "issued_store_code": None,
+        "site_id": site_id,
+        "target_country": cc,
+        "verdict": verdict,
+        "verdict_label_cn": verdict_label_cn,
+        "can_proceed_to_issue": verdict != "BLOCK",
+        "can_force_override": True,
+        "hard_gate_violations": hard_violations,
+        "soft_warnings": soft_warnings,
+        "duplicate_comparisons": duplicates,
+        "detected_skus": detected_skus,
+        "landing_match_check": {
+            "ok": landing_ok,
+            "landing_type": lp_type,
+            "landing_value": lp_val,
+            "notes": landing_notes,
+        },
+        "visual_qa_points": visual_qa_points,
+        "visual_anchor_cn": visual_anchor_cn,
+        "file_md5": md5_hex,
+        "copy_suggestions": copy_suggestions,
+        "engine_mode": engine_mode,
+        "model_used": model_used,
+        "checked_at": utc_now_iso(),
+    }
+
+
+def generate_companion_copy_for_creative(
+    settings: AppSettings,
+    con: sqlite3.Connection,
+    *,
+    site_id: str,
+    cr_code: str,
+    allow_llm: bool = True,
+    direction_hint: str = "",
+) -> dict[str, Any]:
+    """Generate (or regenerate) 3 Meta-ready, visually-grounded, cross-site anti-homogenized companion copy variants
+    for an already-issued creative link and persist them inside `creatives_vault.ai_audit_json['copy_suggestions']`."""
+    from .creative_analyzer import _three_copy_prescriptions
+
+    reg = DynamicRegistry(con)
+    site = reg.get_site(site_id)
+    if not site:
+        raise ValueError(f"未知站点: {site_id}")
+
+    code_up = str(cr_code or "").strip().upper()
+    row = con.execute(
+        """
+        SELECT global_cr_id, site_id, store_cr_code, target_country, media_type,
+               hook_tag, selling_point_tag, landing_type, landing_value,
+               file_path, file_md5, primary_text, headline_text, description_text,
+               featured_skus_json, ai_audit_json
+        FROM creatives_vault
+        WHERE site_id = ? AND (UPPER(COALESCE(store_cr_code, '')) = ? OR global_cr_id = ?)
+        LIMIT 1
+        """,
+        (site_id, code_up, f"{site_id}_{code_up}"),
+    ).fetchone()
+    if not row:
+        raise KeyError(f"未找到素材链接 {site_id}_{code_up}")
+
+    gid = str(row["global_cr_id"])
+    real_code = str(row["store_cr_code"] or code_up)
+    cc = str(row["target_country"] or "US").strip().upper()
+    c_rule = reg.get_country_rule(cc)
+    cur_brand = str(site.get("current_brand_name") or "VialCove").strip()
+    domain = str(site.get("active_clean_domain") or f"{site_id}.example.com").strip()
+    lang_tag = str(c_rule.get("default_lang_tag") or "英文")
+    clean_hint = str(direction_hint or "").strip()[:160]
+
+    try:
+        audit_obj = json.loads(row["ai_audit_json"] or "{}") if row["ai_audit_json"] else {}
+        if not isinstance(audit_obj, dict):
+            audit_obj = {}
+    except ValueError:
+        audit_obj = {}
+    prev_sugs = audit_obj.get("copy_suggestions") if isinstance(audit_obj.get("copy_suggestions"), list) else []
+    regen_count = int(audit_obj.get("copy_regen_count") or 0) + 1
+
+    image_bytes: bytes | None = None
+    rel_fp = str(row["file_path"] or "").strip()
+    if rel_fp and rel_fp not in ("imported_from_csv", "cleared_legacy_image", "deleted_by_user"):
+        try:
+            abs_p = (settings.root_dir.resolve() / rel_fp).resolve()
+            if abs_p.is_relative_to(settings.root_dir.resolve()) and abs_p.exists() and abs_p.is_file():
+                image_bytes = abs_p.read_bytes()
+        except OSError:
+            image_bytes = None
+
+    detected_skus: list[str] = []
+    if row["featured_skus_json"]:
+        try:
+            sk_raw = json.loads(row["featured_skus_json"])
+            if isinstance(sk_raw, list):
+                detected_skus = [str(x).strip().upper() for x in sk_raw if str(x).strip()]
+        except ValueError:
+            pass
+    sku_brief_cc: list[dict[str, Any]] = []
+    try:
+        dem_cc = rank_skus_by_market_demand_and_margin(reg, country_code=cc, viewer_role="BUYER")
+        sku_brief_cc = [
+            {"sku": s["sku_code"], "spec": s.get("spec_label"), "retail_usd": s.get("retail_price_usd")}
+            for s in (dem_cc.get("all_skus") or [])[:10]
+        ]
+    except Exception:
+        sku_brief_cc = []
+    copy_skus = detected_skus or [s["sku"] for s in sku_brief_cc[:3] if s.get("sku")] or ["RT40", "TR30", "NAD100"]
+
+    # 2.A: Cross-site + same-site + previous-self anti-repetition memory
+    copy_memory = collect_recent_copy_memory(
+        con,
+        site_id=site_id,
+        exclude_global_cr_id=gid,
+        previous_copies=prev_sugs,
+    )
+    selected_trio = select_diverse_angle_trio(
+        seed_key=f"companion:{gid}:{row['file_md5'] or ''}:{regen_count}:{clean_hint}:{cc}",
+        hook_tag=str(row["hook_tag"] or ""),
+        selling_point_tag=str(row["selling_point_tag"] or ""),
+        landing_type=str(row["landing_type"] or ""),
+        landing_value=str(row["landing_value"] or ""),
+        direction_hint=clean_hint,
+        memory=copy_memory,
+    )
+    copy_suggestions = _three_copy_prescriptions(
+        cur_brand,
+        domain,
+        copy_skus,
+        lang_tag,
+        intensity="AGGRESSIVE",
+        selected_trio=selected_trio,
+        direction_hint=clean_hint,
+        target_country=cc,
+        memory=copy_memory,
+    )
+    visual_anchor_cn = ""
+    diversity_audit: dict[str, Any] = {"needs_rewrite": False, "max_similarity": 0.0, "rewritten": False}
+    engine_mode = "DETERMINISTIC_COPY_FALLBACK"
+    model_used = "local-copy-engine"
+
+    if allow_llm:
+        router = LLMRouter(settings)
+        st = router.public_status()
+        if st.get("active"):
+            raw_pt = str(row["primary_text"] or "").strip()
+            if raw_pt.startswith("(独立站生链素材"):
+                raw_pt = ""
+            anti_homo_block = build_anti_homogenization_prompt_block(
+                selected_trio=selected_trio,
+                memory=copy_memory,
+                lang_tag=lang_tag,
+                direction_hint=clean_hint,
+                sku_catalog_brief=sku_brief_cc,
+            )
+            trio_schema = ", ".join(
+                f'{{"style_code": "{a["style_code"]}", "style_badge": "{a["style_badge"]}", "angle": "{a["style_badge"]}（结合当前图片内容的具体角度）", "primary_text": "...", "headline_text": "...", "description_text": "..."}}'
+                for a in selected_trio[:3]
+            )
+            prompt = (
+                f"你是拥有15年跨境实盘经验的科研多肽 Meta 广告文案专家。请深度看懂上传的素材图片并结合投放参数，为【{real_code}】量身定制 3 套可直接粘贴投放、彼此风格与结构截然不同的高转化配套文案。\n"
+                f"站点：{site.get('site_display_name') or site_id} | 对客品牌：{cur_brand} | 目标市场：{cc}（主语言：{lang_tag}）\n"
+                f"钩子标签：{row['hook_tag'] or '按图自动识别'} | 核心卖点标签：{row['selling_point_tag'] or '按图自动识别'} | 落地页：{row['landing_type']}:{row['landing_value']}\n"
+                f"已知参考主文案：{raw_pt or '（空）'} | 标题：{row['headline_text'] or '（空）'}\n"
+                f"合规与转化基线：\n"
+                f"1. 严格规避处方药全称、减肥治病承诺与人体注射/针头表述，使用合规代号（以图片中实际出现的型号为准）及 ≥99% HPLC COA / 透明阶梯价 / 现货追踪妥投等高转化真实卖点；\n"
+                f"2. 品牌名严格使用 {cur_brand}（切勿把审核跳转域名 {domain} 当成产品品牌名）；\n"
+                f"3. {DUAL_COPY_PROHIBITION_PROMPT_CN}\n"
+                f"4. 每套文案必须包含 `primary_text`（按目标市场 {lang_tag} 撰写，自然地道、符合 Meta 信息流阅读节奏）、`headline_text`（精悍不重复）、`description_text`（简洁信任背书）。\n"
+                f"{anti_homo_block}\n"
+                f'输出严格 JSON：{{"visual_anchor_cn": "20-40字总结本图最独特的SKU/画面/活动锚点", "copy_suggestions": [{trio_schema}]}}'
+            )
+            all_doms_cc = collect_all_site_domains(reg)
+            is_es_lang = "西" in lang_tag
+
+            def _parse_cc_copies(raw_list: list[Any]) -> list[dict[str, str]]:
+                parsed: list[dict[str, str]] = []
+                used_codes: set[str] = set()
+                for idx_g, c_sug in enumerate(raw_list[:3]):
+                    if not isinstance(c_sug, dict) or not str(c_sug.get("primary_text") or "").strip():
+                        continue
+                    pt_g = sanitize_ad_copy_prohibitions(str(c_sug.get("primary_text") or ""), all_doms_cc, is_spanish=is_es_lang)
+                    hl_g = sanitize_ad_copy_prohibitions(str(c_sug.get("headline_text") or ""), all_doms_cc, is_spanish=is_es_lang)
+                    ds_g = sanitize_ad_copy_prohibitions(str(c_sug.get("description_text") or ""), all_doms_cc, is_spanish=is_es_lang)
+                    if not pt_g:
+                        continue
+                    sc = scan_deterministic_compliance_and_duplicates(
+                        reg,
+                        site_id=site_id,
+                        combined_text=f"{pt_g}\n{hl_g}\n{ds_g}",
+                    )
+                    if sc["hard_violations"]:
+                        continue
+                    slot_m = selected_trio[idx_g % len(selected_trio)]
+                    sc_code = str(c_sug.get("style_code") or slot_m["style_code"]).strip().upper()
+                    if sc_code in used_codes:
+                        sc_code = slot_m["style_code"]
+                    used_codes.add(sc_code)
+                    ref_m = ANGLE_BY_CODE.get(sc_code) or slot_m
+                    badge_g = str(c_sug.get("style_badge") or ref_m["style_badge"]).strip()
+                    parsed.append(
+                        {
+                            "style_code": sc_code,
+                            "style_badge": badge_g,
+                            "angle": str(c_sug.get("angle") or f"{badge_g}（{ref_m['angle_title_cn']}）").strip(),
+                            "primary_text": pt_g,
+                            "headline_text": hl_g,
+                            "description_text": ds_g,
+                        }
+                    )
+                return parsed
+
+            router._interactive_timeout_sec = 25.0
+            ai_res = router.generate_json(prompt, image_bytes=image_bytes, reasoning_effort="low")
+            if isinstance(ai_res, dict) and isinstance(ai_res.get("copy_suggestions"), list):
+                if ai_res.get("visual_anchor_cn"):
+                    visual_anchor_cn = str(ai_res["visual_anchor_cn"]).strip()[:120]
+                clean_sugs = _parse_cc_copies(ai_res["copy_suggestions"])
+                if clean_sugs:
+                    diversity_audit = audit_generated_copies_for_homogenization(clean_sugs, copy_memory)
+                    diversity_audit["rewritten"] = False
+                    if diversity_audit["needs_rewrite"]:
+                        rw_prompt = build_targeted_dedup_rewrite_prompt(
+                            original_prompt=prompt,
+                            draft_copies=clean_sugs,
+                            audit_report=diversity_audit,
+                            selected_trio=selected_trio,
+                        )
+                        rw_res = router.generate_json(rw_prompt, image_bytes=image_bytes, reasoning_effort="low")
+                        if isinstance(rw_res, dict) and isinstance(rw_res.get("copy_suggestions"), list):
+                            rw_clean = _parse_cc_copies(rw_res["copy_suggestions"])
+                            if rw_clean:
+                                rw_audit = audit_generated_copies_for_homogenization(rw_clean, copy_memory)
+                                if rw_audit["max_similarity"] <= diversity_audit["max_similarity"]:
+                                    clean_sugs = rw_clean
+                                    diversity_audit = {**rw_audit, "rewritten": True}
+                                    if rw_res.get("visual_anchor_cn"):
+                                        visual_anchor_cn = str(rw_res["visual_anchor_cn"]).strip()[:120]
+                    if len(clean_sugs) < 3:
+                        seen_codes = {x["style_code"] for x in clean_sugs}
+                        for fb_item in copy_suggestions:
+                            if len(clean_sugs) >= 3:
+                                break
+                            if fb_item.get("style_code") not in seen_codes:
+                                clean_sugs.append(fb_item)
+                                seen_codes.add(str(fb_item.get("style_code") or ""))
+                    copy_suggestions = clean_sugs[:3]
+                    engine_mode = str(st.get("engine_mode") or "LLM_LIVE")
+                    model_used = str(getattr(router, "last_model_used", "") or st.get("model") or "gemini")
+
+    all_doms_cc_final = collect_all_site_domains(reg)
+    copy_suggestions = [sanitize_copy_dict_prohibitions(x, all_doms_cc_final, is_spanish=("西" in lang_tag)) for x in copy_suggestions]
+
+    audit_obj["copy_suggestions"] = copy_suggestions
+    audit_obj["copy_visual_anchor_cn"] = visual_anchor_cn
+    audit_obj["copy_direction_hint"] = clean_hint
+    audit_obj["copy_regen_count"] = regen_count
+    audit_obj["copy_generated_at"] = utc_now_iso()
+    audit_obj["copy_engine_mode"] = engine_mode
+    con.execute(
+        "UPDATE creatives_vault SET ai_audit_json = ? WHERE global_cr_id = ?",
+        (json.dumps(audit_obj, ensure_ascii=False), gid),
+    )
+    con.commit()
+
+    return {
+        "ok": True,
+        "site_id": site_id,
+        "store_cr_code": real_code,
+        "global_cr_id": gid,
+        "companion_copies": copy_suggestions,
+        "visual_anchor_cn": visual_anchor_cn,
+        "direction_hint": clean_hint,
+        "diversity_audit": diversity_audit,
+        "engine_mode": engine_mode,
+        "model_used": model_used,
     }

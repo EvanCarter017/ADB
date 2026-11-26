@@ -108,8 +108,81 @@ def bjt_now(now_utc: datetime | None = None) -> datetime:
     return base.astimezone(BJT_TZ)
 
 
+def bjt_date_str(now_utc: datetime | None = None) -> str:
+    return bjt_now(now_utc).strftime("%Y-%m-%d")
+
+
+def next_0900_bjt_utc(now_utc: datetime | None = None) -> datetime:
+    """Return the next upcoming 09:00:00 Beijing Time (`UTC+8`, i.e., `01:00:00 UTC`) as an aware UTC datetime.
+    Strictly decoupled from host machine local timezone and from the `UTC-8` financial settlement clock.
+    - If `now_utc` is strictly before today's `09:00:00 BJT`, returns today's `09:00:00 BJT` in UTC.
+    - If `now_utc` is at or after today's `09:00:00 BJT`, returns tomorrow's `09:00:00 BJT` in UTC.
+    """
+    base_utc = parse_iso_to_utc(now_utc) if now_utc is not None else datetime.now(UTC_TZ)
+    dt_bjt = base_utc.astimezone(BJT_TZ)
+    target_bjt = datetime.combine(dt_bjt.date(), time(9, 0, 0), tzinfo=BJT_TZ)
+    if dt_bjt >= target_bjt:
+        target_bjt = datetime.combine(dt_bjt.date() + timedelta(days=1), time(9, 0, 0), tzinfo=BJT_TZ)
+    return target_bjt.astimezone(UTC_TZ)
+
+
+def next_0900_bjt_iso(now_utc: datetime | None = None) -> str:
+    return next_0900_bjt_utc(now_utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def last_passed_0900_bjt_utc(now_utc: datetime | None = None) -> datetime:
+    """Return the most recent 09:00:00 Beijing Time (`UTC+8`) at or before `now_utc` as aware UTC datetime."""
+    base_utc = parse_iso_to_utc(now_utc) if now_utc is not None else datetime.now(UTC_TZ)
+    dt_bjt = base_utc.astimezone(BJT_TZ)
+    slot_bjt = datetime.combine(dt_bjt.date(), time(9, 0, 0), tzinfo=BJT_TZ)
+    if dt_bjt < slot_bjt:
+        slot_bjt = datetime.combine(dt_bjt.date() - timedelta(days=1), time(9, 0, 0), tzinfo=BJT_TZ)
+    return slot_bjt.astimezone(UTC_TZ)
+
+
+def format_bjt_0900_slot_cn(target_utc_iso: str | None = None, now_utc: datetime | None = None) -> str:
+    """Format a 09:00 BJT target timestamp cleanly as '今日 09:00（北京时间 MM-DD 09:00）' or '明日 09:00（北京时间 MM-DD 09:00）'."""
+    cur_bjt = bjt_now(now_utc)
+    tgt_utc = parse_iso_to_utc(target_utc_iso) if target_utc_iso else next_0900_bjt_utc(now_utc)
+    tgt_bjt = tgt_utc.astimezone(BJT_TZ)
+    mmdd = tgt_bjt.strftime("%m-%d %H:%M")
+    delta_days = (tgt_bjt.date() - cur_bjt.date()).days
+    if delta_days == 0:
+        return f"今日 {tgt_bjt.strftime('%H:%M')}（北京时间 {mmdd}）"
+    if delta_days == 1:
+        return f"明日 {tgt_bjt.strftime('%H:%M')}（北京时间 {mmdd}）"
+    return f"北京时间 {mmdd}"
+
+
 def today_pt_str(now_utc: datetime | None = None) -> str:
     return pt_now(now_utc).strftime("%Y-%m-%d")
+
+
+def expand_store_daily_end_date(
+    end_date_pt: str | None,
+    store_timezone: str | None,
+    *,
+    now_utc: datetime | None = None,
+) -> str | None:
+    """Align WordPress `daily_rows` upper date bound when a store records daily keys in an eastern timezone
+    (e.g. `Asia/Shanghai`, UTC+8 = +16h ahead of canonical `UTC-8`).
+    Between `00:00 BJT` and `15:59 BJT` (`08:00~23:59 PT`), WordPress already stamps live visitors with
+    `store_today = pt_today + 1 day`, even though 100% of those visitors belong to `pt_today`.
+    Whenever `end_date_pt` covers `pt_today` (`end_date_pt >= pt_today`) and `store_today > pt_today`,
+    extend the upper bound to `max(end_date_pt, store_today)` so live daytime/evening traffic is never chopped off.
+    """
+    if not end_date_pt:
+        return None
+    end_norm = str(end_date_pt)[:10]
+    pt_today = today_pt_str(now_utc)
+    if end_norm < pt_today:
+        return end_norm
+    tz_name = str(store_timezone or "").strip()
+    if not tz_name:
+        return end_norm
+    cur_utc = now_utc.astimezone(UTC_TZ) if (now_utc and now_utc.tzinfo) else (now_utc.replace(tzinfo=UTC_TZ) if now_utc else datetime.now(UTC_TZ))
+    store_today = cur_utc.astimezone(safe_zoneinfo(tz_name, fallback=PT_TZ_NAME)).strftime("%Y-%m-%d")
+    return max(end_norm, store_today)
 
 
 def pt_date_range(days: int, now_utc: datetime | None = None) -> tuple[str, str]:
@@ -210,17 +283,70 @@ def get_dual_clock_status(now_utc: datetime | None = None) -> dict[str, Any]:
         },
     ]
 
+    # Multi-timezone live display matrix for active target markets (display-only; settlement stays locked to fixed UTC-8)
+    tz_defs = [
+        ("BJT", "北京", "Asia/Shanghai", 8, False),
+        ("PT", "美西", "America/Los_Angeles", -8, True),
+        ("MT", "美山", "America/Denver", -7, True),
+        ("CT", "美中", "America/Chicago", -6, True),
+        ("ET", "美东", "America/New_York", -5, True),
+        ("PR", "波多黎各", "America/Puerto_Rico", -4, False),
+    ]
+
+    def _buyer_phase_cn(hour: int) -> str:
+        if 0 <= hour < 6:
+            return "深夜休息"
+        if 6 <= hour < 9:
+            return "清晨刚醒"
+        if 9 <= hour < 17:
+            return "日间活跃"
+        if 17 <= hour < 22:
+            return "晚间黄金转化期"
+        return "夜间放缓"
+
+    market_zones: list[dict[str, Any]] = []
+    for code, label_cn, iana_name, std_off_h, _supports_dst in tz_defs:
+        try:
+            zi = ZoneInfo(iana_name)
+            dt_z = base_utc.astimezone(zi)
+            off_td = dt_z.utcoffset() or timedelta(hours=std_off_h)
+            dst_td = dt_z.dst() or timedelta(0)
+            off_h = int(round(off_td.total_seconds() / 3600.0))
+            is_dst_z = dst_td.total_seconds() != 0
+        except Exception:
+            dt_z = base_utc.astimezone(timezone(timedelta(hours=std_off_h)))
+            off_h = std_off_h
+            is_dst_z = False
+        off_str = f"UTC{off_h:+d}"
+        market_zones.append(
+            {
+                "code": code,
+                "label_cn": label_cn,
+                "iana": iana_name,
+                "date": dt_z.strftime("%Y-%m-%d"),
+                "time": dt_z.strftime("%H:%M:%S"),
+                "hhmm": dt_z.strftime("%H:%M"),
+                "utc_offset_hours": off_h,
+                "utc_offset_label": off_str,
+                "is_dst": is_dst_z,
+                "dst_label_cn": "夏令时" if is_dst_z else ("全年恒定" if not _supports_dst else "冬令时"),
+                "buyer_phase_cn": "国内作业时段" if code == "BJT" else _buyer_phase_cn(dt_z.hour),
+            }
+        )
+
     return {
         "canonical_timezone": PT_TZ_NAME,
         "pt_tz_abbr": "UTC-8",
         "is_dst": False,
         "pt_utc_offset_hours": -8,
+        "utc_epoch_ms": int(base_utc.timestamp() * 1000),
         "pt_date": dt_pt.strftime("%Y-%m-%d"),
         "pt_time": dt_pt.strftime("%H:%M:%S"),
         "pt_display": dt_pt.strftime("%m-%d %H:%M 美西(UTC-8)"),
         "bjt_date": dt_bjt.strftime("%Y-%m-%d"),
         "bjt_time": dt_bjt.strftime("%H:%M:%S"),
         "bjt_display": dt_bjt.strftime("%m-%d %H:%M 北京"),
+        "market_zones": market_zones,
         "seconds_to_pt_cutoff": secs_left,
         "cutoff_countdown_cn": f"距 16:00 固定日切 {hrs_left}h {mins_left:02d}m",
         "cutoff_bjt_time": "16:00",

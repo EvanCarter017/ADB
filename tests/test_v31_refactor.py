@@ -212,7 +212,9 @@ def test_v31_3_buyer_cockpit_and_strict_403_isolation(v31_env):
     cp = gh.get("/api/me/cockpit?range=7d_pt").json()
     for sec in ("header", "kpis", "cpa_trend", "four_step_funnel", "active_campaign_actions", "periodic_reports"):
         assert sec in cp, f"Missing cockpit section: {sec}"
-    assert len(cp["kpis"]) == 4
+    assert len(cp["kpis"]) == 5
+    kpi_keys = [k["key"] for k in cp["kpis"]]
+    assert "gross_sales" in kpi_keys and "roi" in kpi_keys and "growth_score" not in kpi_keys
     assert len(cp["four_step_funnel"]) == 4
     assert cp["header"]["user_id"] == "u_gh"
 
@@ -259,7 +261,7 @@ def test_v31_4_dual_stream_weekly_report_backfill_and_fulfillment(v31_env):
     ).encode("utf-8")
     r_up = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_-_2", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("tue_w42.csv", tue_csv, "text/csv")},
     )
     assert r_up.status_code == 200
@@ -428,7 +430,8 @@ def test_v31_6_evidence_trace_creative_lab_and_contextual_growth(v31_env):
     ).json()
     assert lab1["ok"] is True and lab1["quota_consumed"] == 0
     assert len(lab1["result"]["copy_prescriptions"]) == 3
-    assert len(lab1["result"]["peer_benchmarks"]) >= 1
+    # V4 On-Demand Peer Selection: ZERO automatic peer benchmarks when buyer did not manually select favorites/folder
+    assert len(lab1["result"]["peer_benchmarks"]) == 0
     assert lab1["evidence_trace"]["summary_reason_cn"]
 
     lab2 = gh.post(
@@ -667,10 +670,21 @@ def test_v31_8_retired_adlib_endpoints_404_and_intel_peer_comparison(v31_env):
         r = admin.get(ep) if method == "GET" else admin.post(ep, json={})
         assert r.status_code == 404, f"Expected 404 on retired {method} {ep}, got {r.status_code}"
 
-    # Seeded `intel_creatives` Creative Lab peer comparison & dynamic SKU peer heat work cleanly without legacy AdLib engine
+    # Seeded `intel_creatives` Creative Lab peer comparison works cleanly when manually starred & selected (V4 On-Demand)
+    vault = gh.get("/api/adlib/curated-vault").json()["items"]
+    assert len(vault) >= 3
+    picked_ids = []
+    for item in vault[:3]:
+        assert gh.post("/api/adlib/favorites/save", json={"id": item["id"], "folder": "测试比对夹"}).status_code == 200
+        picked_ids.append(item["id"])
     lab = gh.post(
         "/api/creative-lab/analyze",
-        data={"scene_mode": "PRE_LAUNCH_DRAFT", "site_id": "s0008", "primary_text": "RT40 & CGL10 10-vial kits >=99% HPLC COA"},
+        data={
+            "scene_mode": "PRE_LAUNCH_DRAFT",
+            "site_id": "s0008",
+            "selected_folder_name": "测试比对夹",
+            "primary_text": "RT40 & CGL10 10-vial kits >=99% HPLC COA",
+        },
         files={"file": ("draft_peer.png", _make_png(29), "image/png")},
     ).json()
     peers = lab["result"]["peer_benchmarks"]
@@ -709,7 +723,8 @@ def test_v31_10_zero_touch_auto_reports_and_auto_memory_archiving(v31_env):
         "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Country,Amount spent (USD),Impressions,Link clicks,Landing page views,Purchases\n"
         "2026-10-06,2026-10-06,AK_US_CBO_1006,ad_ak_01,AK_US_LinkCard_1006,US,68.00,800,30,26,0\n"
     ).encode("utf-8")
-    assert ak.post("/api/csv/upload", data={"site_id": s_new, "snapshot_kind": "DAILY_CANONICAL"}, files={"file": ("ak_1006.csv", csv_ak, "text/csv")}).status_code == 200
+    assert ak.post("/api/ad-accounts/AK_ACC_01/status", json={"site_id": s_new, "account_status": "ACTIVE"}).status_code == 200
+    assert ak.post("/api/csv/upload", data={"site_id": s_new, "ad_account_id": "AK_ACC_01", "snapshot_kind": "DAILY_CANONICAL"}, files={"file": ("ak_1006.csv", csv_ak, "text/csv")}).status_code == 200
 
     rpts_after_csv = ak.get("/api/reports/list").json()["reports"]
     assert any(r["report_type"] == "DAILY" and r["period_key"] == "2026-10-06" for r in rpts_after_csv)
@@ -771,7 +786,7 @@ def test_v31_11_standup_radar_playbook_crud_and_zero_jargon_closed_loop(v31_env)
         "2026-11-19,2026-11-19,GH_US_TEST_1119,ad_bleed_99,GH_Wild_Bleeder_Ad,ACTIVE,US,68.00,1200,20,10,0\n"
     ).encode("utf-8")
     gh = _login(app, "GH", "buyer123")
-    assert gh.post("/api/csv/upload", data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"}, files={"file": ("bleed.csv", bad_csv, "text/csv")}).status_code == 200
+    assert gh.post("/api/csv/upload", data={"site_id": "s0008", "ad_account_id": "FS_-_2", "snapshot_kind": "DAILY_CANONICAL"}, files={"file": ("bleed.csv", bad_csv, "text/csv")}).status_code == 200
 
     wb = admin.get("/api/workbench").json()
     radar = wb["standup_radar"]

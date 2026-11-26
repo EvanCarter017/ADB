@@ -49,6 +49,7 @@ ROUTE_OPTIONS = "/peptide/v1/adbrain/options"
 ROUTE_ISSUE = "/peptide/v1/adbrain/creatives/issue"
 ROUTE_UPDATE_LANDING = "/peptide/v1/adbrain/creatives/update-landing"
 ROUTE_RELINK_AD = "/peptide/v1/adbrain/creatives/relink-ad"
+ROUTE_DELETE = "/peptide/v1/adbrain/creatives/delete"
 ROUTE_PULL = "/peptide/v1/adbrain/pull"
 
 PULL_TIMEOUT_SECONDS = 120.0
@@ -80,20 +81,32 @@ BRIDGE_ERROR_HINTS_CN: dict[str, str] = {
     "range_too_long": "单次 pull 日期跨度超过 62 天上限，请按周或分段拉取",
     "bad_mode": "归因模式 mode 仅支持 last 或 first",
     "creative_not_found": "独立站不存在该素材编号",
+    "creative_in_use": "该素材链接已有访客、花费或绑定广告，无法直接删除（请改用归档，保留全部历史数据）",
+    "bad_if_in_use": "参数 if_in_use 仅支持 archive（默认，已有数据时改为归档）或 fail（已有数据时返回 409）",
     "in_progress": "同一幂等键的请求正在处理中，请稍后重试",
     "issue_failed": "独立站内部发号失败，可稍后重试",
     "relink_failed": "独立站内部广告归位失败，可稍后重试",
+    "delete_failed": "独立站内部删除/归档写库失败，可稍后重试",
 }
 
 
 class StoreBridgeError(RuntimeError):
     """Explicit bridge error raised for online sites — never silently falls back to local mock numbering."""
 
-    def __init__(self, message: str, *, status_code: int = 502, route_path: str = "", error_code: str = ""):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 502,
+        route_path: str = "",
+        error_code: str = "",
+        reason: str = "",
+    ):
         super().__init__(message)
         self.status_code = status_code
         self.route_path = route_path
         self.error_code = error_code
+        self.reason = reason
 
 
 def validate_lp_ver(lp_ver: str | None) -> str:
@@ -340,7 +353,41 @@ def _extract_error_info(resp: httpx.Response) -> tuple[str, str, bool]:
 
 _OPTIONS_CACHE_LOCK = threading.Lock()
 _OPTIONS_TTL_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_OPTIONS_BG_INFLIGHT: set[tuple[str, str, str]] = set()
 _OPTIONS_TTL_SEC = 300.0
+_OPTIONS_DISK_STALE_SEC = 86400.0
+
+
+def _read_disk_options_cache(data_dir: Path, disk_key: str) -> tuple[float, dict[str, Any]] | None:
+    p = data_dir / "bridge_options_cache.json"
+    if not p.exists():
+        return None
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        ent = raw.get(disk_key) if isinstance(raw, dict) else None
+        if isinstance(ent, dict) and isinstance(ent.get("data"), dict):
+            return float(ent.get("saved_epoch") or 0.0), dict(ent["data"])
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def _write_disk_options_cache(data_dir: Path, disk_key: str, norm_data: dict[str, Any]) -> None:
+    p = data_dir / "bridge_options_cache.json"
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        existing: dict[str, Any] = {}
+        if p.exists():
+            try:
+                loaded = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (ValueError, OSError):
+                existing = {}
+        existing[disk_key] = {"saved_epoch": time.time(), "data": norm_data}
+        p.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
 
 
 class StoreLinkAPIClient:
@@ -398,8 +445,10 @@ class StoreLinkAPIClient:
             old_unreg = alerts.get("unregistered_ads") or []
             new_unreg = [x for x in old_unreg if str((x or {}).get("ad_id") or "") not in ad_ids]
             if len(new_unreg) != len(old_unreg):
+                from ..ingestors.store_sync import enrich_site_bridge_alerts
+
                 alerts["unregistered_ads"] = new_unreg
-                alerts["unreg_ads_count"] = len(new_unreg)
+                alerts = enrich_site_bridge_alerts(self.con, site_id, alerts)
                 self.con.execute(
                     "UPDATE sites SET bridge_alerts_json = ? WHERE site_id = ?",
                     (json.dumps(alerts, ensure_ascii=False), site_id),
@@ -476,11 +525,22 @@ class StoreLinkAPIClient:
         resp: httpx.Response | None = None
         latency_ms = 1
 
-        # Handle `409 in_progress` idempotency lock with up to 2 short retries using fresh nonces
+        # Handle transient cross-border TLS/TCP handshake drops (`ConnectError` / `RemoteProtocolError` / `ReadError`)
+        # and `409 in_progress` idempotency locks with up to 2 short retries using fresh nonces
+        is_get = method.upper() == "GET"
         for attempt in range(3):
             t0 = time.perf_counter()
             try:
                 resp, latency_ms = _send_signed_once(active_url)
+            except httpx.ConnectTimeout as exc:
+                if attempt < 2:
+                    time.sleep(0.35 * (attempt + 1))
+                    continue
+                latency_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+                msg = f"独立站双桥接口连接超时（{clean_route}，耗时 {latency_ms}ms）：请检查跨境网络或稍后重试"
+                if record_telemetry:
+                    self._record_bridge_telemetry(sid, status="ERROR", latency_ms=latency_ms, error_msg=msg)
+                raise StoreBridgeError(msg, status_code=504, route_path=clean_route, error_code="timeout") from exc
             except httpx.TimeoutException as exc:
                 latency_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
                 msg = f"独立站双桥接口请求超时（{clean_route}，耗时 {latency_ms}ms）：区间较长时建议按周分段拉取并检查独立站防火墙放行"
@@ -488,6 +548,14 @@ class StoreLinkAPIClient:
                     self._record_bridge_telemetry(sid, status="ERROR", latency_ms=latency_ms, error_msg=msg)
                 raise StoreBridgeError(msg, status_code=504, route_path=clean_route, error_code="timeout") from exc
             except httpx.HTTPError as exc:
+                # `ConnectError` fails during TCP/TLS handshake before any request bytes reach WP (safe for GET & POST);
+                # `RemoteProtocolError` / `ReadError` are safe to retry for idempotent GET requests.
+                retryable_net = isinstance(exc, httpx.ConnectError) or (
+                    is_get and isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError))
+                )
+                if retryable_net and attempt < 2:
+                    time.sleep(0.35 * (attempt + 1))
+                    continue
                 latency_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
                 msg = f"独立站双桥连接失败（{clean_route}）：{exc.__class__.__name__}"
                 if record_telemetry:
@@ -503,14 +571,24 @@ class StoreLinkAPIClient:
                     active_url = fallback_url
                     continue
 
+            # Retry HTTP 409 ONLY for `in_progress` idempotency locks — NEVER retry `creative_in_use`!
             if resp.status_code == 409 and attempt < 2:
-                time.sleep(0.8 * (attempt + 1))
-                continue
+                _, err_code_409, _ = _extract_error_info(resp)
+                if err_code_409 in ("in_progress", ""):
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
             break
 
         assert resp is not None
         if resp.status_code >= 400:
             detail, err_code, _ = _extract_error_info(resp)
+            err_reason = ""
+            try:
+                j_err = resp.json()
+                if isinstance(j_err, dict):
+                    err_reason = str(j_err.get("reason") or "").strip()
+            except Exception:
+                pass
             if resp.status_code == 503 or err_code == "bridge_not_configured":
                 msg = f"独立站双桥未开启（{clean_route}，{detail}）"
                 out_status = 503
@@ -522,7 +600,13 @@ class StoreLinkAPIClient:
                 out_status = 502 if resp.status_code >= 500 else resp.status_code
             if record_telemetry:
                 self._record_bridge_telemetry(sid, status="ERROR", latency_ms=latency_ms, error_msg=msg)
-            raise StoreBridgeError(msg, status_code=out_status, route_path=clean_route, error_code=err_code)
+            raise StoreBridgeError(
+                msg,
+                status_code=out_status,
+                route_path=clean_route,
+                error_code=err_code,
+                reason=err_reason,
+            )
 
         try:
             body = resp.json()
@@ -534,12 +618,19 @@ class StoreLinkAPIClient:
 
         if isinstance(body, dict) and body.get("ok") is False:
             err_code = str(body.get("code") or "bridge_error").strip()
+            err_reason = str(body.get("reason") or "").strip()
             raw_msg = str(body.get("message") or "").strip()
             hint = BRIDGE_ERROR_HINTS_CN.get(err_code, raw_msg or "独立站返回失败")
             msg = f"独立站双桥返回失败（{clean_route}，[{err_code}] {hint}）"
             if record_telemetry:
                 self._record_bridge_telemetry(sid, status="ERROR", latency_ms=latency_ms, error_msg=msg)
-            raise StoreBridgeError(msg, status_code=400, route_path=clean_route, error_code=err_code)
+            raise StoreBridgeError(
+                msg,
+                status_code=409 if err_code == "creative_in_use" else 400,
+                route_path=clean_route,
+                error_code=err_code,
+                reason=err_reason,
+            )
 
         data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else body
         if not isinstance(data, dict):
@@ -782,21 +873,83 @@ class StoreLinkAPIClient:
         }
 
     # 1. GET /peptide/v1/adbrain/options
+    def _spawn_bg_options_refresh(self, site: dict[str, Any], cache_key: tuple[str, str, str], disk_key: str) -> None:
+        with _OPTIONS_CACHE_LOCK:
+            if cache_key in _OPTIONS_BG_INFLIGHT:
+                return
+            _OPTIONS_BG_INFLIGHT.add(cache_key)
+        site_snap = dict(site)
+        settings_ref = self.settings
+
+        def _bg():
+            from ..db.schema import connect_db
+
+            wcon = None
+            try:
+                wcon = connect_db(settings_ref.db_path)
+                cli = StoreLinkAPIClient(settings_ref, wcon)
+                data, _ = cli._request_live_bridge(site_snap, "GET", ROUTE_OPTIONS, record_telemetry=False)
+                norm = cli._normalize_live_options(site_snap, data)
+                with _OPTIONS_CACHE_LOCK:
+                    _OPTIONS_TTL_CACHE[cache_key] = (time.monotonic(), dict(norm))
+                _write_disk_options_cache(settings_ref.data_dir, disk_key, norm)
+            except Exception:
+                pass
+            finally:
+                if wcon is not None:
+                    try:
+                        wcon.close()
+                    except Exception:
+                        pass
+                with _OPTIONS_CACHE_LOCK:
+                    _OPTIONS_BG_INFLIGHT.discard(cache_key)
+
+        threading.Thread(target=_bg, daemon=True, name=f"wp-opts-{site_snap.get('site_id', 'x')}").start()
+
     def get_link_options(self, site_id: str, *, use_cache: bool = False) -> dict[str, Any]:
         site = self.reg.get_site(site_id)
         if not site:
             raise ValueError(f"未知站点: {site_id}")
         if not self._is_mock_for_site(site):
-            cache_key = (str(self.settings.db_path), str(site_id), str(site.get("store_api_base_url") or ""))
+            base_u = str(site.get("store_api_base_url") or "")
+            cache_key = (str(self.settings.db_path), str(site_id), base_u)
+            disk_key = f"{site_id}::{base_u}"
+            stale_hit = None
             if use_cache:
                 with _OPTIONS_CACHE_LOCK:
                     hit = _OPTIONS_TTL_CACHE.get(cache_key)
-                    if hit and (time.monotonic() - hit[0]) < _OPTIONS_TTL_SEC:
-                        return dict(hit[1])
-            data, _ = self._request_live_bridge(site, "GET", ROUTE_OPTIONS, record_telemetry=False)
+                    if hit:
+                        age = time.monotonic() - hit[0]
+                        if age < _OPTIONS_TTL_SEC:
+                            return dict(hit[1])
+                        if age < 21600.0:
+                            stale_hit = dict(hit[1])
+                if stale_hit is not None:
+                    self._spawn_bg_options_refresh(site, cache_key, disk_key)
+                    return stale_hit
+                disk_hit = _read_disk_options_cache(self.settings.data_dir, disk_key)
+                if disk_hit is not None:
+                    saved_ep, saved_data = disk_hit
+                    disk_age = max(0.0, time.time() - saved_ep)
+                    if disk_age < _OPTIONS_DISK_STALE_SEC:
+                        with _OPTIONS_CACHE_LOCK:
+                            _OPTIONS_TTL_CACHE[cache_key] = (
+                                time.monotonic() - min(disk_age, _OPTIONS_TTL_SEC),
+                                dict(saved_data),
+                            )
+                        if disk_age >= _OPTIONS_TTL_SEC:
+                            self._spawn_bg_options_refresh(site, cache_key, disk_key)
+                        return dict(saved_data)
+            try:
+                data, _ = self._request_live_bridge(site, "GET", ROUTE_OPTIONS, record_telemetry=False)
+            except StoreBridgeError:
+                if use_cache and stale_hit is not None:
+                    return stale_hit
+                raise
             norm = self._normalize_live_options(site, data)
             with _OPTIONS_CACHE_LOCK:
                 _OPTIONS_TTL_CACHE[cache_key] = (time.monotonic(), dict(norm))
+            _write_disk_options_cache(self.settings.data_dir, disk_key, norm)
             return norm
         return self._default_mock_options(site)
 
@@ -1212,7 +1365,333 @@ class StoreLinkAPIClient:
             "reconciliation": rec,
         }
 
-    # 5. GET /peptide/v1/adbrain/pull?from=...&to=...&mode=last
+    # 5. POST /peptide/v1/adbrain/creatives/delete
+    def _apply_local_creative_deleted(self, gid: str, file_path: str | None = None) -> dict[str, int]:
+        """Purge all in-site associations for `gid`, clear image dedup fingerprints & local file,
+        and keep a lightweight `deleted_by_user` tombstone in `creatives_vault` so future WP store sync
+        cannot resurrect the link while it disappears completely from active & archived UI lists.
+        """
+        counts: dict[str, int] = {}
+        counts["reclaimed_ads"] = self.con.execute(
+            "DELETE FROM store_reclaimed_ads_map WHERE global_cr_id = ?",
+            (gid,),
+        ).rowcount
+        counts["winner_slots"] = self.con.execute(
+            "DELETE FROM site_winner_staging_slots WHERE global_cr_id = ?",
+            (gid,),
+        ).rowcount
+        counts["ad_snapshots_detached"] = self.con.execute(
+            "UPDATE ad_insights_snapshots SET global_cr_id = NULL WHERE global_cr_id = ?",
+            (gid,),
+        ).rowcount
+        counts["visitors_detached"] = self.con.execute(
+            "UPDATE visitor_profiles_14d SET global_cr_id = NULL, store_cr_code = NULL WHERE global_cr_id = ?",
+            (gid,),
+        ).rowcount
+        counts["orders_detached"] = self.con.execute(
+            "UPDATE unified_orders SET attributed_cr_id = NULL WHERE attributed_cr_id = ?",
+            (gid,),
+        ).rowcount
+        counts["wa_inquiries_detached"] = self.con.execute(
+            "UPDATE whatsapp_inquiries_ledger SET global_cr_id = NULL WHERE global_cr_id = ?",
+            (gid,),
+        ).rowcount
+        lab_a = self.con.execute(
+            "UPDATE creative_lab_analyses SET spawned_global_cr_id = NULL WHERE spawned_global_cr_id = ?",
+            (gid,),
+        ).rowcount
+        lab_b = self.con.execute(
+            "UPDATE creative_lab_analyses SET source_cr_id = NULL WHERE source_cr_id = ?",
+            (gid,),
+        ).rowcount
+        counts["lab_refs_detached"] = lab_a + lab_b
+        counts["prescriptions_detached"] = self.con.execute(
+            "UPDATE creative_prescriptions_log SET adopted_global_cr_id = NULL WHERE adopted_global_cr_id = ?",
+            (gid,),
+        ).rowcount
+        counts["cases_detached"] = self.con.execute(
+            "UPDATE contrastive_case_vault SET source_cr_id = NULL WHERE source_cr_id = ?",
+            (gid,),
+        ).rowcount
+
+        self.con.execute(
+            """
+            UPDATE creatives_vault
+            SET lifecycle_state = 'LEGACY_ARCHIVED',
+                links_vault_archived = 1,
+                tracking_url = NULL,
+                thumb_url = NULL,
+                file_path = 'deleted_by_user',
+                file_md5 = ?,
+                image_phash = NULL,
+                center_crop_dhash = NULL,
+                flipped_phash = NULL,
+                store_visitors_cnt = 0,
+                store_valid_visitors_cnt = 0,
+                store_orders_cnt = 0,
+                store_spend_usd = 0.0,
+                wa_high_intent_leads = 0,
+                ai_audit_json = NULL,
+                suggested_ad_name = NULL,
+                store_remark = NULL,
+                url_needs_meta_sync = 0
+            WHERE global_cr_id = ?
+            """,
+            (f"deleted_{gid}", gid),
+        )
+        self.con.commit()
+        fp_clean = str(file_path or "").strip()
+        if fp_clean and fp_clean not in ("imported_from_csv", "cleared_legacy_image", "deleted_by_user", "store_catalog"):
+            ref_cnt = self.con.execute(
+                "SELECT COUNT(*) AS n FROM creatives_vault WHERE file_path = ? AND global_cr_id != ?",
+                (fp_clean, gid),
+            ).fetchone()
+            if not ref_cnt or int(ref_cnt["n"] or 0) == 0:
+                try:
+                    p_obj = Path(fp_clean)
+                    if not p_obj.is_absolute():
+                        p_obj = (self.settings.root_dir / fp_clean).resolve()
+                    uploads_root = self.settings.uploads_dir.resolve()
+                    if p_obj.exists() and p_obj.is_file() and (uploads_root in p_obj.parents):
+                        p_obj.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        return counts
+
+    def _apply_local_creative_archived(self, gid: str) -> None:
+        """Lossless UI archive: hides from link list while preserving lifecycle_state, tracking_url, orders, visitors & sync."""
+        self.con.execute(
+            "UPDATE creatives_vault SET links_vault_archived = 1 WHERE global_cr_id = ?",
+            (gid,),
+        )
+        self.con.commit()
+
+    def _delete_result_note_cn(self, code: str, result: str, reason: str) -> str:
+        reason_cn = (
+            "已有访客或花费数据"
+            if reason == "has_data"
+            else ("已被 Meta 广告引用" if reason == "used_by_ads" else "已有历史数据")
+        )
+        if result == "deleted":
+            return f"已在独立站永久删除未使用的链接 {code}（编号作废，本地图片指纹已同步清理；如曾建过 Meta 广告请同步在 Meta 关停）"
+        if result == "already_deleted":
+            return f"{code} 此前已在独立站删除，本地已同步清理"
+        if result == "archived":
+            return f"{code} {reason_cn}，不能硬删，已在独立站与本地同步改为「归档」（历史访客、订单、花费照常保留；不会自动停掉 Meta 广告）"
+        if result == "already_archived":
+            return f"{code} 此前已在独立站归档（{reason_cn}），本地已同步归档隐藏"
+        return f"已完成 {code} 的清理操作（{result}）"
+
+    def delete_creative_link(
+        self,
+        site_id: str,
+        cr_code: str,
+        *,
+        if_in_use: str = "archive",
+    ) -> dict[str, Any]:
+        """Call §5 `POST /peptide/v1/adbrain/creatives/delete` (idempotent, no idempotency_key required).
+
+        - Unused creative -> store returns `deleted` -> permanently voids code & clears local hashes/file.
+        - In-use creative -> store returns `archived` (when `if_in_use='archive'`) -> lossless local archive only,
+          preserving all visitors, orders, spend, horse-race scoring & sync; or raises 409 `creative_in_use`
+          (when `if_in_use='fail'`).
+        - Pre-deployment graceful fallback: if live store has not yet deployed `creatives/delete` (`404 rest_no_route`),
+          `if_in_use='archive'` falls back to lossless local archive (`remote_supported=False`), while `if_in_use='fail'`
+          raises 501 `route_not_deployed`.
+        """
+        site = self.reg.get_site(site_id)
+        if not site:
+            raise ValueError(f"未知站点: {site_id}")
+        mode_in_use = str(if_in_use or "archive").strip().lower()
+        if mode_in_use not in ("archive", "fail"):
+            raise ValueError("参数 if_in_use 仅支持 archive 或 fail")
+        code_up = str(cr_code or "").strip().upper()
+        if not code_up:
+            raise ValueError("请提供要删除的素材编号 code")
+
+        row = self.con.execute(
+            """
+            SELECT global_cr_id, site_id, store_cr_code, file_path, lifecycle_state,
+                   COALESCE(links_vault_archived, 0) AS links_vault_archived,
+                   COALESCE(store_visitors_cnt, 0) AS store_visitors_cnt,
+                   COALESCE(store_orders_cnt, 0) AS store_orders_cnt,
+                   COALESCE(store_spend_usd, 0.0) AS store_spend_usd
+            FROM creatives_vault
+            WHERE site_id = ? AND (UPPER(COALESCE(store_cr_code, '')) = ? OR global_cr_id = ?)
+            LIMIT 1
+            """,
+            (site_id, code_up, f"{site_id}_{code_up}"),
+        ).fetchone()
+        gid = str(row["global_cr_id"]) if row else f"{site_id}_{code_up}"
+        real_code = str(row["store_cr_code"] or code_up) if row else code_up
+
+        if not self._is_mock_for_site(site):
+            wp_payload: dict[str, Any] = {"code": real_code, "if_in_use": mode_in_use}
+            try:
+                data, latency_ms = self._request_live_bridge(
+                    site,
+                    "POST",
+                    ROUTE_DELETE,
+                    json_payload=wp_payload,
+                    record_telemetry=True,
+                )
+            except StoreBridgeError as exc:
+                # 409 (`creative_in_use`) is an explicit live-store business decision -> NEVER degrade!
+                if exc.status_code == 409:
+                    raise
+                is_unrouted = exc.status_code == 404 and exc.error_code in ("rest_no_route", "")
+                if mode_in_use == "fail":
+                    if is_unrouted:
+                        raise StoreBridgeError(
+                            "独立站尚未上线删除接口（/peptide/v1/adbrain/creatives/delete），上线后即可执行严格删除",
+                            status_code=501,
+                            route_path=ROUTE_DELETE,
+                            error_code="route_not_deployed",
+                            reason="store_route_not_deployed",
+                        ) from exc
+                    raise
+                # Live-first degradation: when store delete API is not deployed / unreachable / errors out,
+                # degrade cleanly to purging ALL in-site associations & image dedup fingerprints in Ad Brain.
+                if not row:
+                    raise KeyError(f"未找到素材链接 {site_id}_{code_up}") from exc
+                purged_counts = self._apply_local_creative_deleted(gid, row["file_path"])
+                if is_unrouted:
+                    remote_reason_cn = "独立站尚未上线删除接口（creatives/delete）"
+                    degrade_reason = "store_route_not_deployed"
+                elif exc.status_code == 404 and exc.error_code == "creative_not_found":
+                    remote_reason_cn = "独立站未查到该编号（creative_not_found）"
+                    degrade_reason = "creative_not_found"
+                else:
+                    remote_reason_cn = f"独立站删除接口暂不可用（HTTP {exc.status_code}）"
+                    degrade_reason = exc.error_code or f"http_{exc.status_code}"
+                return {
+                    "ok": True,
+                    "mode": "LOCAL_PURGE_DEGRADED",
+                    "remote_supported": False,
+                    "site_id": site_id,
+                    "store_cr_code": real_code,
+                    "global_cr_id": gid,
+                    "result": "local_purged_degraded",
+                    "reason": degrade_reason,
+                    "links_vault_archived": True,
+                    "purged_associations": purged_counts,
+                    "note_cn": (
+                        f"{remote_reason_cn}，已降级清除 {real_code} 在本系统的全部关联与图片查重指纹"
+                        "（已从当前及归档列表彻底移除，后续同步不会复活）"
+                    ),
+                }
+
+            res_code = str(data.get("code") or real_code).strip().upper()
+            res_status = str(data.get("result") or "deleted").strip().lower()
+            reason = str(data.get("reason") or "").strip().lower()
+            if row:
+                if res_status in ("deleted", "already_deleted"):
+                    self._apply_local_creative_deleted(gid, row["file_path"])
+                else:
+                    self._apply_local_creative_archived(gid)
+            return {
+                "ok": True,
+                "mode": "LIVE_STORE_API",
+                "remote_supported": True,
+                "site_id": site_id,
+                "store_cr_code": res_code,
+                "global_cr_id": gid,
+                "result": res_status,
+                "reason": reason,
+                "latency_ms": latency_ms,
+                "links_vault_archived": True,
+                "note_cn": self._delete_result_note_cn(res_code, res_status, reason),
+            }
+
+        # Mock / local offline store simulation mirroring §5 contract identically
+        if not row:
+            raise StoreBridgeError(
+                f"未找到素材编号 {real_code}（creative_not_found）",
+                status_code=404,
+                route_path=ROUTE_DELETE,
+                error_code="creative_not_found",
+            )
+        if str(row["lifecycle_state"] or "").upper() == "LEGACY_ARCHIVED" and str(row["file_path"] or "") == "deleted_by_user":
+            return {
+                "ok": True,
+                "mode": "MOCK_STORE_ISSUER",
+                "remote_supported": True,
+                "site_id": site_id,
+                "store_cr_code": real_code,
+                "global_cr_id": gid,
+                "result": "already_deleted",
+                "reason": "",
+                "links_vault_archived": True,
+                "note_cn": self._delete_result_note_cn(real_code, "already_deleted", ""),
+            }
+
+        has_data = (
+            int(row["store_visitors_cnt"] or 0) > 0
+            or int(row["store_orders_cnt"] or 0) > 0
+            or float(row["store_spend_usd"] or 0.0) > 0.0
+        )
+        if not has_data:
+            snap_row = self.con.execute(
+                "SELECT 1 FROM ad_insights_snapshots WHERE global_cr_id = ? AND spend_usd > 0 LIMIT 1",
+                (gid,),
+            ).fetchone()
+            if snap_row:
+                has_data = True
+        used_by_ads = False
+        if not has_data:
+            ad_ref = self.con.execute(
+                """
+                SELECT 1 FROM ad_insights_snapshots WHERE global_cr_id = ? LIMIT 1
+                """,
+                (gid,),
+            ).fetchone()
+            recl_ref = self.con.execute(
+                "SELECT 1 FROM store_reclaimed_ads_map WHERE global_cr_id = ? LIMIT 1",
+                (gid,),
+            ).fetchone()
+            used_by_ads = bool(ad_ref or recl_ref)
+
+        if has_data or used_by_ads:
+            reason = "has_data" if has_data else "used_by_ads"
+            if mode_in_use == "fail":
+                raise StoreBridgeError(
+                    f"独立站双桥返回错误（{ROUTE_DELETE}，[creative_in_use] {BRIDGE_ERROR_HINTS_CN['creative_in_use']}）",
+                    status_code=409,
+                    route_path=ROUTE_DELETE,
+                    error_code="creative_in_use",
+                    reason=reason,
+                )
+            already_arch = bool(int(row["links_vault_archived"] or 0))
+            self._apply_local_creative_archived(gid)
+            res_status = "already_archived" if already_arch else "archived"
+            return {
+                "ok": True,
+                "mode": "MOCK_STORE_ISSUER",
+                "remote_supported": True,
+                "site_id": site_id,
+                "store_cr_code": real_code,
+                "global_cr_id": gid,
+                "result": res_status,
+                "reason": reason,
+                "links_vault_archived": True,
+                "note_cn": self._delete_result_note_cn(real_code, res_status, reason),
+            }
+
+        self._apply_local_creative_deleted(gid, row["file_path"])
+        return {
+            "ok": True,
+            "mode": "MOCK_STORE_ISSUER",
+            "remote_supported": True,
+            "site_id": site_id,
+            "store_cr_code": real_code,
+            "global_cr_id": gid,
+            "result": "deleted",
+            "reason": "",
+            "links_vault_archived": True,
+            "note_cn": self._delete_result_note_cn(real_code, "deleted", ""),
+        }
+
+    # 6. GET /peptide/v1/adbrain/pull?from=...&to=...&mode=last
     def pull_adbrain_bridge(
         self,
         site_id: str,

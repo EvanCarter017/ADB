@@ -279,7 +279,8 @@ def test_4_horse_race_ai_reuse_rbac_desensitized_gene_dispatch_and_parent_lineag
         "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Country,Amount spent (USD),Impressions,Link clicks,Landing page views,Checkouts initiated,Purchases\n"
         f"{old_day},{old_day},GH_US_ABO_Win,ad_win_77,GH_US_ABO_{seed_code}_SingleMedia,US,68.00,1800,36,32,3,2\n"
     ).encode("utf-8")
-    assert gh.post("/api/csv/upload", data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"}, files={"file": ("w.csv", csv_bytes, "text/csv")}).status_code == 200
+    assert gh.post("/api/ad-accounts/FS_REUSE_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
+    assert gh.post("/api/csv/upload", data={"site_id": "s0008", "ad_account_id": "FS_REUSE_01", "snapshot_kind": "DAILY_CANONICAL"}, files={"file": ("w.csv", csv_bytes, "text/csv")}).status_code == 200
 
     con = connect_db(app.state.settings.db_path)
     try:

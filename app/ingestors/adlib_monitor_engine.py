@@ -42,7 +42,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
-from ..config.dynamic_registry import utc_now_iso
+import mimetypes
+from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
 from ..engines.knowledge_calibrator import refresh_live_boosts_on_posteriors
 from ..settings import AppSettings
 from ..utils.image_hash import compute_bytes_md5_and_phash
@@ -239,15 +240,22 @@ def _pick_media_from_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
     pool = [*videos, *cards]
     v = next((x for x in pool if isinstance(x, dict) and (x.get("video_hd_url") or x.get("video_sd_url"))), None)
     imgs: list[str] = []
+    thumbs: list[str] = []
     for x in [*images, *cards]:
         if isinstance(x, dict):
-            u = str(x.get("original_image_url") or x.get("resized_image_url") or "").strip()
-            if u and u not in imgs:
-                imgs.append(u)
+            u_full = str(x.get("original_image_url") or x.get("resized_image_url") or "").strip()
+            u_thumb = str(x.get("resized_image_url") or x.get("original_image_url") or "").strip()
+            if u_full and u_full not in imgs:
+                imgs.append(u_full)
+            if u_thumb and u_thumb not in thumbs:
+                thumbs.append(u_thumb)
+    poster = str(v.get("video_preview_image_url") or "") if v else ""
+    primary_thumb = poster or (thumbs[0] if thumbs else (imgs[0] if imgs else ""))
     return {
         "video": str((v.get("video_hd_url") or v.get("video_sd_url")) if v else ""),
         "videoPreview": str((v.get("video_sd_url") or v.get("video_hd_url")) if v else ""),
-        "poster": str(v.get("video_preview_image_url") or "") if v else "",
+        "poster": poster,
+        "thumb": primary_thumb,
         "images": imgs,
     }
 
@@ -284,10 +292,59 @@ def _to_words(text: str) -> list[str]:
     return [w for w in re.split(r"[^a-zA-Z0-9\u4e00-\u9fff]+", (text or "").lower()) if w]
 
 
+_BEAUTY_NOISE_RE = re.compile(
+    r"\b(cerave|olay|neutrogena|loreal|l'oreal|skincare|skin\s*care|skin\s*barrier|serum|moisturizer|cleanser|"
+    r"shampoo|conditioner|hair\s*loss|thinning\s*hair|collagen\s*(?:powder|capsules|gummies|peptides?|brings)|"
+    r"multi\s*collagen|hyaluronic|retinol|niacinamide|wrinkle|anti[\s\-]?aging|pore\s*minimizer|face\s*mask|"
+    r"eye\s*cream|lip\s*balm|lip\s*gloss|lash\s*serum|sunscreen|spf\s*\d+|exfoliat|acne|dermatologist|"
+    r"k[\s\-]?beauty|korean\s*pore|cosmetic|makeup|foundation|mascara|softgels?|gummies|multivitamin|probiotic|"
+    r"biotin|saw\s*palmetto|pumpkin\s*seed|lovelyskin)\b",
+    re.IGNORECASE,
+)
+
+_PEPTIDE_KEEP_RE = re.compile(
+    r"\b(lyophilized|vial|vials|10[\s\-]?vial|research\s*peptide|research\s*compound|janoshik|hplc|"
+    r"batch\s*coa|certificate\s*of\s*analysis|retatrutide|tirzepatide|semaglutide|cagrilintide|"
+    r"bpc[\s\-]?157|tb[\s\-]?500|ghk[\s\-]?cu|mots[\s\-]?c|ss[\s\-]?31|ipamorelin|cjc[\s\-]?1295|"
+    r"tesamorelin|epitalon|nad\+?\s*(?:100|500|1000)|lipo[\s\-]?c|rt\d{2}|tr\d{2}|sm\d{2}|glp[\s\-]?[123]|"
+    r"reconstitution|bacteriostatic\s*water|peptide\s*factory|peptide\s*wholesale|peptide\s*supplier|certified[\s\-]?pep)\b",
+    re.IGNORECASE,
+)
+
+_RETAIL_NOISE_HOSTS = (
+    "amazon.", "target.", "iherb.", "sephora.", "kohls.", "walmart.", "ulta.", "lovelyskin.", "olay.", "cerave.",
+)
+
+
+def is_beauty_or_retail_noise(ad_norm: dict[str, Any]) -> bool:
+    """Detect cosmetic/skincare/oral-collagen/third-party retail ads that pollute broad `Peptides` searches."""
+    cards = ad_norm.get("cards") or []
+    blob = " ".join(
+        [
+            str(ad_norm.get("page") or ""),
+            str(ad_norm.get("host") or ""),
+            str(ad_norm.get("domain") or ""),
+            str(ad_norm.get("link") or ""),
+            str(ad_norm.get("title") or ""),
+            str(ad_norm.get("body") or ""),
+            str(ad_norm.get("linkDesc") or ""),
+            *(f"{c.get('title') or ''} {c.get('body') or ''} {c.get('desc') or ''}" for c in cards[:3] if isinstance(c, dict)),
+        ]
+    )
+    if _PEPTIDE_KEEP_RE.search(blob):
+        return False
+    host_low = f"{ad_norm.get('host') or ''} {ad_norm.get('link') or ''}".lower()
+    if any(h in host_low for h in _RETAIL_NOISE_HOSTS):
+        return True
+    if str(ad_norm.get("dest") or "").lower() == "platform":
+        return True
+    return bool(_BEAUTY_NOISE_RE.search(blob))
+
+
 def is_ad_relevant_to_keyword(ad_norm: dict[str, Any], keyword: str) -> bool:
-    """Ported v4 relevance filter: strips generic business fluff (`direct/source/factory/wholesale`)
-    and verifies core topic words appear in advertiser/domain or the visible top 150 words.
-    """
+    """Ported v4 relevance filter + strict beauty/skincare/oral-collagen noise rejection."""
+    if is_beauty_or_retail_noise(ad_norm):
+        return False
     words = _to_words(keyword)
     if len(words) < 2:
         return True
@@ -337,6 +394,37 @@ def is_ad_relevant_to_keyword(ad_norm: dict[str, Any], keyword: str) -> bool:
     return True
 
 
+_DPA_MACRO_RE = re.compile(r"\{\{\s*product\.[^}]+\}\}", re.IGNORECASE)
+
+
+def _is_pure_dpa_macro(text: str) -> bool:
+    """Return True if `text` consists solely of Meta DPA/Catalog template placeholders like `{{product.name}}`."""
+    s = str(text or "").strip()
+    if not s or "{{" not in s:
+        return False
+    rem = _DPA_MACRO_RE.sub("", s)
+    return not re.sub(r"[\s·\-|,.;:/()\[\]—–]+", "", rem)
+
+
+def _resolve_dpa_field(raw_val: str, norm_cards: list[dict[str, Any]], card_key: str, *, fallback: str = "") -> tuple[str, bool]:
+    """Resolve Meta DPA/DCO placeholders (`{{product.name}}`, `{{product.brand}}`, etc.) from rendered `cards[]`."""
+    val = str(raw_val or "").strip()
+    was_macro = bool(_DPA_MACRO_RE.search(val))
+    if val and not _is_pure_dpa_macro(val):
+        cleaned = _DPA_MACRO_RE.sub("", val).strip(" ·-|—")
+        return (cleaned or val), was_macro
+    for c in norm_cards:
+        cand = str(c.get(card_key) or "").strip()
+        if cand and not _is_pure_dpa_macro(cand):
+            cleaned = _DPA_MACRO_RE.sub("", cand).strip(" ·-|—")
+            if cleaned:
+                return cleaned, True
+    fb = str(fallback or "").strip()
+    if fb and not _is_pure_dpa_macro(fb):
+        return _DPA_MACRO_RE.sub("", fb).strip(" ·-|—"), True
+    return "", was_macro
+
+
 def normalize_sc_ad(ad: dict[str, Any], keyword: str = "", rank: int = 1, sort_by: str = "total_impressions") -> dict[str, Any]:
     """Normalize both `/search/ads` (`ad_archive_id`) and `/ad?id=` (`adArchiveID`) ScrapeCreators payloads."""
     s = ad.get("snapshot") if isinstance(ad.get("snapshot"), dict) else {}
@@ -353,10 +441,10 @@ def normalize_sc_ad(ad: dict[str, Any], keyword: str = "", rank: int = 1, sort_b
     media = _pick_media_from_snapshot(s)
     raw_cards = s.get("cards") if isinstance(s.get("cards"), list) else []
     body_obj = s.get("body")
-    body_txt = (
+    raw_body_txt = (
         str(body_obj.get("text") or "")
         if isinstance(body_obj, dict)
-        else (str(body_obj or "") or str((raw_cards[0].get("body") if raw_cards and isinstance(raw_cards[0], dict) else "") or ""))
+        else str(body_obj or "")
     )
     cta_txt = str(s.get("cta_text") or "")
     cta_type = str(s.get("cta_type") or "")
@@ -381,6 +469,13 @@ def normalize_sc_ad(ad: dict[str, Any], keyword: str = "", rank: int = 1, sort_b
                 "poster": str(c.get("video_preview_image_url") or ""),
             }
         )
+
+    raw_title_txt = str(s.get("title") or "")
+    raw_desc_txt = str(s.get("link_description") or "")
+    title_txt, title_was_dpa = _resolve_dpa_field(raw_title_txt, norm_cards, "title", fallback=raw_desc_txt)
+    body_txt, body_was_dpa = _resolve_dpa_field(raw_body_txt, norm_cards, "body", fallback="")
+    link_desc_txt, desc_was_dpa = _resolve_dpa_field(raw_desc_txt, norm_cards, "desc", fallback="")
+    is_dynamic_template = bool(title_was_dpa or body_was_dpa or desc_was_dpa)
 
     start_iso = datetime.fromtimestamp(start_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
     end_iso = "" if is_act or not raw_end else datetime.fromtimestamp(end_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
@@ -407,8 +502,9 @@ def normalize_sc_ad(ad: dict[str, Any], keyword: str = "", rank: int = 1, sort_b
         "pageLikes": int(s.get("page_like_count") or 0),
         "category": ", ".join(s.get("page_categories")) if isinstance(s.get("page_categories"), list) else str(s.get("page_categories") or ""),
         "platforms": list(ad.get("publisher_platform") or ad.get("publisherPlatform") or []),
-        "title": str(s.get("title") or (norm_cards[0]["title"] if norm_cards else "") or ""),
+        "title": title_txt,
         "body": body_txt,
+        "isDynamicTemplate": is_dynamic_template,
         "cta": cta_txt or (norm_cards[0]["cta"] if norm_cards else ""),
         "ctaType": cta_type,
         "link": link_url,
@@ -419,12 +515,13 @@ def normalize_sc_ad(ad: dict[str, Any], keyword: str = "", rank: int = 1, sort_b
         "libraryUrl": lib_url,
         "source_url": lib_url,
         "format": str(s.get("display_format") or ""),
-        "linkDesc": str(s.get("link_description") or ""),
+        "linkDesc": link_desc_txt,
         "cards": norm_cards,
         "type": "video" if media["video"] else ("image" if media["images"] else "other"),
         **media,
     }
-    out["isRelevant"] = is_ad_relevant_to_keyword(out, keyword) if keyword and keyword != "广告主全盘" else True
+    out["isBeautyNoise"] = is_beauty_or_retail_noise(out)
+    out["isRelevant"] = is_ad_relevant_to_keyword(out, keyword) if keyword and keyword != "广告主全盘" else (not out["isBeautyNoise"])
     return out
 
 
@@ -481,6 +578,125 @@ def _extract_direct_archive_id(raw_query: str) -> str | None:
     return None
 
 
+DEFAULT_ADLIB_HOT_KEYWORDS = [
+    "Peptides",
+    "Peptide Vials",
+    "Peptide distributor",
+    "Peptide Factory",
+]
+ADLIB_HOT_KEYWORDS_HYPERPARAM_KEY = "adlib_hot_keywords_json"
+ADMIN_ADLIB_SCOPE = "__ADMIN__"
+MAX_CUSTOM_HOT_KEYWORDS = 12
+
+
+def _norm_adlib_site_scope(site_id: str | None) -> str:
+    s = str(site_id or "").strip()
+    if not s or s.upper() in ("ADMIN", "__ADMIN__", "ALL"):
+        return ADMIN_ADLIB_SCOPE
+    return s
+
+
+def _hot_keywords_key(site_id: str | None) -> str:
+    return f"{ADLIB_HOT_KEYWORDS_HYPERPARAM_KEY}:{_norm_adlib_site_scope(site_id)}"
+
+
+def _normalize_hot_keywords_list(raw: Any) -> list[dict[str, Any]]:
+    default_lower = {k.lower(): k for k in DEFAULT_ADLIB_HOT_KEYWORDS}
+    by_lower: dict[str, dict[str, Any]] = {
+        k.lower(): {"term": k, "count": 0, "is_default": True, "last_used_at": ""}
+        for k in DEFAULT_ADLIB_HOT_KEYWORDS
+    }
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str):
+                term = item.strip()[:48]
+                cnt, ts = 0, ""
+            elif isinstance(item, dict):
+                term = str(item.get("term") or "").strip()[:48]
+                cnt = max(0, int(item.get("count") or 0))
+                ts = str(item.get("last_used_at") or "").strip()
+            else:
+                continue
+            if len(term) < 2:
+                continue
+            low = term.lower()
+            if low in default_lower:
+                by_lower[low]["count"] = max(by_lower[low]["count"], cnt)
+                if ts > by_lower[low]["last_used_at"]:
+                    by_lower[low]["last_used_at"] = ts
+            else:
+                prev = by_lower.get(low)
+                if prev:
+                    prev["count"] = max(prev["count"], cnt)
+                    if ts > prev["last_used_at"]:
+                        prev["last_used_at"] = ts
+                else:
+                    by_lower[low] = {"term": term, "count": cnt, "is_default": False, "last_used_at": ts}
+
+    defaults = [by_lower[k.lower()] for k in DEFAULT_ADLIB_HOT_KEYWORDS]
+    customs = [v for v in by_lower.values() if not v["is_default"]]
+    customs.sort(key=lambda x: (int(x["count"]), str(x["last_used_at"])), reverse=True)
+    return defaults + customs[:MAX_CUSTOM_HOT_KEYWORDS]
+
+
+def list_adlib_hot_keywords(con: sqlite3.Connection, *, site_id: str | None = None) -> list[dict[str, Any]]:
+    raw = DynamicRegistry(con).get_hyperparam(_hot_keywords_key(site_id), None)
+    return _normalize_hot_keywords_list(raw)
+
+
+def record_adlib_search_keywords(con: sqlite3.Connection, raw_query: str, *, site_id: str | None = None) -> list[dict[str, Any]]:
+    terms = [t.strip()[:48] for t in re.split(r"[,，;\n]+", str(raw_query or "")) if t.strip()][:5]
+    valid_terms: list[str] = []
+    for t in terms:
+        low = t.lower()
+        if len(t) < 2 or t.isdigit() or "http://" in low or "https://" in low or "facebook.com" in low:
+            continue
+        valid_terms.append(t)
+
+    scope = _norm_adlib_site_scope(site_id)
+    current = list_adlib_hot_keywords(con, site_id=scope)
+    if not valid_terms:
+        return current
+
+    by_lower = {x["term"].lower(): dict(x) for x in current}
+    now = utc_now_iso()
+    for t in valid_terms:
+        low = t.lower()
+        if low in by_lower:
+            by_lower[low]["count"] = int(by_lower[low].get("count") or 0) + 1
+            by_lower[low]["last_used_at"] = now
+        else:
+            by_lower[low] = {"term": t, "count": 1, "is_default": False, "last_used_at": now}
+
+    updated = _normalize_hot_keywords_list(list(by_lower.values()))
+    DynamicRegistry(con).set_hyperparam(
+        _hot_keywords_key(scope),
+        updated,
+        description_cn=f"站点 {scope} 外部素材库快捷热词（按站隔离）",
+    )
+    con.commit()
+    return updated
+
+
+def remove_adlib_hot_keyword(con: sqlite3.Connection, term: str, *, site_id: str | None = None) -> list[dict[str, Any]]:
+    scope = _norm_adlib_site_scope(site_id)
+    target = str(term or "").strip().lower()
+    if not target:
+        return list_adlib_hot_keywords(con, site_id=scope)
+    default_lowers = {k.lower() for k in DEFAULT_ADLIB_HOT_KEYWORDS}
+    if target in default_lowers:
+        raise ValueError("初始默认热词不可删除")
+    current = list_adlib_hot_keywords(con, site_id=scope)
+    kept = [x for x in current if x["term"].lower() != target]
+    DynamicRegistry(con).set_hyperparam(
+        _hot_keywords_key(scope),
+        kept,
+        description_cn=f"站点 {scope} 外部素材库快捷热词（按站隔离）",
+    )
+    con.commit()
+    return _normalize_hot_keywords_list(kept)
+
+
 def search_ad_library(
     settings: AppSettings,
     con: sqlite3.Connection,
@@ -497,6 +713,7 @@ def search_ad_library(
     feed_in: dict[str, Any] | None = None,
     compare_baseline: bool = True,
     viewer_role: str = "BUYER",
+    site_id: str | None = None,
 ) -> dict[str, Any]:
     """Fast single-round parallel search (`~3s` instead of `30s` serial multi-page loops)."""
     clean_mode = "company" if str(mode or "").lower() == "company" else "keyword"
@@ -663,7 +880,25 @@ def search_ad_library(
             status=st_filter,
             media_type=media_type,
             current_ads=ads_list,
+            site_id=site_id,
         )
+
+    hot_keywords = (
+        record_adlib_search_keywords(con, query, site_id=site_id)
+        if (clean_mode == "keyword" and not feed_in and str(query or "").strip())
+        else list_adlib_hot_keywords(con, site_id=site_id)
+    )
+
+    # Fire non-blocking background SSD warm-up across 12 keep-alive workers for top 24 card thumbnails
+    # (0ms added to search API response; bypasses Chrome's 6-connection localhost queue!)
+    try:
+        prefetch_urls = [
+            str(a.get("thumb") or a.get("poster") or ((a.get("images") or [""])[0]) or "").strip()
+            for a in ads_list[:24]
+        ]
+        prefetch_fb_media_urls_bg(settings, prefetch_urls, max_width=540)
+    except Exception:
+        pass
 
     out: dict[str, Any] = {
         "ok": True,
@@ -680,6 +915,7 @@ def search_ad_library(
         "skipped_exact": skipped_exact,
         "collected_at": utc_now_iso(),
         "monitoring_report": baseline_diff,
+        "hot_keywords": hot_keywords,
     }
     if viewer_role == "ADMIN" and credits_latest is not None:
         out["credits_remaining"] = credits_latest
@@ -732,9 +968,11 @@ def save_monitoring_baseline(
     media_type: str = "ALL",
     ads: list[dict[str, Any]],
     user_id: str | None = None,
+    site_id: str | None = None,
 ) -> dict[str, Any]:
     if not ads:
         raise ValueError("当前列表为空，请先搜索出公开广告结果再保存监控基线")
+    scope = _norm_adlib_site_scope(site_id)
     clean_mode = "company" if str(mode).lower() == "company" else "keyword"
     cc = (country or "US").upper()
     st_f = (status or "ACTIVE").upper()
@@ -745,13 +983,14 @@ def save_monitoring_baseline(
     con.execute(
         """
         INSERT INTO adlib_monitoring_baselines (
-            baseline_id, mode, scope_key, query_text, company_page_id, company_name,
+            baseline_id, site_id, mode, scope_key, query_text, company_page_id, company_name,
             country_code, status_filter, media_type, ads_count, ads_snapshot_json,
             created_by_user_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             bid,
+            scope,
             clean_mode,
             scope_key,
             query.strip(),
@@ -769,6 +1008,7 @@ def save_monitoring_baseline(
     con.commit()
     return {
         "ok": True,
+        "site_id": scope,
         "baseline_id": bid,
         "scope_key": scope_key,
         "ads_count": len(compact),
@@ -776,16 +1016,18 @@ def save_monitoring_baseline(
     }
 
 
-def list_monitoring_baselines(con: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+def list_monitoring_baselines(con: sqlite3.Connection, limit: int = 20, *, site_id: str | None = None) -> list[dict[str, Any]]:
+    scope = _norm_adlib_site_scope(site_id)
     rows = con.execute(
         """
-        SELECT baseline_id, mode, scope_key, query_text, company_page_id, company_name,
+        SELECT baseline_id, site_id, mode, scope_key, query_text, company_page_id, company_name,
                country_code, status_filter, media_type, ads_count, created_at
         FROM adlib_monitoring_baselines
+        WHERE site_id = ?
         ORDER BY created_at DESC
         LIMIT ?
         """,
-        (limit,),
+        (scope, limit),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -803,14 +1045,19 @@ def compare_collection_against_latest_baseline(
     media_type: str,
     current_ads: list[dict[str, Any]],
     baseline_id: str | None = None,
+    site_id: str | None = None,
 ) -> dict[str, Any]:
-    """Produce the 4-section `meta-ad-library-monitoring` Skill report without overstating public-ad proof."""
+    """Produce the 4-section `meta-ad-library-monitoring` Skill report strictly scoped to `site_id`."""
+    scope = _norm_adlib_site_scope(site_id)
     if baseline_id:
-        prior_row = con.execute("SELECT * FROM adlib_monitoring_baselines WHERE baseline_id = ?", (baseline_id,)).fetchone()
+        prior_row = con.execute(
+            "SELECT * FROM adlib_monitoring_baselines WHERE baseline_id = ? AND site_id = ?",
+            (baseline_id, scope),
+        ).fetchone()
     else:
         prior_row = con.execute(
-            "SELECT * FROM adlib_monitoring_baselines WHERE scope_key = ? ORDER BY created_at DESC LIMIT 1",
-            (scope_key,),
+            "SELECT * FROM adlib_monitoring_baselines WHERE scope_key = ? AND site_id = ? ORDER BY created_at DESC LIMIT 1",
+            (scope_key, scope),
         ).fetchone()
 
     cur_compact = {_c["ad_archive_id"]: _c for _c in (_compact_ad_for_baseline(a) for a in current_ads) if _c["ad_archive_id"]}
@@ -1810,9 +2057,71 @@ def capture_landing_fullpage_screenshot(settings: AppSettings, raw_url: str, *, 
 # 6. Local SSD Media Cache for `.fbcdn.net` Images + Ad Brain KB / Lab Linkage
 # =========================================================================
 
-def fetch_and_cache_fb_image(settings: AppSettings, media_url: str) -> tuple[Path, str] | None:
+_FB_MEDIA_POOL_LOCK = threading.Lock()
+_FB_MEDIA_CLIENTS: dict[str, httpx.Client] = {}
+_FB_INFLIGHT_LOCK = threading.Lock()
+_FB_INFLIGHT_EVENTS: dict[str, threading.Event] = {}
+_FB_PREFETCH_POOL = ThreadPoolExecutor(max_workers=12, thread_name_prefix="fb-media-pre")
+
+
+def _get_fb_media_client(proxy_u: str | None) -> httpx.Client:
+    key = proxy_u or "__DIRECT__"
+    with _FB_MEDIA_POOL_LOCK:
+        cli = _FB_MEDIA_CLIENTS.get(key)
+        if cli is None or cli.is_closed:
+            cli = httpx.Client(
+                proxy=proxy_u,
+                timeout=httpx.Timeout(18.0, connect=9.0),
+                follow_redirects=True,
+                headers={"User-Agent": UA_DESKTOP, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"},
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=20, keepalive_expiry=60.0),
+            )
+            _FB_MEDIA_CLIENTS[key] = cli
+        return cli
+
+
+def _make_resized_fb_thumb(bin_p: Path, thumb_p: Path, max_width: int) -> tuple[Path, str] | None:
+    if thumb_p.exists() and thumb_p.stat().st_size > 0:
+        return thumb_p, "image/jpeg"
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        raw = bin_p.read_bytes()
+        if len(raw) <= 95 * 1024:
+            return None
+        with Image.open(BytesIO(raw)) as im:
+            w, h = im.size
+            if w <= max_width and len(raw) <= 180 * 1024:
+                return None
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            elif im.mode == "L":
+                im = im.convert("RGB")
+            if w > max_width:
+                nh = max(1, int(round(h * (max_width / float(w)))))
+                im = im.resize((max_width, nh), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            im.save(buf, format="JPEG", quality=82, optimize=True, progressive=True)
+            data = buf.getvalue()
+            if data and len(data) < len(raw):
+                tmp_p = thumb_p.with_suffix(".tmp")
+                tmp_p.write_bytes(data)
+                tmp_p.replace(thumb_p)
+                return thumb_p, "image/jpeg"
+    except Exception:
+        return None
+    return None
+
+
+def fetch_and_cache_fb_image(
+    settings: AppSettings,
+    media_url: str,
+    *,
+    max_width: int = 0,
+) -> tuple[Path, str] | None:
     """Download & persist `.fbcdn.net` image once to local SSD (`data/intel_media/fb_cache/`)
-    so repeat loads take `<2ms` and never break Chrome's 6-connection pool or expire after 3 days!
+    using a persistent keep-alive connection pool + singleflight dedup + optional fast JPEG thumbnail resize!
     """
     if not is_fb_cdn_url(media_url):
         return None
@@ -1821,32 +2130,566 @@ def fetch_and_cache_fb_image(settings: AppSettings, media_url: str) -> tuple[Pat
     key = hashlib.sha1(media_url.encode("utf-8")).hexdigest()
     meta_p = cache_dir / f"{key}.json"
     bin_p = cache_dir / f"{key}.bin"
-    if bin_p.exists() and meta_p.exists() and bin_p.stat().st_size > 0:
+    eff_w = max(200, min(960, int(max_width))) if max_width and int(max_width) > 0 else 0
+    thumb_p = cache_dir / f"{key}_w{eff_w}.jpg" if eff_w else None
+
+    def _read_cached() -> tuple[Path, str] | None:
+        if thumb_p and thumb_p.exists() and thumb_p.stat().st_size > 0:
+            return thumb_p, "image/jpeg"
+        if bin_p.exists() and meta_p.exists() and bin_p.stat().st_size > 0:
+            try:
+                ct = json.loads(meta_p.read_text(encoding="utf-8")).get("content_type") or "image/jpeg"
+                if thumb_p:
+                    resized = _make_resized_fb_thumb(bin_p, thumb_p, eff_w)
+                    if resized:
+                        return resized
+                return bin_p, ct
+            except Exception:
+                pass
+        return None
+
+    hit = _read_cached()
+    if hit:
+        return hit
+
+    # Singleflight: avoid duplicate concurrent downloads of the same URL (prefetch vs browser)
+    wait_ev: threading.Event | None = None
+    own_ev: threading.Event | None = None
+    with _FB_INFLIGHT_LOCK:
+        existing_ev = _FB_INFLIGHT_EVENTS.get(key)
+        if existing_ev is not None:
+            wait_ev = existing_ev
+        else:
+            own_ev = threading.Event()
+            _FB_INFLIGHT_EVENTS[key] = own_ev
+
+    if wait_ev is not None:
+        wait_ev.wait(timeout=22.0)
+        return _read_cached()
+
+    try:
+        hit = _read_cached()
+        if hit:
+            return hit
+
+        proxy_u = _get_active_media_proxy(settings)
+        # Never hang 18s+ falling back to direct GFW-blocked `.fbcdn.net` when a local proxy is active;
+        # retry once over the pooled proxy instead!
+        attempts = [proxy_u, proxy_u] if proxy_u else [None]
+        for idx, p_try in enumerate(attempts):
+            try:
+                cli = _get_fb_media_client(p_try)
+                r = cli.get(media_url)
+                ct = (r.headers.get("content-type") or "").lower().split(";")[0].strip()
+                if r.is_success and ct.startswith("image/") and 0 < len(r.content) <= 15 * 1024 * 1024:
+                    tmp_b = bin_p.with_suffix(".tmp")
+                    tmp_b.write_bytes(r.content)
+                    tmp_b.replace(bin_p)
+                    meta_p.write_text(json.dumps({"content_type": ct}), encoding="utf-8")
+                    if thumb_p:
+                        resized = _make_resized_fb_thumb(bin_p, thumb_p, eff_w)
+                        if resized:
+                            return resized
+                    return bin_p, ct
+                if r.status_code in (403, 404, 410):
+                    break
+            except Exception:
+                if idx == 0 and len(attempts) > 1:
+                    time.sleep(0.25)
+                continue
+        return None
+    finally:
+        if own_ev is not None:
+            own_ev.set()
+            with _FB_INFLIGHT_LOCK:
+                if _FB_INFLIGHT_EVENTS.get(key) is own_ev:
+                    _FB_INFLIGHT_EVENTS.pop(key, None)
+
+
+def prefetch_fb_media_urls_bg(
+    settings: AppSettings,
+    urls: list[str],
+    *,
+    max_width: int = 540,
+) -> None:
+    """Warm up FB CDN thumbnails in background across 12 pooled workers so search grid cards paint near-instantly."""
+    seen: set[str] = set()
+    clean_urls: list[str] = []
+    for raw in urls or []:
+        u = str(raw or "").strip()
+        if not u or u in seen or not is_fb_cdn_url(u):
+            continue
+        if re.search(r"\.(mp4|mov|webm|m4v)(\?|$)", u, re.I):
+            continue
+        seen.add(u)
+        clean_urls.append(u)
+    if not clean_urls:
+        return
+    for u in clean_urls[:28]:
         try:
-            ct = json.loads(meta_p.read_text(encoding="utf-8")).get("content_type") or "image/jpeg"
-            return bin_p, ct
+            _FB_PREFETCH_POOL.submit(fetch_and_cache_fb_image, settings, u, max_width=max_width)
+        except Exception:
+            break
+
+
+DEFAULT_FAVORITE_FOLDER = "默认收藏"
+STARTER_FAVORITE_FOLDERS = ["默认收藏", "美区质检参考", "波多黎各低价参考"]
+FAVORITE_FOLDERS_HYPERPARAM_KEY = "adlib_favorite_folders_json"
+
+
+def _parse_funnel_intel_json(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(str(raw))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _extract_favorite_meta(funnel_intel_json: Any, starred: Any) -> dict[str, Any]:
+    obj = _parse_funnel_intel_json(funnel_intel_json)
+    fav = obj.get("favorite") if isinstance(obj.get("favorite"), dict) else {}
+    is_starred = bool(starred)
+    folder = str(fav.get("folder") or (DEFAULT_FAVORITE_FOLDER if is_starred else "")).strip()
+    if is_starred and not folder:
+        folder = DEFAULT_FAVORITE_FOLDER
+    return {
+        "folder": folder,
+        "note": str(fav.get("note") or "").strip(),
+        "saved_by_user_id": str(fav.get("saved_by_user_id") or "").strip(),
+        "saved_by_name": str(fav.get("saved_by_name") or "").strip(),
+        "saved_at": str(fav.get("saved_at") or "").strip(),
+    }
+
+
+def _favorite_folders_key(site_id: str | None) -> str:
+    return f"{FAVORITE_FOLDERS_HYPERPARAM_KEY}:{_norm_adlib_site_scope(site_id)}"
+
+
+def _get_favorite_folders_config(con: sqlite3.Connection, *, site_id: str | None = None) -> list[str]:
+    reg = DynamicRegistry(con)
+    raw = reg.get_hyperparam(_favorite_folders_key(site_id), None)
+    base = list(STARTER_FAVORITE_FOLDERS) if raw is None else (list(raw) if isinstance(raw, list) else [DEFAULT_FAVORITE_FOLDER])
+    clean: list[str] = [DEFAULT_FAVORITE_FOLDER]
+    for f in base:
+        s = str(f or "").strip()[:24]
+        if s and s not in clean:
+            clean.append(s)
+    return clean
+
+
+def _save_favorite_folders_config(con: sqlite3.Connection, folders: list[str], *, site_id: str | None = None) -> list[str]:
+    scope = _norm_adlib_site_scope(site_id)
+    clean: list[str] = [DEFAULT_FAVORITE_FOLDER]
+    for f in folders:
+        s = str(f or "").strip()[:24]
+        if s and s not in clean:
+            clean.append(s)
+    DynamicRegistry(con).set_hyperparam(
+        _favorite_folders_key(scope),
+        clean,
+        description_cn=f"站点 {scope} 外部素材库自定义收藏夹分类列表（按站隔离）",
+    )
+    return clean
+
+
+def _resolve_local_intel_image(settings: AppSettings, image_path: str) -> tuple[bytes, str, str] | None:
+    rel = str(image_path or "").strip()
+    if not rel:
+        return None
+    try:
+        base_dir = settings.intel_media_dir.resolve()
+        target = (base_dir / rel).resolve()
+        if not str(target).startswith(str(base_dir)) or not target.is_file():
+            return None
+        raw_bytes = target.read_bytes()
+        if not raw_bytes:
+            return None
+        guessed, _ = mimetypes.guess_type(str(target))
+        mime_type = guessed or "image/jpeg"
+        return raw_bytes, mime_type, target.name
+    except Exception:
+        return None
+
+
+def _serialize_intel_creative_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    from ..utils.tz_clock import format_bjt_0900_slot_cn
+
+    d = dict(row)
+    try:
+        d["countries"] = json.loads(d.pop("countries_json") or '["US"]')
+    except Exception:
+        d["countries"] = ["US"]
+    img_path = str(d.pop("image_path", "") or "").strip()
+    raw_fi = d.pop("funnel_intel_json", "{}")
+    has_site_fav_cols = "sf_starred" in d or "folder_name" in d
+    if has_site_fav_cols:
+        is_starred = bool(int(d.pop("sf_starred", d.get("starred") or 0) or 0))
+        folder_val = str(d.pop("folder_name", "") or (DEFAULT_FAVORITE_FOLDER if is_starred else "")).strip()
+        if is_starred and not folder_val:
+            folder_val = DEFAULT_FAVORITE_FOLDER
+        f_meta = {
+            "folder": folder_val,
+            "note": str(d.pop("sf_note", d.get("note") or "") or "").strip(),
+            "saved_by_user_id": str(d.pop("saved_by_user_id", "") or "").strip(),
+            "saved_by_name": str(d.pop("saved_by_name", "") or "").strip(),
+            "saved_at": str(d.pop("saved_at", "") or "").strip(),
+        }
+        d["site_id"] = str(d.get("site_id") or ADMIN_ADLIB_SCOPE)
+        d["starred"] = is_starred
+    else:
+        f_meta = _extract_favorite_meta(raw_fi, d.get("starred"))
+        d["starred"] = bool(d.get("starred"))
+
+    d["has_image"] = bool(img_path)
+    d["media_url"] = f"/api/media/peer-benchmark/{d['id']}" if img_path else ""
+    d["library_url"] = _public_adlib_citation_url(str(d.get("ext_ad_id") or ""))
+    d["folder"] = f_meta["folder"]
+    d["note"] = f_meta["note"]
+    d["saved_by_user_id"] = f_meta["saved_by_user_id"]
+    d["saved_by_name"] = f_meta["saved_by_name"]
+    d["saved_at"] = f_meta["saved_at"] or str(d.get("last_seen_at") or "")
+    l_status = str(d.get("learning_status") or "NONE").strip().upper()
+    if l_status not in ("NONE", "QUEUED", "LEARNING", "LEARNED"):
+        l_status = "NONE"
+    d["learning_status"] = l_status
+    d["is_learned"] = l_status == "LEARNED"
+    d["queued_for_learn_at"] = d.get("queued_for_learn_at")
+    sched_at = d.get("scheduled_settle_at")
+    d["scheduled_settle_at"] = sched_at
+    d["scheduled_settle_label_cn"] = format_bjt_0900_slot_cn(sched_at) if (l_status == "QUEUED" and sched_at) else ""
+    d["learned_at"] = d.get("learned_at")
+    raw_lsum = d.pop("learned_summary_json", None)
+    try:
+        d["learned_summary"] = json.loads(raw_lsum) if raw_lsum else None
+    except ValueError:
+        d["learned_summary"] = None
+    return d
+
+
+class AlreadyLearnedError(ValueError):
+    """Raised when a caller attempts to re-enable learning on an already-`LEARNED` favorite card (HTTP 409)."""
+
+
+_SITE_FAV_JOIN_SELECT = """
+    SELECT ic.id, ic.cluster_key, ic.ext_ad_id, ic.provider, ic.keyword, ic.countries_json,
+           ic.page_id, ic.page_name, ic.landing_domain, ic.link_url, ic.ad_text, ic.headline, ic.cta,
+           ic.collation_count, ic.image_path, ic.started_at, ic.max_running_days, ic.seen_ads_count,
+           ic.visual_category, ic.funnel_type, ic.funnel_badge, ic.hook_angle, ic.adaptation_guide,
+           ic.quality_score, ic.last_seen_at, ic.funnel_intel_json,
+           sf.site_id, sf.starred AS sf_starred, sf.folder_name, sf.note AS sf_note,
+           sf.saved_by_user_id, sf.saved_by_name, sf.saved_at,
+           sf.learning_status, sf.queued_for_learn_at, sf.scheduled_settle_at,
+           sf.learned_at, sf.learned_summary_json
+    FROM site_adlib_favorites sf
+    JOIN intel_creatives ic ON ic.id = sf.intel_id
+"""
+
+
+def toggle_favorite_learn_status(
+    con: sqlite3.Connection,
+    ad_id_or_intel_id: str | int,
+    *,
+    site_id: str | None = None,
+    enabled: bool | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Toggle `learning_status` between `NONE` and `QUEUED` strictly for `(site_id, intel_id)`.
+    Schedules settlement for the exact next upcoming 09:00 AM BJT (`scheduled_settle_at`).
+    Strictly rejects (`AlreadyLearnedError` -> HTTP 409) if the card is already `LEARNED` or `LEARNING` in this site.
+    """
+    from ..utils.tz_clock import format_bjt_0900_slot_cn, next_0900_bjt_iso
+
+    scope = _norm_adlib_site_scope(site_id)
+    raw_key = str(ad_id_or_intel_id or "").strip()
+    row = None
+    if raw_key.isdigit():
+        row = con.execute(
+            f"{_SITE_FAV_JOIN_SELECT} WHERE sf.site_id = ? AND (sf.intel_id = ? OR sf.ext_ad_id = ? OR ic.ext_ad_id = ?) AND ic.archived = 0 ORDER BY sf.starred DESC, sf.intel_id DESC LIMIT 1",
+            (scope, int(raw_key), raw_key, raw_key),
+        ).fetchone()
+    else:
+        row = con.execute(
+            f"{_SITE_FAV_JOIN_SELECT} WHERE sf.site_id = ? AND (sf.ext_ad_id = ? OR ic.ext_ad_id = ?) AND ic.archived = 0 ORDER BY sf.starred DESC, sf.intel_id DESC LIMIT 1",
+            (scope, raw_key, raw_key),
+        ).fetchone()
+    if not row:
+        raise LookupError(f"本站收藏夹中未找到该素材: {raw_key}")
+    if not int(row["sf_starred"] or 0):
+        raise ValueError("仅支持对已收藏的素材开启「预备学习」开关，请先加入本站收藏夹")
+
+    cur_status = str(row["learning_status"] or "NONE").strip().upper()
+    if cur_status == "LEARNED":
+        raise AlreadyLearnedError("该收藏素材在本站已完成学习并永久锁定防重，不可重复开启「预备学习」")
+    if cur_status == "LEARNING":
+        raise AlreadyLearnedError("该收藏素材正在后台学习中，请勿重复操作")
+
+    want_queue = (cur_status != "QUEUED") if enabled is None else bool(enabled)
+    new_status = "QUEUED" if want_queue else "NONE"
+    now = now_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if now_utc is not None else utc_now_iso()
+    queued_at = now if want_queue else None
+    next_run_utc = next_0900_bjt_iso(now_utc)
+    sched_settle_at = next_run_utc if want_queue else None
+    slot_label_cn = format_bjt_0900_slot_cn(next_run_utc, now_utc=now_utc)
+
+    con.execute(
+        """
+        UPDATE site_adlib_favorites
+        SET learning_status = ?, queued_for_learn_at = ?, scheduled_settle_at = ?
+        WHERE site_id = ? AND intel_id = ?
+        """,
+        (new_status, queued_at, sched_settle_at, scope, int(row["id"])),
+    )
+    con.commit()
+    updated = con.execute(
+        f"{_SITE_FAV_JOIN_SELECT} WHERE sf.site_id = ? AND sf.intel_id = ?",
+        (scope, int(row["id"])),
+    ).fetchone()
+    return {
+        "ok": True,
+        "site_id": scope,
+        "id": int(row["id"]),
+        "ext_ad_id": str(row["ext_ad_id"] or ""),
+        "learning_status": new_status,
+        "queued_for_learn_at": queued_at,
+        "scheduled_settle_at": sched_settle_at,
+        "scheduled_bjt_slot": f"下一个北京时间 09:00 AM（{slot_label_cn}）",
+        "scheduled_settle_label_cn": slot_label_cn if want_queue else "",
+        "next_run_utc_iso": next_run_utc,
+        "next_learn_run_utc_iso": next_run_utc,
+        "message_cn": (
+            f"已加入预备学习队列，将于{slot_label_cn}自动学习并永久锁定防重"
+            if want_queue
+            else "已关闭该素材的预备学习开关"
+        ),
+        "item": _serialize_intel_creative_row(updated) if updated else None,
+    }
+
+
+def process_queued_favorites_learning_batch(
+    settings: AppSettings,
+    con: sqlite3.Connection,
+    *,
+    allow_llm: bool = True,
+    site_id: str | None = None,
+    due_only: bool = False,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Next 09:00 AM BJT (UTC+8) Scheduled Asynchronous Batch Learning Worker (strictly per-site isolated).
+    Processes ONLY `site_adlib_favorites WHERE starred = 1 AND learning_status = 'QUEUED'`
+    (and when `due_only=True`, strictly `COALESCE(scheduled_settle_at, queued_for_learn_at, '') <= now_iso`).
+    Atomically transitions `QUEUED -> LEARNING -> LEARNED` per `(site_id, intel_id)`, writes site-isolated
+    `learned_at` & `learned_summary_json`, and mirrors a site-scoped memory card to that site's buyers.
+    """
+    from ..ai.llm_router import LLMRouter
+
+    now_dt = now_utc or datetime.now(timezone.utc)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    clauses = ["ic.archived = 0", "sf.starred = 1", "COALESCE(sf.learning_status, 'NONE') = 'QUEUED'"]
+    params: list[Any] = []
+    if site_id is not None and str(site_id).strip():
+        clauses.append("sf.site_id = ?")
+        params.append(_norm_adlib_site_scope(site_id))
+    if due_only:
+        clauses.append("COALESCE(sf.scheduled_settle_at, sf.queued_for_learn_at, '') != ''")
+        clauses.append("COALESCE(sf.scheduled_settle_at, sf.queued_for_learn_at, '') <= ?")
+        params.append(now_iso)
+
+    rows = con.execute(
+        f"""
+        {_SITE_FAV_JOIN_SELECT}
+        WHERE {' AND '.join(clauses)}
+        ORDER BY sf.scheduled_settle_at ASC, sf.queued_for_learn_at ASC, sf.intel_id ASC
+        """,
+        params,
+    ).fetchall()
+    if not rows:
+        return {"ok": True, "processed_count": 0, "learned_count": 0, "learned_ids": [], "message_cn": "当前无到达北京时间 09:00 结算点的预备收藏素材"}
+
+    router = LLMRouter(settings) if allow_llm else None
+    llm_active = bool(router and router.public_status().get("active"))
+    learned_ids: list[int] = []
+    learned_pairs: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+
+    for r in rows:
+        iid = int(r["id"])
+        row_sid = str(r["site_id"] or ADMIN_ADLIB_SCOPE)
+        upd = con.execute(
+            "UPDATE site_adlib_favorites SET learning_status = 'LEARNING' WHERE site_id = ? AND intel_id = ? AND learning_status = 'QUEUED'",
+            (row_sid, iid),
+        )
+        con.commit()
+        if upd.rowcount == 0:
+            continue
+
+        try:
+            page_name = str(r["page_name"] or "海外同行主页")
+            headline = str(r["headline"] or "")
+            ad_text = str(r["ad_text"] or "")
+            note_txt = str(r["sf_note"] or "")
+            blob = f"{headline} {ad_text}".lower()
+            img_bytes = None
+            if str(r["image_path"] or "").strip():
+                loc = _resolve_local_intel_image(settings, str(r["image_path"]))
+                if loc:
+                    img_bytes = loc[0]
+
+            learned_summary: dict[str, Any] | None = None
+            model_used = "deterministic_distill"
+            if llm_active and router is not None:
+                prompt = (
+                    f"请作为跨境科研多肽广告拆解专家，提炼这张本站投手手动收藏的同行广告的核心构图与转化打法，输出严格 JSON：\n"
+                    f"归属站点: {row_sid} | 广告主: {page_name} | 连续投放天数: {int(r['max_running_days'] or 1)} 天 | 投手备注: {note_txt or '无'}\n"
+                    f"标题: {headline} | 正文: {ad_text[:500]}\n"
+                    'JSON 格式: {"visual_category": "简短视觉分类", "hook_angle": "核心吸睛钩子", '
+                    '"key_takeaways": ["要点1", "要点2", "要点3"], "adaptation_guide": "本站二创落地建议（严禁照搬）"}'
+                )
+                ai_out = router.generate_json(prompt, image_bytes=img_bytes, reasoning_effort="low")
+                if isinstance(ai_out, dict) and ai_out.get("adaptation_guide"):
+                    learned_summary = {
+                        "site_id": row_sid,
+                        "visual_category": str(ai_out.get("visual_category") or r["visual_category"] or "西林瓶与整盒Kit实拍"),
+                        "hook_angle": str(ai_out.get("hook_angle") or r["hook_angle"] or "纯度与源头直供"),
+                        "key_takeaways": [str(x) for x in (ai_out.get("key_takeaways") or []) if str(x).strip()][:4],
+                        "adaptation_guide": str(ai_out.get("adaptation_guide") or ""),
+                        "learned_via": "BJT_0900_AI_BATCH",
+                    }
+                    model_used = str(getattr(router, "last_model_used", "") or router.public_status().get("model") or "gemini")
+
+            if not learned_summary:
+                if any(k in blob for k in ("coa", "hplc", "99%", "janoshik")):
+                    vcat = "HPLC与第三方COA谱图背书"
+                    h_angle = "纯度报告背书 + 规格直白"
+                elif any(k in blob for k in ("wholesale", "bulk", "tier", "factory")):
+                    vcat = "B2B批发阶梯与询盘转化"
+                    h_angle = "去中间商 + 多盒批发价锚定"
+                elif any(k in blob for k in ("cold", "ship", "stock", "warehouse")):
+                    vcat = "美仓现货与冷链包装"
+                    h_angle = "美仓极速履约 + 现货直发"
+                else:
+                    vcat = str(r["visual_category"] or "西林瓶与整盒Kit实拍")
+                    h_angle = str(r["hook_angle"] or "清晰产品主体 + 官网直购")
+                learned_summary = {
+                    "site_id": row_sid,
+                    "visual_category": vcat,
+                    "hook_angle": h_angle,
+                    "key_takeaways": [
+                        f"主体分类：{vcat}（连续在投 {int(r['max_running_days'] or 1)} 天）",
+                        f"核心钩子：{h_angle}",
+                        "二创红线：借鉴结构节奏，彻底重拍台面/机位/光影与本站瓶贴品牌，严禁原图搬运",
+                    ],
+                    "adaptation_guide": str(r["adaptation_guide"] or f"复用『{h_angle}』结构，换用本站高毛利规格与全新机位拍摄"),
+                    "learned_via": "BJT_0900_DETERMINISTIC_BATCH",
+                }
+
+            done_now = utc_now_iso()
+            con.execute(
+                """
+                UPDATE site_adlib_favorites
+                SET learning_status = 'LEARNED',
+                    learned_at = ?,
+                    learned_summary_json = ?
+                WHERE site_id = ? AND intel_id = ?
+                """,
+                (
+                    done_now,
+                    json.dumps(learned_summary, ensure_ascii=False),
+                    row_sid,
+                    iid,
+                ),
+            )
+            # Site-isolated memory distillation into THIS site's buyer_memory_vault only (never cross-site!)
+            if row_sid != ADMIN_ADLIB_SCOPE:
+                try:
+                    if row_sid.startswith("__USER__:"):
+                        target_uids = [row_sid.split(":", 1)[1].strip()]
+                    else:
+                        owner_rows = con.execute(
+                            """
+                            SELECT DISTINCT user_id
+                            FROM site_buyer_assignments
+                            WHERE site_id = ? AND effective_to_gmt IS NULL
+                            """,
+                            (row_sid,),
+                        ).fetchall()
+                        target_uids = [str(orow["user_id"] or "").strip() for orow in owner_rows]
+                    takeaways_txt = "；".join(learned_summary.get("key_takeaways") or [])
+                    mem_title = f"收藏标杆已学 · {page_name[:28]} ({learned_summary.get('visual_category', '')[:16]})"
+                    mem_content = f"【本站收藏标杆拆解】广告主：{page_name} | 钩子：{learned_summary.get('hook_angle', '')} | 要点：{takeaways_txt} | 二创方向：{learned_summary.get('adaptation_guide', '')}"
+                    ref_key = f"{row_sid}:{iid}"
+                    for ouid in target_uids:
+                        if not ouid:
+                            continue
+                        ex_mem = con.execute(
+                            """
+                            SELECT mem_id FROM buyer_memory_vault
+                            WHERE user_id = ? AND source_type = 'ADLIB_LEARNED_FAV' AND source_ref_id = ?
+                            LIMIT 1
+                            """,
+                            (ouid, ref_key),
+                        ).fetchone()
+                        if ex_mem:
+                            con.execute(
+                                """
+                                UPDATE buyer_memory_vault
+                                SET title_cn = ?, content_cn = ?, confidence = 0.85, is_active = 1, updated_at = ?
+                                WHERE mem_id = ?
+                                """,
+                                (mem_title, mem_content[:600], done_now, int(ex_mem["mem_id"])),
+                            )
+                        else:
+                            con.execute(
+                                """
+                                INSERT INTO buyer_memory_vault (
+                                    user_id, memory_slot, title_cn, content_cn,
+                                    source_type, source_ref_id, confidence, is_active, created_at, updated_at
+                                ) VALUES (?, 'STRENGTH_ZONE', ?, ?, 'ADLIB_LEARNED_FAV', ?, 0.85, 1, ?, ?)
+                                """,
+                                (ouid, mem_title, mem_content[:600], ref_key, done_now, done_now),
+                            )
+                except Exception:
+                    pass
+
+            con.commit()
+            learned_ids.append(iid)
+            learned_pairs.append({"site_id": row_sid, "intel_id": iid, "model": model_used})
+        except Exception as exc:
+            con.execute(
+                "UPDATE site_adlib_favorites SET learning_status = 'QUEUED' WHERE site_id = ? AND intel_id = ?",
+                (row_sid, iid),
+            )
+            con.commit()
+            errors.append({"site_id": row_sid, "id": iid, "error": str(exc)[:180]})
+
+    if learned_ids:
+        try:
+            refresh_live_boosts_on_posteriors(con)
         except Exception:
             pass
 
-    proxy_u = _get_active_media_proxy(settings)
-    for p_try in ([proxy_u, None] if proxy_u else [None]):
-        try:
-            with httpx.Client(proxy=p_try, timeout=18.0, follow_redirects=True, headers={"User-Agent": UA_DESKTOP}) as c:
-                r = c.get(media_url)
-                ct = (r.headers.get("content-type") or "").lower()
-                if r.is_success and ct.startswith("image/") and len(r.content) <= 15 * 1024 * 1024:
-                    bin_p.write_bytes(r.content)
-                    meta_p.write_text(json.dumps({"content_type": ct}), encoding="utf-8")
-                    return bin_p, ct
-        except Exception:
-            continue
-    return None
+    return {
+        "ok": True,
+        "processed_count": len(learned_ids),
+        "learned_count": len(learned_ids),
+        "learned_ids": learned_ids,
+        "learned_pairs": learned_pairs,
+        "errors": errors,
+        "message_cn": f"北京时间 09:00 批处理已完成 {len(learned_ids)} 条收藏素材的按站隔离学习与永久锁定",
+    }
 
 
 def ingest_external_ad_into_adbrain_kb(
     settings: AppSettings,
     con: sqlite3.Connection,
     ad_payload: dict[str, Any],
+    *,
+    site_id: str | None = None,
+    user_id: str = "",
+    user_name: str = "",
 ) -> dict[str, Any]:
     """Save a curated external competitor ad permanently into `intel_creatives` (with local image)
     and refresh `creative_slot_posteriors.adlib_longevity_boost` in the 4-Layer Knowledge Vault!
@@ -1900,56 +2743,140 @@ def ingest_external_ad_into_adbrain_kb(
     cluster_key = f"sc_{phash_hex[:12] if phash_hex else aid}"
     now = utc_now_iso()
 
-    con.execute(
-        """
-        INSERT INTO intel_creatives (
-            cluster_key, ext_ad_id, provider, keyword, countries_json,
-            page_id, page_name, landing_domain, link_url, ad_text, headline, cta,
-            collation_count, image_path, md5, phash, started_at,
-            max_running_days, seen_ads_count, seen_ad_ids_json,
-            visual_category, funnel_type, funnel_badge, hook_angle,
-            quality_score, starred, archived, ai_tagged, first_seen_at, last_seen_at
-        ) VALUES (?, ?, 'scrapecreators', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 1, ?, ?)
-        ON CONFLICT(cluster_key) DO UPDATE SET
-            max_running_days = MAX(intel_creatives.max_running_days, excluded.max_running_days),
-            collation_count = MAX(intel_creatives.collation_count, excluded.collation_count),
-            starred = 1,
-            archived = 0,
-            last_seen_at = excluded.last_seen_at
-        """,
-        (
-            cluster_key,
-            aid,
-            str(ad_payload.get("keyword") or "manual_search"),
-            json.dumps([country]),
-            str(ad_payload.get("pageId") or ""),
-            str(ad_payload.get("page") or ""),
-            str(ad_payload.get("host") or ad_payload.get("domain") or ""),
-            str(ad_payload.get("link") or ""),
-            body,
-            title,
-            str(ad_payload.get("cta") or ""),
-            variants,
-            rel_img_path,
-            md5_hex,
-            phash_hex,
-            str(ad_payload.get("start") or now[:10]),
-            days,
-            variants,
-            json.dumps([aid]),
-            vis_cat,
-            funnel_type,
-            funnel_badge,
-            hook_angle,
-            min(98.0, round(60.0 + min(30.0, days * 0.6) + min(8.0, variants * 1.5), 1)),
-            now,
-            now,
-        ),
-    )
+    existing_by_ext = con.execute(
+        "SELECT id, cluster_key, image_path, md5, phash, funnel_intel_json FROM intel_creatives WHERE ext_ad_id = ? ORDER BY id DESC LIMIT 1",
+        (aid,),
+    ).fetchone()
+
+    if existing_by_ext:
+        eff_img = rel_img_path or str(existing_by_ext["image_path"] or "")
+        eff_md5 = md5_hex or str(existing_by_ext["md5"] or "")
+        eff_phash = phash_hex or str(existing_by_ext["phash"] or "")
+        cluster_key = str(existing_by_ext["cluster_key"])
+        con.execute(
+            """
+            UPDATE intel_creatives
+            SET page_id = COALESCE(NULLIF(?, ''), page_id),
+                page_name = COALESCE(NULLIF(?, ''), page_name),
+                landing_domain = COALESCE(NULLIF(?, ''), landing_domain),
+                link_url = COALESCE(NULLIF(?, ''), link_url),
+                ad_text = COALESCE(NULLIF(?, ''), ad_text),
+                headline = COALESCE(NULLIF(?, ''), headline),
+                cta = COALESCE(NULLIF(?, ''), cta),
+                image_path = ?,
+                md5 = ?,
+                phash = ?,
+                max_running_days = MAX(max_running_days, ?),
+                collation_count = MAX(collation_count, ?),
+                starred = 1,
+                archived = 0,
+                last_seen_at = ?
+            WHERE id = ?
+            """,
+            (
+                str(ad_payload.get("pageId") or ""),
+                str(ad_payload.get("page") or ""),
+                str(ad_payload.get("host") or ad_payload.get("domain") or ""),
+                str(ad_payload.get("link") or ""),
+                body,
+                title,
+                str(ad_payload.get("cta") or ""),
+                eff_img,
+                eff_md5,
+                eff_phash,
+                days,
+                variants,
+                now,
+                int(existing_by_ext["id"]),
+            ),
+        )
+        saved_id = int(existing_by_ext["id"])
+        rel_img_path = eff_img
+    else:
+        con.execute(
+            """
+            INSERT INTO intel_creatives (
+                cluster_key, ext_ad_id, provider, keyword, countries_json,
+                page_id, page_name, landing_domain, link_url, ad_text, headline, cta,
+                collation_count, image_path, md5, phash, started_at,
+                max_running_days, seen_ads_count, seen_ad_ids_json,
+                visual_category, funnel_type, funnel_badge, hook_angle,
+                quality_score, starred, archived, ai_tagged, first_seen_at, last_seen_at
+            ) VALUES (?, ?, 'scrapecreators', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 1, ?, ?)
+            ON CONFLICT(cluster_key) DO UPDATE SET
+                ext_ad_id = COALESCE(NULLIF(excluded.ext_ad_id, ''), intel_creatives.ext_ad_id),
+                page_name = COALESCE(NULLIF(excluded.page_name, ''), intel_creatives.page_name),
+                ad_text = COALESCE(NULLIF(excluded.ad_text, ''), intel_creatives.ad_text),
+                headline = COALESCE(NULLIF(excluded.headline, ''), intel_creatives.headline),
+                image_path = CASE WHEN excluded.image_path != '' THEN excluded.image_path ELSE intel_creatives.image_path END,
+                max_running_days = MAX(intel_creatives.max_running_days, excluded.max_running_days),
+                collation_count = MAX(intel_creatives.collation_count, excluded.collation_count),
+                starred = 1,
+                archived = 0,
+                last_seen_at = excluded.last_seen_at
+            """,
+            (
+                cluster_key,
+                aid,
+                str(ad_payload.get("keyword") or "manual_search"),
+                json.dumps([country]),
+                str(ad_payload.get("pageId") or ""),
+                str(ad_payload.get("page") or ""),
+                str(ad_payload.get("host") or ad_payload.get("domain") or ""),
+                str(ad_payload.get("link") or ""),
+                body,
+                title,
+                str(ad_payload.get("cta") or ""),
+                variants,
+                rel_img_path,
+                md5_hex,
+                phash_hex,
+                str(ad_payload.get("start") or now[:10]),
+                days,
+                variants,
+                json.dumps([aid]),
+                vis_cat,
+                funnel_type,
+                funnel_badge,
+                hook_angle,
+                min(98.0, round(60.0 + min(30.0, days * 0.6) + min(8.0, variants * 1.5), 1)),
+                now,
+                now,
+            ),
+        )
+        row_id = con.execute("SELECT id FROM intel_creatives WHERE cluster_key = ?", (cluster_key,)).fetchone()
+        saved_id = int(row_id["id"]) if row_id else 0
+
+    if site_id is not None and saved_id > 0:
+        eff_scope = _norm_adlib_site_scope(site_id)
+        con.execute(
+            """
+            INSERT INTO site_adlib_favorites (
+                site_id, intel_id, ext_ad_id, starred, folder_name, note,
+                saved_by_user_id, saved_by_name, saved_at,
+                learning_status
+            ) VALUES (?, ?, ?, 1, ?, '', ?, ?, ?, 'NONE')
+            ON CONFLICT(site_id, intel_id) DO UPDATE SET
+                starred = 1,
+                ext_ad_id = COALESCE(NULLIF(excluded.ext_ad_id, ''), site_adlib_favorites.ext_ad_id)
+            """,
+            (
+                eff_scope,
+                saved_id,
+                aid,
+                DEFAULT_FAVORITE_FOLDER,
+                str(user_id or ""),
+                str(user_name or ""),
+                now,
+            ),
+        )
+
     con.commit()
     refresh_live_boosts_on_posteriors(con)
     return {
         "ok": True,
+        "id": saved_id,
+        "ext_ad_id": aid,
         "cluster_key": cluster_key,
         "visual_category": vis_cat,
         "funnel_type": funnel_type,
@@ -1958,19 +2885,387 @@ def ingest_external_ad_into_adbrain_kb(
     }
 
 
+def save_external_ad_favorite(
+    settings: AppSettings,
+    con: sqlite3.Connection,
+    *,
+    site_id: str | None = None,
+    intel_id: int | None = None,
+    ad_payload: dict[str, Any] | None = None,
+    folder: str = DEFAULT_FAVORITE_FOLDER,
+    note: str | None = None,
+    user_id: str = "",
+    user_name: str = "",
+) -> dict[str, Any]:
+    """Save an external ad into `site_adlib_favorites` strictly isolated to `site_id`
+    (with shared permanent local SSD image caching in `intel_creatives`).
+    """
+    scope = _norm_adlib_site_scope(site_id)
+    clean_folder = str(folder or DEFAULT_FAVORITE_FOLDER).strip()[:24] or DEFAULT_FAVORITE_FOLDER
+    clean_note = str(note or "").strip()[:160]
+
+    folders = _get_favorite_folders_config(con, site_id=scope)
+    if clean_folder not in folders:
+        folders.append(clean_folder)
+        _save_favorite_folders_config(con, folders, site_id=scope)
+
+    target_id = int(intel_id or 0)
+    if target_id <= 0:
+        if not isinstance(ad_payload, dict) or not str(ad_payload.get("id") or ad_payload.get("ad_archive_id") or "").strip():
+            raise ValueError("缺少有效素材 id 或外部广告数据")
+        ing = ingest_external_ad_into_adbrain_kb(settings, con, ad_payload)
+        target_id = int(ing.get("id") or 0)
+
+    row = con.execute("SELECT * FROM intel_creatives WHERE id = ?", (target_id,)).fetchone()
+    if not row:
+        raise ValueError(f"未找到收藏素材 #{target_id}")
+
+    prev = con.execute(
+        "SELECT * FROM site_adlib_favorites WHERE site_id = ? AND intel_id = ?",
+        (scope, target_id),
+    ).fetchone()
+    now = utc_now_iso()
+    final_note = clean_note if note is not None else (str(prev["note"] or "") if prev else "")
+    final_uid = str(user_id or (prev["saved_by_user_id"] if prev else "") or "")
+    final_uname = str(user_name or (prev["saved_by_name"] if prev else "") or "")
+    ext_id_str = str(row["ext_ad_id"] or "")
+
+    con.execute("UPDATE intel_creatives SET archived = 0, last_seen_at = ? WHERE id = ?", (now, target_id))
+    if prev:
+        con.execute(
+            """
+            UPDATE site_adlib_favorites
+            SET starred = 1,
+                ext_ad_id = COALESCE(NULLIF(?, ''), ext_ad_id),
+                folder_name = ?,
+                note = ?,
+                saved_by_user_id = ?,
+                saved_by_name = ?,
+                saved_at = ?
+            WHERE site_id = ? AND intel_id = ?
+            """,
+            (ext_id_str, clean_folder, final_note, final_uid, final_uname, now, scope, target_id),
+        )
+    else:
+        con.execute(
+            """
+            INSERT INTO site_adlib_favorites (
+                site_id, intel_id, ext_ad_id, starred, folder_name, note,
+                saved_by_user_id, saved_by_name, saved_at, learning_status
+            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, 'NONE')
+            """,
+            (scope, target_id, ext_id_str, clean_folder, final_note, final_uid, final_uname, now),
+        )
+    con.commit()
+
+    updated = con.execute(
+        f"{_SITE_FAV_JOIN_SELECT} WHERE sf.site_id = ? AND sf.intel_id = ?",
+        (scope, target_id),
+    ).fetchone()
+    fav_count = int(
+        con.execute(
+            "SELECT COUNT(*) FROM site_adlib_favorites sf JOIN intel_creatives ic ON ic.id = sf.intel_id WHERE sf.site_id = ? AND sf.starred = 1 AND ic.archived = 0",
+            (scope,),
+        ).fetchone()[0]
+    )
+    return {
+        "ok": True,
+        "site_id": scope,
+        "id": target_id,
+        "folder": clean_folder,
+        "favorites_count": fav_count,
+        "item": _serialize_intel_creative_row(updated) if updated else None,
+    }
+
+
+def remove_external_ad_favorite(
+    con: sqlite3.Connection,
+    *,
+    site_id: str | None = None,
+    intel_id: int | None = None,
+    ext_ad_id: str = "",
+) -> dict[str, Any]:
+    """Remove an item from THIS site's Favorites (`starred = 0` on `site_adlib_favorites`, zero cross-site impact)."""
+    scope = _norm_adlib_site_scope(site_id)
+    tid = int(intel_id or 0)
+    aid = str(ext_ad_id or "").strip()
+    if tid > 0:
+        rows = con.execute(
+            "SELECT intel_id, ext_ad_id, learning_status FROM site_adlib_favorites WHERE site_id = ? AND intel_id = ?",
+            (scope, tid),
+        ).fetchall()
+    elif aid:
+        rows = con.execute(
+            "SELECT intel_id, ext_ad_id, learning_status FROM site_adlib_favorites WHERE site_id = ? AND ext_ad_id = ?",
+            (scope, aid),
+        ).fetchall()
+    else:
+        raise ValueError("缺少有效收藏记录标识")
+    if not rows:
+        raise ValueError("本站收藏夹中未找到对应收藏记录")
+
+    removed_ids: list[int] = []
+    removed_ext = ""
+    for r in rows:
+        iid = int(r["intel_id"])
+        cur_ls = str(r["learning_status"] or "NONE").upper()
+        next_ls = "NONE" if cur_ls == "QUEUED" else cur_ls
+        con.execute(
+            """
+            UPDATE site_adlib_favorites
+            SET starred = 0,
+                folder_name = '',
+                learning_status = ?,
+                queued_for_learn_at = CASE WHEN ? = 'NONE' THEN NULL ELSE queued_for_learn_at END,
+                scheduled_settle_at = CASE WHEN ? = 'NONE' THEN NULL ELSE scheduled_settle_at END
+            WHERE site_id = ? AND intel_id = ?
+            """,
+            (next_ls, next_ls, next_ls, scope, iid),
+        )
+        removed_ids.append(iid)
+        removed_ext = str(r["ext_ad_id"] or "")
+    con.commit()
+    fav_count = int(
+        con.execute(
+            "SELECT COUNT(*) FROM site_adlib_favorites sf JOIN intel_creatives ic ON ic.id = sf.intel_id WHERE sf.site_id = ? AND sf.starred = 1 AND ic.archived = 0",
+            (scope,),
+        ).fetchone()[0]
+    )
+    return {
+        "ok": True,
+        "site_id": scope,
+        "removed_ids": removed_ids,
+        "ext_ad_id": removed_ext,
+        "favorites_count": fav_count,
+    }
+
+
+def manage_adlib_favorite_folders(
+    con: sqlite3.Connection,
+    *,
+    site_id: str | None = None,
+    action: str,
+    name: str = "",
+    new_name: str = "",
+) -> dict[str, Any]:
+    """Create, rename, or delete a custom favorite folder strictly inside `site_id`."""
+    scope = _norm_adlib_site_scope(site_id)
+    act = str(action or "").strip().lower()
+    fname = str(name or "").strip()[:24]
+    fnew = str(new_name or "").strip()[:24]
+    folders = _get_favorite_folders_config(con, site_id=scope)
+
+    if act == "create":
+        if not fname:
+            raise ValueError("请输入收藏夹名称")
+        if fname not in folders:
+            folders.append(fname)
+            _save_favorite_folders_config(con, folders, site_id=scope)
+            con.commit()
+    elif act == "rename":
+        if not fname or not fnew:
+            raise ValueError("请提供原名称与新名称")
+        if fname == DEFAULT_FAVORITE_FOLDER:
+            raise ValueError("默认收藏夹不支持重命名")
+        folders = [fnew if f == fname else f for f in folders]
+        if fnew not in folders:
+            folders.append(fnew)
+        _save_favorite_folders_config(con, folders, site_id=scope)
+        con.execute(
+            "UPDATE site_adlib_favorites SET folder_name = ? WHERE site_id = ? AND starred = 1 AND folder_name = ?",
+            (fnew, scope, fname),
+        )
+        con.commit()
+    elif act == "delete":
+        if not fname or fname == DEFAULT_FAVORITE_FOLDER:
+            raise ValueError("默认收藏夹不可删除")
+        folders = [f for f in folders if f != fname]
+        _save_favorite_folders_config(con, folders, site_id=scope)
+        con.execute(
+            "UPDATE site_adlib_favorites SET folder_name = ? WHERE site_id = ? AND starred = 1 AND folder_name = ?",
+            (DEFAULT_FAVORITE_FOLDER, scope, fname),
+        )
+        con.commit()
+    else:
+        raise ValueError(f"不支持的收藏夹操作: {act}")
+
+    return {"ok": True, "site_id": scope, "folders": _get_favorite_folders_config(con, site_id=scope)}
+
+
+def list_adlib_favorites(
+    con: sqlite3.Connection,
+    *,
+    site_id: str | None = None,
+    folder: str = "",
+    q: str = "",
+    mine_only: bool = False,
+    user_id: str = "",
+    include_unstarred: bool = False,
+    limit: int = 120,
+) -> dict[str, Any]:
+    """List external ad favorites strictly isolated to `site_id` (used in 外部素材库 and 素材解析改优 quick picker)."""
+    from ..utils.tz_clock import format_bjt_0900_slot_cn, next_0900_bjt_iso
+
+    scope = _norm_adlib_site_scope(site_id)
+    configured_folders = _get_favorite_folders_config(con, site_id=scope)
+    all_rows = con.execute(
+        f"""
+        {_SITE_FAV_JOIN_SELECT}
+        WHERE sf.site_id = ? AND ic.archived = 0
+        ORDER BY sf.starred DESC, sf.saved_at DESC, ic.max_running_days DESC, ic.id DESC
+        """,
+        (scope,),
+    ).fetchall()
+
+    total_vault_count = len(all_rows)
+    folder_counts: dict[str, int] = {f: 0 for f in configured_folders}
+    starred_ad_ids: list[str] = []
+    starred_folder_map: dict[str, dict[str, Any]] = {}
+    favorites_count = 0
+
+    serialized_all: list[dict[str, Any]] = []
+    for r in all_rows:
+        item = _serialize_intel_creative_row(r)
+        if item["starred"]:
+            favorites_count += 1
+            fn = item["folder"] or DEFAULT_FAVORITE_FOLDER
+            folder_counts[fn] = folder_counts.get(fn, 0) + 1
+            aid = str(item.get("ext_ad_id") or "").strip()
+            if aid:
+                starred_ad_ids.append(aid)
+                starred_folder_map[aid] = {
+                    "id": item["id"],
+                    "folder": fn,
+                    "note": item["note"],
+                }
+        serialized_all.append(item)
+
+    target_folder = str(folder or "").strip()
+    needle = str(q or "").strip().lower()
+    filtered: list[dict[str, Any]] = []
+    for item in serialized_all:
+        if not include_unstarred and not item["starred"]:
+            continue
+        if target_folder and item["folder"] != target_folder:
+            continue
+        if mine_only and user_id and item["saved_by_user_id"] != user_id:
+            continue
+        if needle:
+            hay = " ".join([
+                str(item.get("page_name") or ""),
+                str(item.get("ad_text") or ""),
+                str(item.get("headline") or ""),
+                str(item.get("landing_domain") or ""),
+                str(item.get("ext_ad_id") or ""),
+                str(item.get("folder") or ""),
+                str(item.get("note") or ""),
+                str(item.get("visual_category") or ""),
+            ]).lower()
+            if needle not in hay:
+                continue
+        filtered.append(item)
+
+    if not include_unstarred:
+        filtered.sort(key=lambda x: (str(x.get("saved_at") or ""), int(x.get("id") or 0)), reverse=True)
+
+    folder_objs: list[dict[str, Any]] = []
+    seen_f: set[str] = set()
+    for fname in configured_folders:
+        seen_f.add(fname)
+        folder_objs.append({"name": fname, "cnt": folder_counts.get(fname, 0), "is_default": fname == DEFAULT_FAVORITE_FOLDER})
+    for fname, cnt in folder_counts.items():
+        if fname not in seen_f:
+            folder_objs.append({"name": fname, "cnt": cnt, "is_default": fname == DEFAULT_FAVORITE_FOLDER})
+
+    next_run_iso = next_0900_bjt_iso()
+    next_slot_label_cn = format_bjt_0900_slot_cn(next_run_iso)
+    return {
+        "ok": True,
+        "site_id": scope,
+        "favorites_count": favorites_count,
+        "total_vault_count": total_vault_count,
+        "folders": folder_objs,
+        "starred_ad_ids": starred_ad_ids,
+        "starred_folder_map": starred_folder_map,
+        "next_learn_run_utc_iso": next_run_iso,
+        "next_learn_slot_label_cn": next_slot_label_cn,
+        "scheduled_bjt_slot": f"下一个北京时间 09:00 AM（{next_slot_label_cn}）",
+        "items": filtered[: max(1, int(limit))],
+    }
+
+
 def stage_external_ad_for_creative_lab(
     settings: AppSettings,
-    ad_payload: dict[str, Any],
+    ad_payload: dict[str, Any] | None = None,
+    *,
+    con: sqlite3.Connection | None = None,
+    site_id: str | None = None,
+    viewer_role: str = "BUYER",
+    intel_id: int | None = None,
 ) -> dict[str, Any]:
-    """Prepare a public external ad's image/poster + copy for 1-click handoff into Creative Lab (`素材解析与改优`)
-    so buyers/supervisors can extract patterns & craft compliant original creatives (never verbatim copy!).
+    """Prepare a public external ad's image/poster + copy + cross-site collision brief for 1-click handoff into Creative Lab.
+    Reads `favorite_folder` / `favorite_note` strictly from THIS `site_id`'s `site_adlib_favorites` row!
     """
-    aid = str(ad_payload.get("id") or ad_payload.get("ad_archive_id") or "").strip()
-    img_url = str(ad_payload.get("poster") or ((ad_payload.get("images") or [""])[0]) or "").strip()
+    payload = dict(ad_payload) if isinstance(ad_payload, dict) else {}
+    scope = _norm_adlib_site_scope(site_id)
+    db_row = None
+    sf_row = None
+    if con is not None:
+        tid = int(intel_id or payload.get("intel_id") or 0)
+        if tid > 0:
+            db_row = con.execute("SELECT * FROM intel_creatives WHERE id = ? AND archived = 0", (tid,)).fetchone()
+            if db_row is not None:
+                sf_row = con.execute(
+                    "SELECT folder_name, note FROM site_adlib_favorites WHERE site_id = ? AND intel_id = ? AND starred = 1",
+                    (scope, int(db_row["id"])),
+                ).fetchone()
+        elif str(payload.get("id") or payload.get("ad_archive_id") or "").strip():
+            lookup_aid = str(payload.get("id") or payload.get("ad_archive_id") or "").strip()
+            db_row = con.execute(
+                "SELECT * FROM intel_creatives WHERE ext_ad_id = ? AND archived = 0 ORDER BY id DESC LIMIT 1",
+                (lookup_aid,),
+            ).fetchone()
+            if db_row is not None:
+                sf_row = con.execute(
+                    "SELECT folder_name, note FROM site_adlib_favorites WHERE site_id = ? AND intel_id = ? AND starred = 1",
+                    (scope, int(db_row["id"])),
+                ).fetchone()
+
+    fav_meta = {"folder": "", "note": ""}
+    if sf_row is not None:
+        fav_meta = {"folder": str(sf_row["folder_name"] or ""), "note": str(sf_row["note"] or "")}
+    if db_row is not None:
+        try:
+            c_list = json.loads(db_row["countries_json"] or '["US"]')
+            db_country = str(c_list[0] if isinstance(c_list, list) and c_list else "US").upper()
+        except Exception:
+            db_country = "US"
+        payload.setdefault("id", str(db_row["ext_ad_id"] or f"intel_{db_row['id']}"))
+        payload.setdefault("page", str(db_row["page_name"] or ""))
+        payload.setdefault("body", str(db_row["ad_text"] or ""))
+        payload.setdefault("title", str(db_row["headline"] or ""))
+        payload.setdefault("cta", str(db_row["cta"] or ""))
+        payload.setdefault("host", str(db_row["landing_domain"] or ""))
+        payload.setdefault("link", str(db_row["link_url"] or ""))
+        payload.setdefault("country", db_country)
+        payload.setdefault("days", int(db_row["max_running_days"] or 1))
+
+    aid = str(payload.get("id") or payload.get("ad_archive_id") or "").strip()
+    img_url = str(payload.get("poster") or ((payload.get("images") or [""])[0]) or "").strip()
     b64_data_uri = ""
     mime_type = "image/jpeg"
     filename = f"ext_ref_{aid or 'ad'}.jpg"
-    if img_url and is_fb_cdn_url(img_url):
+
+    # Prefer permanent local SSD image cached in `intel_creatives` (0ms, immune to Meta CDN expiry!)
+    if db_row is not None and str(db_row["image_path"] or "").strip():
+        local_img = _resolve_local_intel_image(settings, str(db_row["image_path"]))
+        if local_img:
+            raw_bytes, l_mime, l_name = local_img
+            mime_type = l_mime
+            filename = l_name or filename
+            b64_data_uri = f"data:{mime_type};base64," + base64.b64encode(raw_bytes).decode("ascii")
+
+    if not b64_data_uri and img_url and is_fb_cdn_url(img_url):
         cached = fetch_and_cache_fb_image(settings, img_url)
         if cached:
             bin_p, ct = cached
@@ -1979,84 +3274,113 @@ def stage_external_ad_for_creative_lab(
             filename = f"ext_ref_{aid or 'ad'}{ext}"
             b64_data_uri = f"data:{mime_type};base64," + base64.b64encode(bin_p.read_bytes()).decode("ascii")
 
+    cross_brief = None
+    if con is not None and aid:
+        try:
+            from ..engines.intel_cross_analyzer import analyze_external_ad_vs_store
+
+            cross_res = analyze_external_ad_vs_store(
+                settings,
+                con,
+                ad_id=aid,
+                site_id=None if (scope == ADMIN_ADLIB_SCOPE or scope.startswith("__USER__:")) else site_id,
+                viewer_role=viewer_role,
+                ad_seed=payload,
+                allow_llm=False,
+            )
+            cross_brief = cross_res.get("creative_lab_cross_brief")
+        except Exception:
+            cross_brief = None
+
+    eff_country = str(payload.get("country") or "US").upper()
+    if eff_country not in ("US", "PR"):
+        eff_country = "US"
+
     return {
         "ok": True,
+        "intel_id": int(db_row["id"]) if db_row is not None else None,
         "ad_archive_id": aid,
-        "page_name": str(ad_payload.get("page") or ""),
-        "country": str(ad_payload.get("country") or "US").upper(),
-        "primary_text": str(ad_payload.get("body") or ""),
-        "headline_text": str(ad_payload.get("title") or ""),
-        "description_text": str(ad_payload.get("linkDesc") or ""),
+        "page_name": str(payload.get("page") or ""),
+        "country": eff_country,
+        "primary_text": str(payload.get("body") or ""),
+        "headline_text": str(payload.get("title") or ""),
+        "description_text": str(payload.get("linkDesc") or ""),
         "filename": filename,
         "mime_type": mime_type,
         "image_data_uri": b64_data_uri,
         "has_image": bool(b64_data_uri),
-        "epistemic_note_cn": "已将公开同行样本载入【素材解析与改优】用于拆解构图与卖点结构。请勿直接盗用原图投放（系统预审闸门将拦截原图照搬），请据此让美工/AI 二创原创素材。",
+        "favorite_folder": fav_meta.get("folder") or "",
+        "favorite_note": fav_meta.get("note") or "",
+        "max_running_days": int(payload.get("days") or (db_row["max_running_days"] if db_row is not None else 1) or 1),
+        "cross_site_brief": cross_brief,
+        "epistemic_note_cn": "已载入同行参考原图与文案，请按我方站点核心卖点二创原创素材，勿原图照搬。",
     }
 
 
 def list_shared_curated_adlib_vault(
     con: sqlite3.Connection,
     *,
+    site_id: str | None = None,
     visual_category: str = "",
     funnel_type: str = "",
     q: str = "",
     starred_only: bool = False,
     limit: int = 80,
 ) -> dict[str, Any]:
-    """Team-wide curated external benchmark vault (`ADMIN` + `BUYER`) backed by controlled `/api/media/peer-benchmark/{id}`."""
-    clauses = ["archived = 0"]
-    params: list[Any] = []
+    """Per-site isolated curated external benchmark vault backed by `site_adlib_favorites`."""
+    scope = _norm_adlib_site_scope(site_id)
+    clauses = ["sf.site_id = ?", "ic.archived = 0"]
+    params: list[Any] = [scope]
     if visual_category.strip():
-        clauses.append("visual_category = ?")
+        clauses.append("ic.visual_category = ?")
         params.append(visual_category.strip())
     if funnel_type.strip():
-        clauses.append("funnel_type = ?")
+        clauses.append("ic.funnel_type = ?")
         params.append(funnel_type.strip())
     if starred_only:
-        clauses.append("starred = 1")
+        clauses.append("sf.starred = 1")
     if q.strip():
         like = f"%{q.strip()}%"
-        clauses.append("(page_name LIKE ? OR ad_text LIKE ? OR headline LIKE ? OR landing_domain LIKE ? OR ext_ad_id LIKE ?)")
+        clauses.append("(ic.page_name LIKE ? OR ic.ad_text LIKE ? OR ic.headline LIKE ? OR ic.landing_domain LIKE ? OR ic.ext_ad_id LIKE ?)")
         params.extend([like, like, like, like, like])
 
     rows = con.execute(
         f"""
-        SELECT id, cluster_key, ext_ad_id, provider, keyword, countries_json,
-               page_id, page_name, landing_domain, link_url, ad_text, headline, cta,
-               collation_count, image_path, started_at, max_running_days, seen_ads_count,
-               visual_category, funnel_type, funnel_badge, hook_angle, adaptation_guide,
-               quality_score, starred, last_seen_at
-        FROM intel_creatives
+        {_SITE_FAV_JOIN_SELECT}
         WHERE {' AND '.join(clauses)}
-        ORDER BY starred DESC, max_running_days DESC, quality_score DESC, id DESC
+        ORDER BY sf.starred DESC, ic.max_running_days DESC, ic.quality_score DESC, ic.id DESC
         LIMIT ?
         """,
         (*params, int(limit)),
     ).fetchall()
 
-    items = []
-    for r in rows:
-        d = dict(r)
-        try:
-            d["countries"] = json.loads(d.pop("countries_json") or '["US"]')
-        except Exception:
-            d["countries"] = ["US"]
-        has_img = bool(d.pop("image_path", ""))
-        d["media_url"] = f"/api/media/peer-benchmark/{d['id']}" if has_img else ""
-        d["library_url"] = _public_adlib_citation_url(str(d.get("ext_ad_id") or ""))
-        d["starred"] = bool(d.get("starred"))
-        items.append(d)
+    items = [_serialize_intel_creative_row(r) for r in rows]
+    fav_count = int(
+        con.execute(
+            "SELECT COUNT(*) FROM site_adlib_favorites sf JOIN intel_creatives ic ON ic.id = sf.intel_id WHERE sf.site_id = ? AND sf.starred = 1 AND ic.archived = 0",
+            (scope,),
+        ).fetchone()[0]
+    )
 
     cats = [
         {"visual_category": r["visual_category"], "cnt": r["cnt"]}
         for r in con.execute(
-            "SELECT visual_category, COUNT(*) AS cnt FROM intel_creatives WHERE archived = 0 AND visual_category != '' GROUP BY visual_category ORDER BY cnt DESC"
+            """
+            SELECT ic.visual_category, COUNT(*) AS cnt
+            FROM site_adlib_favorites sf
+            JOIN intel_creatives ic ON ic.id = sf.intel_id
+            WHERE sf.site_id = ? AND sf.starred = 1 AND ic.archived = 0 AND ic.visual_category != ''
+            GROUP BY ic.visual_category
+            ORDER BY cnt DESC
+            """,
+            (scope,),
         ).fetchall()
     ]
     return {
         "ok": True,
+        "site_id": scope,
         "total_count": len(items),
+        "favorites_count": fav_count,
         "categories": cats,
         "items": items,
     }

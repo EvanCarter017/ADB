@@ -15,3 +15,7 @@ Thumbs.db
 *.zip
 /materials/
 /.worktrees/
+
+.agents/
+
+.interface-design/

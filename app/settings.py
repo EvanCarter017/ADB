@@ -21,6 +21,7 @@ class AppSettings:
     gemini_api_key: str
     gemini_model: str
     gemini_pro_model: str
+    gemini_image_model: str
     gemini_base_url: str
     openai_api_key: str
     openai_model: str
@@ -31,10 +32,21 @@ class AppSettings:
     capi_snapshot_json: Path
     roxy_vault_sqlite_path: Path | None
     seed_demo_records: bool
+    account_hub_base_url: str = ""
+    account_hub_api_key: str = ""
+    account_hub_auto_sync_minutes: int = 30
+    scrm_base_url: str = ""
+    scrm_api_key: str = ""
+    scrm_hmac_secret: str = ""
+    scrm_auto_pull_minutes: int = 30
 
     @property
     def ai_runtime_path(self) -> Path:
         return self.data_dir / "ai_runtime.json"
+
+    @property
+    def integrations_runtime_path(self) -> Path:
+        return self.data_dir / "integrations_runtime.json"
 
     @property
     def scrapers_config_path(self) -> Path:
@@ -90,6 +102,7 @@ def load_settings(root_override: str | Path | None = None) -> AppSettings:
         gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
         gemini_model=os.environ.get("GEMINI_MODEL", "gemini-4-neon").strip() or "gemini-4-neon",
         gemini_pro_model=os.environ.get("GEMINI_PRO_MODEL", "gemini-4-carbon").strip() or "gemini-4-carbon",
+        gemini_image_model=os.environ.get("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip() or "gemini-2.5-flash-image",
         gemini_base_url=os.environ.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").strip().rstrip("/"),
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
         openai_model=os.environ.get("OPENAI_MODEL", "gpt-6.2-astra").strip() or "gpt-6.2-astra",
@@ -100,4 +113,11 @@ def load_settings(root_override: str | Path | None = None) -> AppSettings:
         capi_snapshot_json=capi_json,
         roxy_vault_sqlite_path=roxy_path,
         seed_demo_records=os.environ.get("SEED_DEMO_RECORDS", "1").strip() not in ("0", "false", "no"),
+        account_hub_base_url=os.environ.get("ACCOUNT_HUB_BASE_URL", "").strip().rstrip("/"),
+        account_hub_api_key=os.environ.get("ACCOUNT_HUB_API_KEY", "").strip(),
+        account_hub_auto_sync_minutes=max(5, int(os.environ.get("ACCOUNT_HUB_AUTO_SYNC_MINUTES", "30"))),
+        scrm_base_url=os.environ.get("SCRM_BASE_URL", "").strip().rstrip("/"),
+        scrm_api_key=os.environ.get("SCRM_API_KEY", "").strip(),
+        scrm_hmac_secret=os.environ.get("SCRM_HMAC_SECRET", "").strip(),
+        scrm_auto_pull_minutes=max(5, int(os.environ.get("SCRM_AUTO_PULL_MINUTES", "30"))),
     )

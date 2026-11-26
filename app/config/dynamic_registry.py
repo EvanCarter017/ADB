@@ -26,9 +26,9 @@ ALL_SITE_STATUSES: set[str] = OPERABLE_SITE_STATUSES | NON_OPERABLE_SITE_STATUSE
 ATTRIBUTION_MODES: set[str] = {"BOUND_VERIFIED", "LEGACY_UNBOUND"}
 
 ACCOUNT_STATUS_LABELS_CN: dict[str, str] = {
-    "ACTIVE": "正常在投可操作",
-    "PAUSED_OPERABLE": "暂停待命可操作",
-    "BANNED": "已封禁死户",
+    "ACTIVE": "在投（ACTIVE）",
+    "PAUSED_OPERABLE": "备用/暂停可操作",
+    "BANNED": "已封归档",
     "RETIRED": "已停用退租户",
     "LEGACY_READONLY": "历史只读死户",
 }
@@ -53,7 +53,7 @@ def normalize_account_status(raw: str | None, default: str = "ACTIVE") -> str:
         return "BANNED"
     if s in {"ARCHIVED", "READONLY", "LEGACY"}:
         return "LEGACY_READONLY"
-    if s in {"PAUSED"}:
+    if s in {"PAUSED", "STANDBY", "BACKUP"}:
         return "PAUSED_OPERABLE"
     return default
 
@@ -124,6 +124,20 @@ class DynamicRegistry:
             return int(float(val))
         except (TypeError, ValueError):
             return default
+
+    def get_bool(self, key: str, default: bool = False) -> bool:
+        val = self.get_hyperparam(key, default)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("1", "true", "yes", "on"):
+                return True
+            if low in ("0", "false", "no", "off", ""):
+                return False
+        return default
 
     def set_hyperparam(self, key: str, value: Any, description_cn: str | None = None) -> None:
         now = utc_now_iso()
@@ -400,10 +414,75 @@ class DynamicRegistry:
             d["site_status"] = st_norm
             d["site_status_cn"] = SITE_STATUS_LABELS_CN.get(st_norm, st_norm)
             d["site_is_operable"] = bool(int(d.get("is_active", 1))) and is_site_operable(st_norm)
+            # Dual-layer daily budget cap governance (Iron Law #4)
+            default_cap = float(
+                d["default_daily_budget_cap_usd"]
+                if d.get("default_daily_budget_cap_usd") is not None
+                else (d.get("daily_budget_cap_usd") or 250.0)
+            )
+            override_raw = d.get("admin_override_budget_cap_usd")
+            override_cap = float(override_raw) if (override_raw is not None and str(override_raw).strip() != "") else None
+            eff_cap = round(override_cap if override_cap is not None else default_cap, 2)
+            d["default_daily_budget_cap_usd"] = round(default_cap, 2)
+            d["admin_override_budget_cap_usd"] = round(override_cap, 2) if override_cap is not None else None
+            d["effective_budget_cap_usd"] = eff_cap
+            d["daily_budget_cap_usd"] = eff_cap
             if operable_only and not d["site_is_operable"]:
                 continue
             out.append(d)
         return out
+
+    def set_site_budget_cap_override(
+        self,
+        site_id: str,
+        *,
+        admin_override_budget_cap_usd: float | None = None,
+        default_daily_budget_cap_usd: float | None = None,
+        updated_by: str = "u_admin",
+    ) -> dict[str, Any]:
+        """Update dual-layer budget caps (`default_daily_budget_cap_usd` and/or `admin_override_budget_cap_usd`).
+        Passing `admin_override_budget_cap_usd=None` clears the override and falls back to default cap.
+        """
+        site = self.get_site(site_id)
+        if not site:
+            raise ValueError(f"未知站点: {site_id}")
+        now = utc_now_iso()
+        new_default = (
+            round(float(default_daily_budget_cap_usd), 2)
+            if default_daily_budget_cap_usd is not None
+            else float(site["default_daily_budget_cap_usd"])
+        )
+        if new_default <= 0:
+            raise ValueError("默认预算上限必须大于 0")
+        new_override: float | None = None
+        if admin_override_budget_cap_usd is not None:
+            new_override = round(float(admin_override_budget_cap_usd), 2)
+            if new_override <= 0:
+                raise ValueError("主管修改预算上限必须大于 0")
+        eff_cap = new_override if new_override is not None else new_default
+        self.con.execute(
+            """
+            UPDATE sites
+            SET default_daily_budget_cap_usd = ?,
+                admin_override_budget_cap_usd = ?,
+                daily_budget_cap_usd = ?,
+                budget_override_by = ?,
+                budget_override_updated_at = ?,
+                updated_at = ?
+            WHERE site_id = ?
+            """,
+            (
+                new_default,
+                new_override,
+                eff_cap,
+                updated_by if new_override is not None else None,
+                now if new_override is not None else None,
+                now,
+                site_id,
+            ),
+        )
+        self.con.commit()
+        return self.get_site(site_id) or {}
 
     def get_site(self, site_id: str) -> dict[str, Any] | None:
         sites = [s for s in self.list_sites(active_only=False) if s["site_id"] == site_id]

@@ -63,8 +63,11 @@ CANONICAL_TOPOLOGY_ROLES: dict[str, dict[str, str]] = {
     "whatsapp_voc_insights": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "私域客服客户原声异议与成交话术库"},
     "creative_prescriptions_log": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "跨站排他三必改素材处方与一键生链台账"},
     "knowledge_sync_staging": {"stage": "四层混合知识库与防撞推荐闭环", "role_cn": "防污染周度知识入库预览与回滚快照表"},
-    "adlib_monitoring_baselines": {"stage": "上游外部同行采集底座", "role_cn": "公开广告资料库监控基线与可见变动对比归档"},
+    "adlib_monitoring_baselines": {"stage": "上游外部同行采集底座", "role_cn": "各站点独立隔离的公开广告资料库监控基线与可见变动对比归档"},
+    "site_adlib_favorites": {"stage": "上游外部同行采集底座", "role_cn": "各站点独立隔离的外部素材收藏夹、备注与每日09:00定时学习状态表"},
     "adlib_deep_cache": {"stage": "上游外部同行采集底座", "role_cn": "单条广告八维深度穿透与同行独立站共享缓存"},
+    "ai_content_feedback": {"stage": "复盘报告与操盘铁律进化", "role_cn": "AI 分析建议、简报与对话内容的喜欢/不喜欢评价反馈账本"},
+    "external_sync_cursors": {"stage": "外部平台桥接与增量游标", "role_cn": "统一账号管理系统与 SCRM 缓冲区增量拉取游标与状态记录"},
 }
 
 FORBIDDEN_TECH_TOKENS_RE = re.compile(r"(\$|spend|revenue|profit|cogs|gross_paid|roas|\broi\b)", re.IGNORECASE)

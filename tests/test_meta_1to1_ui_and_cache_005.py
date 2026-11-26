@@ -232,7 +232,15 @@ def test_3_buyer_workbench_sanitized_ad_accounts_and_stop_loss_account_id(env_00
     }
     for a in accts:
         assert not (set(a.keys()) & forbidden_acct_keys)
-        assert set(a.keys()) == {"ad_account_id", "site_id", "account_timezone", "account_status"}
+        assert set(a.keys()) == {
+            "ad_account_id",
+            "site_id",
+            "account_timezone",
+            "account_status",
+            "account_name",
+            "bm_note",
+            "market_note",
+        }
 
     bp8 = next(b for b in wb["battle_blueprints_1600"] if b["site_id"] == "s0008")
     pause_rows = bp8["pause_immediately_ads"]

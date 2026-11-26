@@ -46,7 +46,8 @@ def _make_png(seed: int) -> bytes:
 
 @pytest.fixture()
 def bridge_env(monkeypatch):
-    with tempfile.TemporaryDirectory() as tmp:
+    import gc
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp_path = Path(tmp)
         monkeypatch.setenv("ADBRAIN_DATA_DIR", str(tmp_path / "data"))
         monkeypatch.setenv("ADBRAIN_DB_PATH", str(tmp_path / "data" / "test_wp_bridge.sqlite"))
@@ -59,6 +60,7 @@ def bridge_env(monkeypatch):
         app = create_app(tmp_path)
         with TestClient(app) as _:
             yield app, tmp_path
+        gc.collect()
 
 
 def _login(app, username: str, password: str) -> TestClient:
@@ -1302,6 +1304,328 @@ def test_two_stage_configurable_brand_and_blue_v_exclusivity(bridge_env, monkeyp
     leak_viols = r_cross_leak.json()["hard_gate_violations"]
     assert r_cross_leak.json()["verdict"] == "HARD_GATE_BLOCK"
     assert any(v["code"] == "CROSS_SITE_BRAND_LEAK" and v["match"].lower() == "aurapept" for v in leak_viols)
+
+
+def test_7_wp_creatives_delete_bridge_all_outcomes_and_pending_deploy_fallback(bridge_env, monkeypatch):
+    """DoD #7 (2026-11-25 §5 `POST /peptide/v1/adbrain/creatives/delete`):
+    Verify:
+      1) Exact HMAC-SHA256 signing & raw-body parity for `/peptide/v1/adbrain/creatives/delete`.
+      2) Live `result=deleted` & `already_deleted` void local code and clear hashes/tracking_url.
+      3) Live `result=archived` (`reason=has_data` / `used_by_ads`) & `already_archived` preserve all local data
+         and only set `links_vault_archived=True`.
+      4) Live `if_in_use=fail` returning `409 creative_in_use` MUST NOT retry (exactly 1 HTTP attempt) and returns 409.
+      5) Pre-deployment `404 rest_no_route` gracefully falls back to lossless local archive for `if_in_use=archive`,
+         and returns 501 `route_not_deployed` for `if_in_use=fail`.
+      6) `GET pull` `creatives_catalog[].status == 'archived'` syncs `links_vault_archived=True` losslessly.
+      7) Cross-buyer RBAC (`MG` cannot delete `GH`'s `s0008` creative -> 403).
+    """
+    from app.integrations.store_link_api import ROUTE_DELETE
+
+    app, _ = bridge_env
+    tech = _login(app, "tech", "tech888")
+    gh = _login(app, "GH", "buyer123")
+    mg = _login(app, "MG", "buyer123")
+
+    secret = "del_hmac_secret_20261125_abcdef1234567890"
+    cfg_r = tech.post(
+        "/api/tech/sites/s0008/bridge-config",
+        json={
+            "store_api_base_url": "https://vialcove.example.com/wp-json/peptide/v1/adbrain/",
+            "store_api_hmac_secret": secret,
+        },
+    )
+    assert cfg_r.status_code == 200, cfg_r.text
+
+    # Seed 4 creatives via `pull` (including 1 already `status: archived` from store!)
+    con = connect_db(app.state.settings.db_path)
+    try:
+        from app.config.dynamic_registry import DynamicRegistry
+        from app.ingestors.store_sync import ingest_store_bridge_payload
+
+        ingest_store_bridge_payload(
+            DynamicRegistry(con),
+            "s0008",
+            {
+                "from": "2026-11-25",
+                "to": "2026-11-25",
+                "mode": "last",
+                "creatives_catalog": [
+                    {"code": "C0901", "status": "active", "landing_url": "https://www.vialcove.com/"},
+                    {"code": "C0902", "status": "active", "landing_url": "https://www.vialcove.com/"},
+                    {"code": "C0903", "status": "active", "landing_url": "https://www.vialcove.com/"},
+                    {"code": "C0904", "status": "archived", "landing_url": "https://www.vialcove.com/"},
+                ],
+                "range_board": {
+                    "rows": [
+                        {"code": "C0902", "visitors": 42, "valid_visitors": 30, "orders": 2, "sales_cents": 24000, "spend_cents": 5000},
+                        {"code": "C0904", "visitors": 15, "valid_visitors": 11, "orders": 1, "sales_cents": 12000, "spend_cents": 2000},
+                    ]
+                },
+            },
+        )
+    finally:
+        con.close()
+
+    calls: list[dict] = []
+
+    def _mock_delete_wp(method, url, content=None, headers=None, timeout=None, **kwargs):
+        raw_body = content or b""
+        hdrs = dict(headers or {})
+        calls.append({"method": method, "url": url, "content": raw_body, "headers": hdrs})
+        req = httpx.Request(method, url)
+        if url.endswith("/options") or "route=/peptide/v1/adbrain/options" in url:
+            return httpx.Response(200, request=req, json={"ok": True, "home_url": "https://www.vialcove.com/", "vocab": [], "landing_pages": []})
+
+        # Verify exact HMAC-SHA256 signature on every `creatives/delete` call
+        recomputed = build_adbrain_bridge_headers(
+            hdrs["X-AdBrain-Site"],
+            secret,
+            method,
+            ROUTE_DELETE,
+            raw_body,
+            timestamp=hdrs["X-AdBrain-Time"],
+            nonce=hdrs["X-AdBrain-Nonce"],
+        )
+        assert hdrs["X-AdBrain-Sign"] == recomputed["X-AdBrain-Sign"]
+        payload = json.loads(raw_body.decode("utf-8"))
+        code = payload["code"]
+        if_in_use = payload.get("if_in_use", "archive")
+
+        if code == "C0901":
+            return httpx.Response(200, request=req, json={"ok": True, "code": "C0901", "result": "deleted", "reason": ""})
+        if code == "C0902" and if_in_use == "fail":
+            return httpx.Response(
+                409,
+                request=req,
+                json={"ok": False, "code": "creative_in_use", "message": "This creative already has visitors or spend.", "reason": "has_data"},
+            )
+        if code == "C0902" and if_in_use == "archive":
+            return httpx.Response(200, request=req, json={"ok": True, "code": "C0902", "result": "archived", "reason": "has_data"})
+        if code == "C0903":
+            return httpx.Response(404, request=req, json={"code": "rest_no_route", "message": "No route was found matching the URL and request method."})
+        return httpx.Response(404, request=req, json={"ok": False, "code": "creative_not_found", "message": "Creative not found."})
+
+    monkeypatch.setattr(httpx, "request", _mock_delete_wp)
+
+    # Verify `status: archived` from pull synced `links_vault_archived=True` while preserving visitors & orders
+    wb0 = gh.get("/api/workbench").json()
+    c904 = next(c for c in wb0["creatives_vault"] if c["store_cr_code"] == "C0904")
+    assert c904["links_vault_archived"] is True
+    assert c904["store_visitors_cnt"] == 15 and c904["store_orders_cnt"] == 1
+
+    # Cross-buyer RBAC: MG cannot delete GH's s0008 link
+    assert mg.post("/api/creatives/s0008/C0901/delete", json={"if_in_use": "archive"}).status_code == 403
+    assert mg.delete("/api/creatives/s0008/C0901").status_code == 403
+
+    # 1) Unused creative C0901 -> live `result=deleted` -> permanently removed from active workbench & hashes cleared
+    r_del = gh.post("/api/creatives/s0008/C0901/delete", json={"if_in_use": "archive"})
+    assert r_del.status_code == 200, r_del.text
+    j_del = r_del.json()
+    assert j_del["ok"] is True and j_del["result"] == "deleted" and j_del["remote_supported"] is True
+    wb1 = gh.get("/api/workbench").json()
+    assert all(c["store_cr_code"] != "C0901" for c in wb1["creatives_vault"])
+
+    # 2) In-use creative C0902 with `if_in_use=fail` -> 409 `creative_in_use` with ZERO retries!
+    calls_before_409 = len([c for c in calls if "creatives/delete" in c["url"]])
+    r_409 = gh.delete("/api/creatives/s0008/C0902?if_in_use=fail")
+    assert r_409.status_code == 409, r_409.text
+    calls_after_409 = len([c for c in calls if "creatives/delete" in c["url"]])
+    assert calls_after_409 - calls_before_409 == 1, "409 creative_in_use MUST NEVER be retried!"
+    assert r_409.json()["detail"]["code"] == "creative_in_use"
+    assert r_409.json()["detail"]["reason"] == "has_data"
+
+    # 3) In-use creative C0902 with default `if_in_use=archive` -> live `result=archived`, data 100% preserved
+    r_arc = gh.delete("/api/creatives/s0008/C0902")
+    assert r_arc.status_code == 200, r_arc.text
+    assert r_arc.json()["result"] == "archived" and r_arc.json()["reason"] == "has_data"
+    wb2 = gh.get("/api/workbench").json()
+    c902 = next(c for c in wb2["creatives_vault"] if c["store_cr_code"] == "C0902")
+    assert c902["links_vault_archived"] is True
+    assert c902["lifecycle_state"] == "TESTING_ABO"
+    assert c902["store_visitors_cnt"] == 42 and c902["store_orders_cnt"] == 2
+
+    # 4) Pre-deployment `404 rest_no_route` on C0903:
+    #    - `if_in_use=fail` -> 501 `route_not_deployed`
+    r_501 = gh.post("/api/creatives/s0008/C0903/delete", json={"if_in_use": "fail"})
+    assert r_501.status_code == 501, r_501.text
+
+    # Seed local associations for C0903 (reclaimed map, winner slot, visitor, order, snapshot) to prove full local purge!
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute(
+            "INSERT OR REPLACE INTO store_reclaimed_ads_map (site_id, meta_ad_id, meta_ad_name, reclaimed_cr_code, global_cr_id, synced_at_gmt) "
+            "VALUES ('s0008', 'ad_c0903_test', 'C0903_Test', 'C0903', 's0008_C0903', '2026-11-26T00:00:00Z')"
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO site_winner_staging_slots (site_id, global_cr_id, slot_status, staged_at_gmt) "
+            "VALUES ('s0008', 's0008_C0903', 'WAITING_3_PACK', '2026-11-26T00:00:00Z')"
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO visitor_profiles_14d (visit_id, site_id, store_cr_code, global_cr_id, country_code, visited_at_gmt) "
+            "VALUES ('vis_c0903_test', 's0008', 'C0903', 's0008_C0903', 'US', '2026-11-26T00:00:00Z')"
+        )
+        con.commit()
+
+    #    - `if_in_use=archive` -> live-first attempted, then degrades cleanly to purging ALL local associations!
+    r_fb = gh.post("/api/creatives/s0008/C0903/delete", json={"if_in_use": "archive"})
+    assert r_fb.status_code == 200, r_fb.text
+    fb_j = r_fb.json()
+    assert fb_j["ok"] is True and fb_j["remote_supported"] is False and fb_j["result"] == "local_purged_degraded"
+    assert fb_j["purged_associations"]["reclaimed_ads"] == 1
+    assert fb_j["purged_associations"]["winner_slots"] == 1
+    assert fb_j["purged_associations"]["visitors_detached"] == 1
+
+    # C0903 is completely gone from workbench (both active and archived lists!)
+    wb3 = gh.get("/api/workbench").json()
+    assert all(c["store_cr_code"] != "C0903" for c in wb3["creatives_vault"])
+
+    # Verify DB associations are fully cleared & tombstone prevents resurrection on subsequent WP bridge sync!
+    with connect_db(app.state.settings.db_path) as con:
+        assert con.execute("SELECT COUNT(*) FROM store_reclaimed_ads_map WHERE global_cr_id = 's0008_C0903'").fetchone()[0] == 0
+        assert con.execute("SELECT COUNT(*) FROM site_winner_staging_slots WHERE global_cr_id = 's0008_C0903'").fetchone()[0] == 0
+        assert con.execute("SELECT global_cr_id FROM visitor_profiles_14d WHERE visit_id = 'vis_c0903_test'").fetchone()[0] is None
+        cv3 = con.execute("SELECT lifecycle_state, file_path, image_phash FROM creatives_vault WHERE global_cr_id = 's0008_C0903'").fetchone()
+        assert cv3["lifecycle_state"] == "LEGACY_ARCHIVED" and cv3["file_path"] == "deleted_by_user" and cv3["image_phash"] is None
+
+    # Re-sync from live WP store (which still advertises C0903 in creatives_catalog, ads_map & range_board): MUST NOT resurrect!
+    with connect_db(app.state.settings.db_path) as con:
+        from app.config.dynamic_registry import DynamicRegistry
+        from app.ingestors.store_sync import ingest_store_bridge_payload, reconcile_all_attributions
+
+        ingest_store_bridge_payload(
+            DynamicRegistry(con),
+            "s0008",
+            {
+                "from": "2026-11-26",
+                "to": "2026-11-26",
+                "mode": "last",
+                "creatives_catalog": [
+                    {"code": "C0903", "status": "active", "landing_url": "https://www.vialcove.com/"},
+                ],
+                "ads_map": [
+                    {"ad_id": "ad_c0903_resync", "ad_name": "C0903_Resync", "code": "C0903"},
+                ],
+                "range_board": {
+                    "rows": [
+                        {"code": "C0903", "visitors": 5, "valid_visitors": 4, "orders": 0, "sales_cents": 0, "spend_cents": 0},
+                    ]
+                },
+            },
+        )
+        reconcile_all_attributions(con, site_id="s0008")
+        assert con.execute("SELECT COUNT(*) FROM store_reclaimed_ads_map WHERE global_cr_id = 's0008_C0903'").fetchone()[0] == 0
+        cv4 = con.execute("SELECT lifecycle_state, file_path, store_visitors_cnt FROM creatives_vault WHERE global_cr_id = 's0008_C0903'").fetchone()
+        assert cv4["lifecycle_state"] == "LEGACY_ARCHIVED" and cv4["file_path"] == "deleted_by_user" and int(cv4["store_visitors_cnt"] or 0) == 0
+
+    wb4 = gh.get("/api/workbench").json()
+    assert all(c["store_cr_code"] != "C0903" for c in wb4["creatives_vault"])
+
+
+def test_8_reupload_same_image_after_degraded_delete_with_new_country_reactivates(bridge_env, monkeypatch):
+    """Deleting a wrong-country link via degraded local purge and re-uploading the SAME image for another country:
+    1) Sends a distinct `idempotency_key` (including target_country + reissue counter), so WP can issue a new code;
+    2) Even if WP still replays the previous code (`C0909`), `confirm_and_issue_store_link` reactivates it
+       (`lifecycle_state='TESTING_ABO'`, `links_vault_archived=0`) so it immediately appears in workbench!
+    """
+    app, _ = bridge_env
+    tech = _login(app, "tech", "tech888")
+    gh = _login(app, "GH", "buyer123")
+    assert tech.post(
+        "/api/tech/sites/s0008/bridge-config",
+        json={
+            "store_api_base_url": "https://vialcove.example.com/wp-json/peptide/v1/adbrain/",
+            "store_api_hmac_secret": "reissue_test_secret_20261126",
+        },
+    ).status_code == 200
+
+    issue_keys: list[str] = []
+
+    def _mock_wp_issue_and_404_delete(method, url, content=None, headers=None, timeout=None, **kwargs):
+        req = httpx.Request(method, url)
+        if url.endswith("/options") or "route=/peptide/v1/adbrain/options" in url:
+            return httpx.Response(200, request=req, json={"ok": True, "home_url": "https://www.vialcove.com/", "vocab": [], "landing_pages": []})
+        if "creatives/delete" in url:
+            return httpx.Response(404, request=req, json={"code": "rest_no_route", "message": "Not deployed"})
+        if "creatives/issue" in url:
+            body = json.loads((content or b"{}").decode("utf-8"))
+            issue_keys.append(str(body.get("idempotency_key") or ""))
+            # Simulate WP returning the SAME code C0909 on replay to test tombstone reactivation too!
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "ok": True,
+                    "code": "C0909",
+                    "tracking_url": "https://www.vialcove.com/product-category/bestselling/?cr=C0909",
+                    "landing_url": "https://www.vialcove.com/product-category/bestselling/",
+                },
+            )
+        return httpx.Response(404, request=req, json={"code": "rest_no_route"})
+
+    monkeypatch.setattr(httpx, "request", _mock_wp_issue_and_404_delete)
+
+    from io import BytesIO
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (64, 64), (40, 120, 200)).save(buf, format="PNG")
+    img_bytes = buf.getvalue()
+
+    # Step 1: Upload as US -> confirm-link -> issued C0909
+    r1 = gh.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0008",
+            "target_country": "US",
+            "media_type": "STATIC_IMAGE",
+            "hook_tag": "lab",
+            "selling_point_tag": "purity",
+            "landing_type": "CATEGORY",
+            "landing_value": "bestselling",
+        },
+        files={"file": ("same_creative.png", img_bytes, "image/png")},
+    )
+    assert r1.status_code == 200, r1.text
+    c1 = gh.post("/api/creatives/confirm-link", json={"draft_cr_id": r1.json()["draft_cr_id"], "force_issue": True})
+    assert c1.status_code == 200, c1.text
+    assert c1.json()["store_cr_code"] == "C0909"
+
+    # Step 2: Degraded delete C0909 (WP 404 -> local purge tombstone)
+    rd = gh.post("/api/creatives/s0008/C0909/delete", json={"if_in_use": "archive"})
+    assert rd.status_code == 200 and rd.json()["result"] == "local_purged_degraded"
+    assert all(c["store_cr_code"] != "C0909" for c in gh.get("/api/workbench").json()["creatives_vault"])
+
+    # Step 3: Re-upload the EXACT SAME image for PR!
+    r2 = gh.post(
+        "/api/creatives/pre-audit",
+        data={
+            "site_id": "s0008",
+            "target_country": "PR",
+            "media_type": "STATIC_IMAGE",
+            "hook_tag": "lab",
+            "selling_point_tag": "purity",
+            "landing_type": "CATEGORY",
+            "landing_value": "bestselling",
+        },
+        files={"file": ("same_creative.png", img_bytes, "image/png")},
+    )
+    assert r2.status_code == 200, r2.text
+    c2 = gh.post("/api/creatives/confirm-link", json={"draft_cr_id": r2.json()["draft_cr_id"], "force_issue": True})
+    assert c2.status_code == 200, c2.text
+    assert len(issue_keys) == 2
+    assert issue_keys[0] != issue_keys[1], "Re-upload for new country MUST send a distinct idempotency_key!"
+    assert "_pr_" in issue_keys[1]
+
+    # Even when WP replayed C0909, it MUST be reactivated and visible as PR in workbench!
+    wb = gh.get("/api/workbench").json()
+    c909 = next((c for c in wb["creatives_vault"] if c["store_cr_code"] == "C0909"), None)
+    assert c909 is not None, "Reactivated link MUST be visible in workbench!"
+    assert c909["target_country"] == "PR"
+    assert c909["links_vault_archived"] is False
+    assert c909["lifecycle_state"] == "TESTING_ABO"
+
+
+
+
 
 
 

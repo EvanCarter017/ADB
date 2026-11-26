@@ -16,7 +16,7 @@ from ..config.dynamic_registry import (
     normalize_attribution_mode,
     normalize_site_status,
 )
-from ..utils.tz_clock import is_legacy_plus8_timezone
+from ..utils.tz_clock import expand_store_daily_end_date, is_legacy_plus8_timezone
 
 SENSITIVE_ORDER_FIELDS = {
     "snapshot_cogs_usd",
@@ -249,6 +249,114 @@ def build_cited_orders(
     return out
 
 
+def _dist_share(dist: dict[str, Any] | None, positive_tokens: tuple[str, ...]) -> tuple[float, float]:
+    """Return `(matched_weight, total_weight)` from a 15-dim profile distribution dict."""
+    if not isinstance(dist, dict) or not dist:
+        return 0.0, 0.0
+    pos = 0.0
+    tot = 0.0
+    for k, v in dist.items():
+        try:
+            w = max(0.0, float(v or 0.0))
+        except (TypeError, ValueError):
+            continue
+        tot += w
+        kl = str(k or "").lower()
+        if any(tok in kl for tok in positive_tokens):
+            pos += w
+    return pos, tot
+
+
+def _merge_dist_counts(target: dict[str, float], src: dict[str, Any] | None, weight_scale: float = 1.0) -> None:
+    if not isinstance(src, dict):
+        return
+    for k, v in src.items():
+        lbl = str(k or "").strip()
+        if not lbl:
+            continue
+        try:
+            fv = max(0.0, float(v or 0.0))
+        except (TypeError, ValueError):
+            continue
+        if fv <= 0:
+            continue
+        target[lbl] = round(target.get(lbl, 0.0) + fv * weight_scale, 3)
+
+
+def _top_dist_items(dist: dict[str, float], limit: int = 4) -> list[dict[str, Any]]:
+    tot = sum(dist.values())
+    if tot <= 0:
+        return []
+    ranked = sorted(dist.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+    return [{"label": k, "weight": round(v, 2), "share_pct": round(v * 100.0 / tot, 1)} for k, v in ranked]
+
+
+def _detect_tier_c_tech_alerts(slice_funnels: dict[str, list[dict[str, Any]]] | None) -> list[dict[str, Any]]:
+    """Detect C-tier frontend/WebView compatibility drop-offs ONLY for tech alerts (NEVER for creative scoring)."""
+    if not isinstance(slice_funnels, dict):
+        return []
+    alerts: list[dict[str, Any]] = []
+    for dim_key, label_cn in (("browser", "浏览器/WebView"), ("model", "机型"), ("os_version", "系统版本"), ("screen", "屏幕分辨率")):
+        items = slice_funnels.get(dim_key)
+        if not isinstance(items, list):
+            continue
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            vis = int(it.get("visitors") or 0)
+            carted = int(it.get("carted") or 0)
+            chk = int(it.get("checkout") or 0)
+            paid = int(it.get("paid") or 0)
+            # Flag only meaningful C-tier technical failure patterns (e.g. >=15 clicks/carted with 0 checkout or >=8 checkouts with 0 paid)
+            if carted >= 8 and chk == 0:
+                alerts.append(
+                    {
+                        "tier": "C_TECH_ONLY",
+                        "dimension": dim_key,
+                        "value": str(it.get("label") or it.get("value") or "-"),
+                        "severity": "HIGH",
+                        "message_cn": f"【C级前端兼容预警】{label_cn}「{it.get('label') or it.get('value')}」已有 {carted} 次加购但 0 次进入结账，请排查页面按钮/WebView 兼容（严禁扣减素材分）",
+                    }
+                )
+            elif chk >= 6 and paid == 0 and vis >= 12:
+                alerts.append(
+                    {
+                        "tier": "C_TECH_ONLY",
+                        "dimension": dim_key,
+                        "value": str(it.get("label") or it.get("value") or "-"),
+                        "severity": "MEDIUM",
+                        "message_cn": f"【C级支付兼容预警】{label_cn}「{it.get('label') or it.get('value')}」有 {chk} 次发起结账但 0 笔实付，请排查移动端收银台弹窗兼容（严禁扣减素材分）",
+                    }
+                )
+    return alerts[:5]
+
+
+def _empty_cited_visitors(note_cn: str = "暂无关联访客画像记录") -> dict[str, Any]:
+    return {
+        "total_n": 0,
+        "valid_n": 0,
+        "source_mode": "EMPTY",
+        "flagship_device_pct": 0.0,
+        "residential_network_pct": 0.0,
+        "deep_browse_pct": 0.0,
+        "tier_s": {"clean_visit_ratio_pct": 0.0, "residential_network_pct": 0.0, "bot_filtered_n": 0, "cloak_sentinel_ok": True},
+        "tier_a": {
+            "flagship_device_pct": 0.0,
+            "deep_browse_pct": 0.0,
+            "b2b_persona_score": None,
+            "intent_high": 0,
+            "intent_mid": 0,
+            "intent_low": 0,
+            "intent_invalid": 0,
+        },
+        "tier_b": {"top_regions": [], "top_languages": []},
+        "tier_c_tech_alerts": [],
+        "store_funnel": {"visitors": 0, "valid_visitors": 0, "add_to_cart": 0, "checkout": 0, "cashier": 0, "orders": 0},
+        "selection_bias_note_cn": "口径提示：独立站访客画像仅观测点击进站用户（Click=1），用于判断素材引流客群质量与前端兼容，不直接等同于 Meta 全量曝光人群。",
+        "note_cn": note_cn,
+    }
+
+
 def build_cited_visitors(
     con: sqlite3.Connection,
     *,
@@ -257,17 +365,17 @@ def build_cited_visitors(
     start_date_pt: str | None = None,
     end_date_pt: str | None = None,
 ) -> dict[str, Any]:
+    """Dual-source 14/15-D visitor profiler with strict S/A/B/C tiering (`Ad Brain.pdf` P17–P18):
+    1) Primary: session-level `visitor_profiles_14d`;
+    2) Seamless fallback/fusion: WordPress `peptide-core /pull` aggregated 15-dim profiles & funnel truth on `creatives_vault`.
+    """
+    if site_ids is not None and len(site_ids) == 0:
+        return _empty_cited_visitors()
+
+    # ---- Source 1: Session-level `visitor_profiles_14d` ----
     clauses: list[str] = []
     params: list[Any] = []
     if site_ids is not None:
-        if len(site_ids) == 0:
-            return {
-                "total_n": 0,
-                "flagship_device_pct": 0.0,
-                "residential_network_pct": 0.0,
-                "deep_browse_pct": 0.0,
-                "note_cn": "暂无关联访客画像记录",
-            }
         clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
         params.extend(site_ids)
     if global_cr_ids:
@@ -284,32 +392,255 @@ def build_cited_visitors(
     row = con.execute(
         f"""
         SELECT COUNT(*) AS n,
+               SUM(CASE WHEN COALESCE(is_bot_or_datacenter, 0) = 0
+                         AND LOWER(COALESCE(ip_type,'isp')) NOT IN ('hosting','datacenter','proxy','vpn','bot','机房')
+                        THEN 1 ELSE 0 END) AS res_n,
                SUM(CASE WHEN device_tier_inferred = 'TIER_1_FLAGSHIP' THEN 1 ELSE 0 END) AS flagship_n,
-               SUM(CASE WHEN LOWER(COALESCE(ip_type,'isp')) NOT IN ('hosting','datacenter','机房') THEN 1 ELSE 0 END) AS res_n,
-               SUM(CASE WHEN COALESCE(page_views_count,1) >= 3 OR funnel_stage IN ('Cart','Checkout','Paid') THEN 1 ELSE 0 END) AS deep_n
+               SUM(CASE WHEN COALESCE(page_views_count,1) >= 3 OR funnel_stage IN ('Cart','Checkout','Paid') THEN 1 ELSE 0 END) AS deep_n,
+               SUM(CASE WHEN funnel_stage = 'Cart' THEN 1 ELSE 0 END) AS cart_n,
+               SUM(CASE WHEN funnel_stage = 'Checkout' THEN 1 ELSE 0 END) AS chk_n,
+               SUM(CASE WHEN funnel_stage = 'Paid' THEN 1 ELSE 0 END) AS paid_n
         FROM visitor_profiles_14d
         {where_sql}
         """,
         params,
     ).fetchone()
-    n = int(row["n"] or 0) if row else 0
-    if n == 0:
+    sess_n = int(row["n"] or 0) if row else 0
+
+    if sess_n > 0:
+        res_n = int(row["res_n"] or 0)
+        flag_n = int(row["flagship_n"] or 0)
+        deep_n = int(row["deep_n"] or 0)
+        flag_pct = round(flag_n * 100.0 / sess_n, 1)
+        res_pct = round(res_n * 100.0 / sess_n, 1)
+        deep_pct = round(deep_n * 100.0 / sess_n, 1)
+
+        # B-tier region & language distribution (weekly/site calibration ONLY, not creative win-rate)
+        reg_rows = con.execute(
+            f"SELECT COALESCE(NULLIF(region_state,''), country_code, 'Unknown') AS k, COUNT(*) AS c FROM visitor_profiles_14d {where_sql} GROUP BY k ORDER BY c DESC LIMIT 4",
+            params,
+        ).fetchall()
+        lang_rows = con.execute(
+            f"SELECT COALESCE(NULLIF(browser_lang,''), 'en-US') AS k, COUNT(*) AS c FROM visitor_profiles_14d {where_sql} GROUP BY k ORDER BY c DESC LIMIT 4",
+            params,
+        ).fetchall()
+        b2b_score = round(min(100.0, flag_pct * 0.55 + deep_pct * 0.45), 1)
+
         return {
-            "total_n": 0,
-            "flagship_device_pct": 0.0,
-            "residential_network_pct": 0.0,
-            "deep_browse_pct": 0.0,
-            "note_cn": "暂无关联访客画像记录",
+            "total_n": sess_n,
+            "valid_n": res_n,
+            "source_mode": "SESSION_14D",
+            "flagship_device_pct": flag_pct,
+            "residential_network_pct": res_pct,
+            "deep_browse_pct": deep_pct,
+            "tier_s": {
+                "clean_visit_ratio_pct": res_pct,
+                "residential_network_pct": res_pct,
+                "bot_filtered_n": max(0, sess_n - res_n),
+                "cloak_sentinel_ok": res_pct >= 75.0,
+            },
+            "tier_a": {
+                "flagship_device_pct": flag_pct,
+                "deep_browse_pct": deep_pct,
+                "b2b_persona_score": b2b_score,
+                "intent_high": int(row["chk_n"] or 0) + int(row["paid_n"] or 0),
+                "intent_mid": int(row["cart_n"] or 0),
+                "intent_low": max(0, res_n - int(row["cart_n"] or 0) - int(row["chk_n"] or 0) - int(row["paid_n"] or 0)),
+                "intent_invalid": max(0, sess_n - res_n),
+            },
+            "tier_b": {
+                "top_regions": [{"label": str(r["k"]), "weight": int(r["c"]), "share_pct": round(int(r["c"]) * 100.0 / sess_n, 1)} for r in reg_rows],
+                "top_languages": [{"label": str(r["k"]), "weight": int(r["c"]), "share_pct": round(int(r["c"]) * 100.0 / sess_n, 1)} for r in lang_rows],
+            },
+            "tier_c_tech_alerts": [],
+            "store_funnel": {
+                "visitors": sess_n,
+                "valid_visitors": res_n,
+                "add_to_cart": int(row["cart_n"] or 0),
+                "checkout": int(row["chk_n"] or 0),
+                "cashier": int(row["chk_n"] or 0),
+                "orders": int(row["paid_n"] or 0),
+            },
+            "selection_bias_note_cn": "口径提示：独立站访客画像仅观测点击进站用户（Click=1），用于判断素材引流客群质量与前端兼容，不直接等同于 Meta 全量曝光人群。",
+            "note_cn": f"共 {sess_n} 次进站会话（有效住宅/移动 {res_pct}%）：高端旗舰机型占 {flag_pct}%，多页/加购深度浏览占 {deep_pct}%",
         }
-    flag_pct = round(int(row["flagship_n"] or 0) * 100.0 / n, 1)
-    res_pct = round(int(row["res_n"] or 0) * 100.0 / n, 1)
-    deep_pct = round(int(row["deep_n"] or 0) * 100.0 / n, 1)
+
+    # ---- Source 2: WordPress `peptide-core /pull` aggregated 15-dim profiles & funnel truth on `creatives_vault` ----
+    cv_clauses = ["(COALESCE(cv.store_visitors_cnt, 0) > 0 OR COALESCE(cv.store_valid_visitors_cnt, 0) > 0 OR (cv.store_profiles_json IS NOT NULL AND cv.store_profiles_json != '' AND cv.store_profiles_json != '{}'))"]
+    cv_params: list[Any] = []
+    if site_ids is not None:
+        cv_clauses.append(f"cv.site_id IN ({','.join('?' * len(site_ids))})")
+        cv_params.extend(site_ids)
+    if global_cr_ids:
+        cv_clauses.append(f"cv.global_cr_id IN ({','.join('?' * len(global_cr_ids))})")
+        cv_params.extend(global_cr_ids)
+
+    cv_rows = con.execute(
+        f"""
+        SELECT cv.global_cr_id, cv.store_visitors_cnt, cv.store_valid_visitors_cnt,
+               cv.store_intent_high, cv.store_intent_mid, cv.store_intent_low, cv.store_intent_invalid,
+               cv.store_add_to_cart_cnt, cv.store_checkout_cnt, cv.store_cashier_cnt, cv.store_orders_cnt,
+               cv.store_profiles_json, cv.store_daily_truth_json, s.store_timezone
+        FROM creatives_vault cv
+        LEFT JOIN sites s ON s.site_id = cv.site_id
+        WHERE {' AND '.join(cv_clauses)}
+        """,
+        cv_params,
+    ).fetchall()
+
+    if not cv_rows:
+        return _empty_cited_visitors()
+
+    tot_vis = 0
+    tot_valid = 0
+    tot_ih = 0
+    tot_im = 0
+    tot_il = 0
+    tot_iinv = 0
+    tot_atc = 0
+    tot_chk = 0
+    tot_cash = 0
+    tot_ord = 0
+
+    flag_pos = 0.0
+    flag_tot = 0.0
+    res_pos = 0.0
+    res_tot = 0.0
+    region_dist: dict[str, float] = {}
+    lang_dist: dict[str, float] = {}
+    tier_c_alerts: list[dict[str, Any]] = []
+
+    for r in cv_rows:
+        # Optional date slice via store_daily_truth_json when date bounds are requested
+        used_daily = False
+        d_vis = d_val = d_ih = d_im = d_il = d_iinv = d_atc = d_chk = d_cash = d_ord = 0
+        if (start_date_pt or end_date_pt) and r["store_daily_truth_json"]:
+            eff_end_store = expand_store_daily_end_date(end_date_pt, r["store_timezone"])
+            try:
+                dmap = json.loads(r["store_daily_truth_json"])
+                if isinstance(dmap, dict):
+                    for d_str, dm in dmap.items():
+                        if not isinstance(dm, dict):
+                            continue
+                        if start_date_pt and d_str < start_date_pt:
+                            continue
+                        if eff_end_store and d_str > eff_end_store:
+                            continue
+                        used_daily = True
+                        d_vis += int(dm.get("visitors") or 0)
+                        d_val += int(dm.get("valid_visitors") or 0)
+                        d_ih += int(dm.get("intent_high") or 0)
+                        d_im += int(dm.get("intent_mid") or 0)
+                        d_il += int(dm.get("intent_low") or 0)
+                        d_iinv += int(dm.get("intent_invalid") or 0)
+                        d_atc += int(dm.get("add_to_cart") or 0)
+                        d_chk += int(dm.get("checkout") or 0)
+                        d_cash += int(dm.get("cashier") or 0)
+                        d_ord += int(dm.get("orders") or 0)
+            except ValueError:
+                used_daily = False
+
+        if used_daily:
+            vis, val, ih, im, il, iinv, atc, chk, cash, ords = d_vis, d_val, d_ih, d_im, d_il, d_iinv, d_atc, d_chk, d_cash, d_ord
+        else:
+            vis = int(r["store_visitors_cnt"] or 0)
+            val = int(r["store_valid_visitors_cnt"] or 0)
+            ih = int(r["store_intent_high"] or 0)
+            im = int(r["store_intent_mid"] or 0)
+            il = int(r["store_intent_low"] or 0)
+            iinv = int(r["store_intent_invalid"] or 0)
+            atc = int(r["store_add_to_cart_cnt"] or 0)
+            chk = int(r["store_checkout_cnt"] or 0)
+            cash = int(r["store_cashier_cnt"] or 0)
+            ords = int(r["store_orders_cnt"] or 0)
+
+        tot_vis += max(0, vis)
+        tot_valid += max(0, val if val > 0 else max(0, vis - iinv))
+        tot_ih += max(0, ih)
+        tot_im += max(0, im)
+        tot_il += max(0, il)
+        tot_iinv += max(0, iinv)
+        tot_atc += max(0, atc)
+        tot_chk += max(0, chk)
+        tot_cash += max(0, cash)
+        tot_ord += max(0, ords)
+
+        if r["store_profiles_json"]:
+            try:
+                prof = json.loads(r["store_profiles_json"])
+            except ValueError:
+                prof = {}
+            if isinstance(prof, dict):
+                w_scale = float(max(1, vis)) if vis > 0 else 1.0
+                # Flagship share from `tier` or fallback `os`/`device`
+                fp, ft = _dist_share(prof.get("tier"), ("flagship", "tier_1", "high", "高端", "旗舰"))
+                if ft <= 0:
+                    fp, ft = _dist_share(prof.get("os"), ("ios", "macos", "iphone", "ipad"))
+                if ft > 0:
+                    flag_pos += (fp / ft) * w_scale
+                    flag_tot += w_scale
+
+                # Residential/mobile IP share from `ip_type`
+                rp_bad, rt = _dist_share(prof.get("ip_type"), ("hosting", "datacenter", "proxy", "vpn", "bot", "机房"))
+                if rt > 0:
+                    res_pos += (max(0.0, rt - rp_bad) / rt) * w_scale
+                    res_tot += w_scale
+
+                _merge_dist_counts(region_dist, prof.get("region"), 1.0)
+                _merge_dist_counts(lang_dist, prof.get("language"), 1.0)
+                tier_c_alerts.extend(_detect_tier_c_tech_alerts(prof.get("slice_funnels")))
+
+    eff_n = max(tot_vis, tot_valid)
+    if eff_n <= 0:
+        return _empty_cited_visitors()
+
+    clean_ratio = round(min(100.0, tot_valid * 100.0 / eff_n), 1)
+    res_pct = round(res_pos * 100.0 / res_tot, 1) if res_tot > 0 else clean_ratio
+    flag_pct = round(flag_pos * 100.0 / flag_tot, 1) if flag_tot > 0 else 0.0
+    deep_cnt = tot_ih + tot_im if (tot_ih + tot_im) > 0 else (tot_atc + tot_chk + tot_ord)
+    deep_pct = round(min(100.0, deep_cnt * 100.0 / max(1, tot_valid or eff_n)), 1)
+    b2b_score = round(min(100.0, (flag_pct * 0.45 if flag_tot > 0 else 30.0) + deep_pct * 0.55), 1)
+
     return {
-        "total_n": n,
+        "total_n": eff_n,
+        "valid_n": tot_valid,
+        "source_mode": "STORE_BRIDGE_15D",
         "flagship_device_pct": flag_pct,
         "residential_network_pct": res_pct,
         "deep_browse_pct": deep_pct,
-        "note_cn": f"共 {n} 次进站会话：高端旗舰机型占 {flag_pct}%，真实住宅/移动网络占 {res_pct}%，多页深度浏览占 {deep_pct}%",
+        "tier_s": {
+            "clean_visit_ratio_pct": clean_ratio,
+            "residential_network_pct": res_pct,
+            "bot_filtered_n": max(0, eff_n - tot_valid),
+            "cloak_sentinel_ok": clean_ratio >= 75.0,
+        },
+        "tier_a": {
+            "flagship_device_pct": flag_pct,
+            "deep_browse_pct": deep_pct,
+            "b2b_persona_score": b2b_score,
+            "intent_high": tot_ih,
+            "intent_mid": tot_im,
+            "intent_low": tot_il,
+            "intent_invalid": tot_iinv,
+        },
+        "tier_b": {
+            "top_regions": _top_dist_items(region_dist, limit=4),
+            "top_languages": _top_dist_items(lang_dist, limit=4),
+        },
+        "tier_c_tech_alerts": tier_c_alerts[:5],
+        "store_funnel": {
+            "visitors": tot_vis,
+            "valid_visitors": tot_valid,
+            "add_to_cart": tot_atc,
+            "checkout": tot_chk,
+            "cashier": tot_cash,
+            "orders": tot_ord,
+        },
+        "selection_bias_note_cn": "口径提示：独立站 15 维访客画像仅观测点击进站用户（Click=1），用于判断素材引流客群质量与前端兼容，不直接等同于 Meta 全量曝光人群。",
+        "note_cn": (
+            f"独立站双桥实测 {eff_n} 次进站（有效访客 {tot_valid}，洁净度 {clean_ratio}%）："
+            f"高端旗舰设备占 {flag_pct}%，中高意向/深度浏览占 {deep_pct}%（加购 {tot_atc} / 结账 {tot_chk} / 收银台 {tot_cash} / 实付 {tot_ord}）"
+        ),
     }
 
 

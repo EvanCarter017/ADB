@@ -32,7 +32,22 @@ from ..utils.image_hash import (
     extract_embedded_text,
     validate_raster_image_upload,
 )
-from .compliance_scanner import scan_deterministic_compliance_and_duplicates
+from .compliance_scanner import (
+    DUAL_COPY_PROHIBITION_PROMPT_CN,
+    collect_all_site_domains,
+    sanitize_ad_copy_prohibitions,
+    sanitize_copy_dict_prohibitions,
+    scan_deterministic_compliance_and_duplicates,
+)
+from .copy_diversifier import (
+    ANGLE_BY_CODE,
+    audit_generated_copies_for_homogenization,
+    build_anti_homogenization_prompt_block,
+    build_diverse_fallback_prescriptions,
+    build_targeted_dedup_rewrite_prompt,
+    collect_recent_copy_memory,
+    select_diverse_angle_trio,
+)
 from .llm_router import LLMRouter, scrub_pii_payload
 from .memory_vault import build_domain_rules_prompt_block, build_personal_memory_prompt_block
 
@@ -75,55 +90,68 @@ def _infer_draft_l1_tags(combined_text: str, top_sku_codes: list[str]) -> dict[s
     }
 
 
-def _query_top3_peer_benchmarks(
+def _query_selected_favorite_benchmarks(
     con: sqlite3.Connection,
     *,
-    combined_text: str,
-    top_sku_codes: list[str],
+    site_id: str | None = None,
+    selected_folder_name: str | None = None,
+    selected_intel_ids: list[int | str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch Top 3 longest-running genuine peer ads from `intel_creatives WHERE archived = 0`."""
+    """Fetch ONLY user-selected starred favorites strictly isolated to `site_id` (`site_adlib_favorites`).
+    V4 On-Demand Paradigm (Section 2.4): NEVER auto-fetches unrequested peer ads when no folder or IDs are specified!
+    """
+    folder_clean = str(selected_folder_name or "").strip()
+    ids_raw = [str(x).strip() for x in (selected_intel_ids or []) if str(x).strip()]
+    if not folder_clean and not ids_raw:
+        return []
+
+    eff_scope = str(site_id or "__ADMIN__").strip() or "__ADMIN__"
     rows = [
         dict(r)
         for r in con.execute(
             """
-            SELECT id, ext_ad_id, page_name, landing_domain, headline, ad_text, cta,
-                   max_running_days, collation_count, visual_category, funnel_type,
-                   funnel_badge, funnel_summary, hook_angle, sku_match_plan, adaptation_guide
-            FROM intel_creatives
-            WHERE archived = 0
-            ORDER BY max_running_days DESC, collation_count DESC, id DESC
-            LIMIT 80
-            """
+            SELECT ic.id, ic.ext_ad_id, ic.page_name, ic.landing_domain, ic.headline, ic.ad_text, ic.cta,
+                   ic.max_running_days, ic.collation_count, ic.visual_category, ic.funnel_type,
+                   ic.funnel_badge, ic.funnel_summary, ic.hook_angle, ic.sku_match_plan, ic.adaptation_guide,
+                   ic.funnel_intel_json,
+                   sf.folder_name AS fav_folder, sf.learning_status AS learning_status
+            FROM site_adlib_favorites sf
+            JOIN intel_creatives ic ON ic.id = sf.intel_id
+            WHERE sf.site_id = ? AND sf.starred = 1 AND ic.archived = 0
+            ORDER BY ic.max_running_days DESC, ic.collation_count DESC, ic.id DESC
+            LIMIT 120
+            """,
+            (eff_scope,),
         ).fetchall()
     ]
     if not rows:
         return []
 
-    low = (combined_text or "").lower()
-    sku_set = {s.upper() for s in top_sku_codes if s}
-    want_coa = bool(re.search(r"coa|hplc|99%|janoshik", low))
-    want_factory = bool(re.search(r"factory|cleanroom|lyophilized|wholesale|bulk", low))
+    id_set = set(ids_raw)
+    selected: list[dict[str, Any]] = []
+    for r in rows:
+        iid_str = str(r["id"])
+        ext_str = str(r.get("ext_ad_id") or "").strip()
+        fav_folder = str(r.get("fav_folder") or "默认收藏").strip() or "默认收藏"
 
-    def _relevance(r: dict[str, Any]) -> tuple[int, int]:
-        r_blob = f"{r.get('headline') or ''} {r.get('ad_text') or ''} {r.get('sku_match_plan') or ''} {r.get('visual_category') or ''}"
-        r_low = r_blob.lower()
-        match_pts = 0
-        for sk in sku_set:
-            if sk in r_blob.upper():
-                match_pts += 3
-        if want_coa and ("coa" in r_low or "hplc" in r_low):
-            match_pts += 2
-        if want_factory and ("工厂" in r_blob or "factory" in r_low or "bulk" in r_low):
-            match_pts += 2
-        return (match_pts, int(r.get("max_running_days") or 0))
+        hit_by_id = bool(id_set and (iid_str in id_set or (ext_str and ext_str in id_set)))
+        hit_by_folder = bool(folder_clean and (folder_clean in ("__ALL__", "全部收藏") or fav_folder == folder_clean))
+        if id_set and folder_clean:
+            if not (hit_by_id or hit_by_folder):
+                continue
+        elif id_set:
+            if not hit_by_id:
+                continue
+        elif folder_clean:
+            if not hit_by_folder:
+                continue
+        selected.append({**r, "_fav_folder": fav_folder})
 
-    rows.sort(key=_relevance, reverse=True)
-    selected = rows[:3]
     def _clean_prefix(s: str) -> str:
         return re.sub(r"^[🔗🎯💰🎨\s]*(?:变现链路与落地页穿透|过审巧思与吸睛钩子|对标我方货盘落地打法|美工/投手执行指令)\s*[：:]\s*", "", str(s or "").strip())
 
     out: list[dict[str, Any]] = []
-    for r in selected:
+    for r in selected[:6]:
         iid = int(r["id"])
         out.append(
             {
@@ -131,6 +159,8 @@ def _query_top3_peer_benchmarks(
                 "ext_ad_id": str(r.get("ext_ad_id") or f"intel_{iid}"),
                 "page_name": str(r.get("page_name") or "海外同行主页"),
                 "landing_domain": str(r.get("landing_domain") or ""),
+                "folder": r.get("_fav_folder") or "默认收藏",
+                "learning_status": str(r.get("learning_status") or "NONE"),
                 "media_url": f"/api/media/peer-benchmark/{iid}",
                 "max_running_days": int(r.get("max_running_days") or 0),
                 "collation_count": int(r.get("collation_count") or 1),
@@ -185,9 +215,9 @@ def _build_structured_comparison_directives(
     hard_vs = [v for v in violations if v.get("severity") == "必改红线"]
     soft_vs = [v for v in violations if v.get("severity") != "必改红线"]
     for v in hard_vs[:4]:
-        must_fix.append(f"【违规必改】出现「{v['match']}」（{v['reason']}）→ 直接删掉或换成简写代号瓶贴")
+        must_fix.append(f"【违规必改】出现「{v['match']}」（{v['reason']}）→ 直接删掉或换成规范表达")
     for v in soft_vs[:2]:
-        must_fix.append(f"【转化优化】出现「{v['match']}」（{v['reason']}）→ 改为官网透明直购表达")
+        must_fix.append(f"【文案参考】出现「{v['match']}」（{v['reason']}）→ 如非免责声明可酌情微调")
     for dup in duplicates[:1]:
         must_fix.append(f"【撞图必改】与库内 {dup['matched_global_cr_id']} 相似度 {dup['similarity_pct']}% → 用下方 AI 改图指令更换台面背景、俯拍角度与光线")
     if not has_coa:
@@ -226,6 +256,7 @@ def _scan_compliance_and_duplicates(
     image_md5: str | None,
     image_phash: str | None,
     page_name_used: str = "",
+    is_competitor_teardown: bool = False,
 ) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
     scan = scan_deterministic_compliance_and_duplicates(
         reg,
@@ -234,10 +265,11 @@ def _scan_compliance_and_duplicates(
         page_name_used=page_name_used,
         md5_hex=image_md5,
         phash_hex=image_phash,
+        is_competitor_teardown=is_competitor_teardown,
     )
     violations: list[dict[str, str]] = [
         {
-            "severity": "必改红线",
+            "severity": "参考提示" if is_competitor_teardown else "必改红线",
             "code": hv["code"],
             "match": hv["match"],
             "reason": hv["reason"],
@@ -245,7 +277,7 @@ def _scan_compliance_and_duplicates(
         for hv in scan["hard_violations"]
     ] + [
         {
-            "severity": "转化提醒",
+            "severity": "参考提示",
             "code": sp["code"],
             "match": sp["match"],
             "reason": sp["reason"],
@@ -255,64 +287,40 @@ def _scan_compliance_and_duplicates(
     return violations, list(scan["duplicates"])
 
 
-def _three_copy_prescriptions(brand: str, domain: str, skus: list[str], lang_tag: str = "英文") -> list[dict[str, str]]:
-    sku_txt = ", ".join(skus[:3]) if skus else "RT40, TR30 & BB20"
-    if "西" in lang_tag or lang_tag.upper() == "ES":
-        return [
-            {
-                "angle": "角度 1：美仓直发 + 质检透明直购",
-                "primary_text": f"[{brand}] Kits de 10 viales ({sku_txt}) con pureza >=99% verificada por COA. Consulta precios directos y stock real en {domain}, envío discreto en 5-8 días.",
-                "headline_text": f"{brand} · {sku_txt} en Stock · Compra Directa",
-                "description_text": "Pureza >=99% COA · Apple Pay / Klarna 4 Pagos · Envío 5-8 Días",
-            },
-            {
-                "angle": "角度 2：科研直采 + 阶梯优惠",
-                "primary_text": f"Reabastece tus kits de 10 viales ({sku_txt}) sin intermediarios en {domain}. Cada lote incluye informe HPLC y embalaje térmico seguro.",
-                "headline_text": f"Precios Escalonados Online · {brand}",
-                "description_text": "Verificación HPLC · Envío con Rastreo · Checkout Seguro",
-            },
-            {
-                "angle": "角度 3：老客复购口碑 + 现货秒发",
-                "primary_text": f"Lotes frescos listos para despacho hoy ({sku_txt}). Revisa disponibilidad y descuentos por volumen directamente en {domain}.",
-                "headline_text": f"{brand} Kits Verificados · Pedir Online",
-                "description_text": "Almacén en frío · Entrega 5-8 días · Soporte por WhatsApp",
-            },
-        ]
-    return [
-        {
-            "angle": "角度 A：去中间商源头直供 + 阶梯价筛客（BOF卖点前置至TOF）",
-            "primary_text": (
-                f"Still overpaying middleman markups for research kits?\n\n"
-                f"[{brand}] supplies {sku_txt} 10-Vial Lyophilized Kits at direct tiered wholesale pricing with reliable US dispatch.\n\n"
-                f"Every batch includes downloadable >=99% HPLC COA verification and thermal-safe blister packaging.\n\n"
-                f"Tap below to view live multi-kit pricing & restock directly at {domain}."
-            ),
-            "headline_text": f"{brand} · {sku_txt} 10-Vial Kits · Direct Tiered Pricing",
-            "description_text": ">=99% Batch COA · 5-8 Days Tracked US Delivery · Apple Pay & Klarna",
-        },
-        {
-            "angle": "角度 B：>=99% HPLC 纯度权威背书 + 诊所实验室复购",
-            "primary_text": (
-                f"Inconsistent batch purity ruins research timelines.\n\n"
-                f"{brand} delivers cold-stored {sku_txt} 10-vial kits engineered for clinics, labs & repeat wholesale buyers.\n\n"
-                f"Independent >=99% HPLC purity reports match every lot number, backed by discreet 5-8 day tracked shipping.\n\n"
-                f"Click 'Shop Now' to inspect batch COAs and lock in volume tiers on {domain}."
-            ),
-            "headline_text": f">=99% HPLC Verified · {sku_txt} 10-Vial Kits In Stock",
-            "description_text": "Cold-Storage Verified · Batch COA Included · Easy Online Checkout",
-        },
-        {
-            "angle": "角度 C：美仓极速履约 + 免清关焦虑现货直发",
-            "primary_text": (
-                f"Tired of 3-week customs delays and unverified suppliers?\n\n"
-                f"Fresh {sku_txt} 10-vial blister kits are stocked and ready for fast 5-8 day tracked US delivery from {brand}.\n\n"
-                f"Full >=99% purity documentation + automatic multi-box discounts applied right at checkout.\n\n"
-                f"Order your kit bundle online today at {domain}."
-            ),
-            "headline_text": f"Fast 5-8 Day US Delivery · {brand} 10-Vial Kits",
-            "description_text": "Tiered Multi-Kit Savings · Apple Pay / Klarna 4-Pay Supported",
-        },
-    ]
+def _three_copy_prescriptions(
+    brand: str,
+    domain: str,
+    skus: list[str],
+    lang_tag: str = "英文",
+    intensity: str = "AGGRESSIVE",
+    *,
+    selected_trio: list[dict[str, Any]] | None = None,
+    seed_key: str = "",
+    hook_tag: str = "",
+    selling_point_tag: str = "",
+    landing_type: str = "",
+    landing_value: str = "",
+    direction_hint: str = "",
+    target_country: str = "US",
+    memory: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Generate 3 dynamically diversified, compliance-safe fallback ad copies across 12 distinct archetypes."""
+    _ = domain  # Never embed site domains into ad copy (Dual-Prohibition Iron Law)
+    return build_diverse_fallback_prescriptions(
+        brand=brand,
+        skus=skus,
+        lang_tag=lang_tag,
+        intensity=intensity,
+        selected_trio=selected_trio,
+        seed_key=seed_key,
+        hook_tag=hook_tag,
+        selling_point_tag=selling_point_tag,
+        landing_type=landing_type,
+        landing_value=landing_value,
+        direction_hint=direction_hint,
+        target_country=target_country,
+        memory=memory,
+    )
 
 
 def _build_default_20dim_and_strategy_pack(
@@ -362,7 +370,7 @@ def _build_default_20dim_and_strategy_pack(
             "structure_formula": "顶部去中间商粗体大字 Hook + 中部『源头实验室 ➔ 你的诊所/仓库』极简路径 + 10支盒微距与 >=99% COA 角标 + 底部明确报价/直购 CTA",
             "funnel_stage": "TOF 冷启动拉新（前置过滤低净值散客）",
             "why_it_works": "直接用整盒批发与纯度硬指标帮像素做前置人群筛选，虽然千展略高但点击进站全是高客单精准买盘。",
-            "our_script_example": f"顶部大字『DIRECT 10-VIAL KIT SUPPLY』，中部摆放 {brand} {sku_txt} 吸塑盒与 HPLC 谱图卡，底部亮色条『View Tiered Pricing at {domain}』。",
+            "our_script_example": f"顶部大字『DIRECT 10-VIAL KIT SUPPLY』，中部摆放 {brand} {sku_txt} 吸塑盒与 HPLC 谱图卡，底部亮色条『Tap Shop Now · Direct Tiered Pricing』。",
         },
         {
             "title": "公式 2：痛点对比 + 批次 COA 铁证拆解法",
@@ -434,8 +442,12 @@ def analyze_creative_standalone(
     source_cr_id: str | None = None,
     image_bytes: bytes | None = None,
     filename: str = "draft.png",
+    external_cross_context: dict[str, Any] | None = None,
+    selected_folder_name: str | None = None,
+    selected_intel_ids: list[int | str] | None = None,
+    copy_intensity: str = "AGGRESSIVE",
 ) -> dict[str, Any]:
-    """Run zero-quota creative diagnosis with Top-3 `intel_creatives` peer side-by-side verification and persist to `creative_lab_analyses`."""
+    """Run zero-quota creative diagnosis with strictly manual favorite benchmark selection (zero auto peer fetch, zero passive KB learning)."""
     reg = DynamicRegistry(con)
     mode = str(scene_mode or "PRE_LAUNCH_DRAFT").strip().upper()
     if mode not in ("PRE_LAUNCH_DRAFT", "LIVE_CREATIVE_DIAGNOSIS", "COMPETITOR_TEARDOWN"):
@@ -463,13 +475,18 @@ def analyze_creative_standalone(
         canon_ext = validate_raster_image_upload(image_bytes, filename)
         img_md5, img_phash = compute_bytes_md5_and_phash(image_bytes)
         embedded_txt = extract_embedded_text(image_bytes, filename)
-        lab_dir = settings.uploads_dir / "creative_lab"
+        base_up = settings.uploads_dir.resolve()
+        lab_dir = (base_up / "creative_lab").resolve()
+        if not lab_dir.is_relative_to(base_up):
+            raise ValueError("上传目录路径越界")
         lab_dir.mkdir(parents=True, exist_ok=True)
         raw_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(filename or "img").stem).strip("_") or "img"
         safe_name = f"lab_{uuid.uuid4().hex[:8]}_{raw_stem[:48]}{canon_ext}"
-        p_out = lab_dir / safe_name
+        p_out = (lab_dir / safe_name).resolve()
+        if not p_out.is_relative_to(base_up):
+            raise ValueError("上传文件路径越界")
         p_out.write_bytes(image_bytes)
-        saved_rel_path = str(p_out.relative_to(settings.root_dir))
+        saved_rel_path = str(p_out.relative_to(settings.root_dir.resolve())).replace("\\", "/")
 
     demand = rank_skus_by_market_demand_and_margin(reg, country_code=target_country, viewer_role=viewer_role)
     top_sku_codes = [s["sku_code"] for s in demand["recommended_top_skus"][:3]]
@@ -479,16 +496,18 @@ def analyze_creative_standalone(
     cited_visitors: dict[str, Any] = {"total_n": 0, "flagship_device_pct": 0.0, "residential_network_pct": 0.0, "deep_browse_pct": 0.0}
     cited_benchmarks: list[dict[str, Any]] = []
 
-    combined_for_peer = "\n".join(filter(None, [primary_text, headline_text, description_text, embedded_txt]))
-    peer_benchmarks = _query_top3_peer_benchmarks(
+    # V4 Section 2.4 (图 4 红框): Strictly manual peer benchmark comparison isolated to current site!
+    peer_benchmarks = _query_selected_favorite_benchmarks(
         con,
-        combined_text=combined_for_peer,
-        top_sku_codes=top_sku_codes,
+        site_id=eff_site_id,
+        selected_folder_name=selected_folder_name,
+        selected_intel_ids=selected_intel_ids,
     )
-    for pb in peer_benchmarks[:3]:
+    manual_peer_enabled = bool(str(selected_folder_name or "").strip() or (selected_intel_ids and len(selected_intel_ids) > 0))
+    for pb in peer_benchmarks[:6]:
         cited_benchmarks.append(
             {
-                "label": f"同行长寿真图 #{pb['intel_id']} · {pb['page_name']}",
+                "label": f"手动所选收藏样本 #{pb['intel_id']} · {pb['page_name']}（{pb.get('folder', '默认收藏')}）",
                 "value": f"在投 {pb['max_running_days']} 天 · {pb['funnel_badge']} · {pb['headline'][:42] or pb['ad_text'][:42]}",
             }
         )
@@ -575,7 +594,25 @@ def analyze_creative_standalone(
             {"dim": "3. 价格与规格筛客清晰度", "score": 55 if fault_type == "HIGH_CTR_ZERO_CHECKOUT" else 85, "note": f"当前点击进站率 {visit_rate}%，发起结账 {chk_n} 次"},
             {"dim": "4. 图文与人群匹配度", "score": 88 if cited_visitors["flagship_device_pct"] >= 65 else 70, "note": cited_visitors.get("note_cn") or "持续采集访客画像"},
         ]
-        copy_prescriptions = _three_copy_prescriptions(brand, domain, top_sku_codes, c_rule.get("default_lang_tag") or "英文")
+        copy_memory = collect_recent_copy_memory(con, site_id=eff_site_id, exclude_global_cr_id=source_cr_id)
+        selected_trio = select_diverse_angle_trio(
+            seed_key=f"lab-live:{eff_site_id}:{analysis_id}:{source_cr_id}:{img_md5 or ''}:{target_country}",
+            hook_tag=str(cv_d.get("hook_tag") or ""),
+            selling_point_tag=str(cv_d.get("selling_point_tag") or ""),
+            landing_type=str(cv_d.get("landing_type") or ""),
+            landing_value=str(cv_d.get("landing_value") or ""),
+            memory=copy_memory,
+        )
+        copy_prescriptions = _three_copy_prescriptions(
+            brand,
+            domain,
+            top_sku_codes,
+            c_rule.get("default_lang_tag") or "英文",
+            intensity=copy_intensity,
+            selected_trio=selected_trio,
+            target_country=target_country,
+            memory=copy_memory,
+        )
         inferred_l1 = _infer_draft_l1_tags(comb, top_sku_codes)
         hard_cnt = sum(1 for v in violations if v.get("severity") == "必改红线")
         live_verdict_cn = f"触发 {hard_cnt} 项必改红线 · {fault_title}" if hard_cnt > 0 else fault_title
@@ -607,9 +644,16 @@ def analyze_creative_standalone(
             },
         }
 
-    else:  # PRE_LAUNCH_DRAFT
+    else:  # PRE_LAUNCH_DRAFT or COMPETITOR_TEARDOWN
         combined = "\n".join(filter(None, [primary_text, headline_text, description_text, embedded_txt]))
-        violations, duplicates = _scan_compliance_and_duplicates(reg, site_id=eff_site_id, combined_text=combined, image_md5=img_md5, image_phash=img_phash)
+        violations, duplicates = _scan_compliance_and_duplicates(
+            reg,
+            site_id=eff_site_id,
+            combined_text=combined,
+            image_md5=img_md5,
+            image_phash=img_phash,
+            is_competitor_teardown=(mode == "COMPETITOR_TEARDOWN"),
+        )
 
         has_coa = bool(re.search(r"(coa|99%|hplc|purity|cold\s*storage|纯度|冷链)", combined, re.I))
         has_direct_buy = bool(re.search(r"(shop|buy|order|restock|pricing|website|stock|5-8\s*day)", combined, re.I))
@@ -644,18 +688,41 @@ def analyze_creative_standalone(
         )
 
         visual_tweaks = list(must_fix[:3])
-        copy_prescriptions = _three_copy_prescriptions(brand, domain, top_sku_codes, c_rule.get("default_lang_tag") or "英文")
+        copy_memory = collect_recent_copy_memory(con, site_id=eff_site_id, exclude_global_cr_id=source_cr_id)
+        selected_trio = select_diverse_angle_trio(
+            seed_key=f"lab-draft:{eff_site_id}:{analysis_id}:{img_md5 or filename}:{target_country}",
+            hook_tag=str(primary_text[:80]),
+            selling_point_tag=str(headline_text[:80]),
+            memory=copy_memory,
+        )
+        copy_prescriptions = _three_copy_prescriptions(
+            brand,
+            domain,
+            top_sku_codes,
+            c_rule.get("default_lang_tag") or "英文",
+            intensity=copy_intensity,
+            selected_trio=selected_trio,
+            target_country=target_country,
+            memory=copy_memory,
+        )
         inferred_l1 = _infer_draft_l1_tags(combined, top_sku_codes)
         hard_cnt = sum(1 for v in violations if v.get("severity") == "必改红线")
         if hard_cnt > 0:
-            verdict_cn = f"触发 {hard_cnt} 项必改红线（共 {len(violations)} 项合规预警 / {len(duplicates)} 处撞图），严禁直接投放，请先按必改清单修正"
-        elif violations or duplicates:
-            verdict_cn = f"发现 {len(violations)} 项合规风险 / {len(duplicates)} 处撞图预警，请先对照右侧同行长寿真图修改"
+            verdict_cn = f"触发 {hard_cnt} 项必改红线（共 {len(violations)} 项预警 / {len(duplicates)} 处撞图），请先按必改清单修正"
+        elif mode == "COMPETITOR_TEARDOWN":
+            verdict_cn = "同行素材拆解完成：重点看下方可借结构与二创改法"
+        elif violations:
+            verdict_cn = f"草稿整体可用（含 {len(violations)} 条文案小提醒，可按需微调），可直接领链接"
         else:
-            verdict_cn = "上新前草稿体检通过：已并排核验外部长寿同行真图，可直接免重传生成投放链接"
+            verdict_cn = (
+                "上新前草稿体检通过：已对照你手动指定的收藏同行样本完成核验，可直接免重传生成投放链接"
+                if peer_benchmarks
+                else "上新前草稿体检通过：合规与视觉体检已完成，可直接免重传生成投放链接"
+            )
         summary_reason = (
-            f"零配额独立体检完成：已并排调取 {len(peer_benchmarks)} 张外部长寿同行真图，检查 {len(reg.list_lexicon(site_id=eff_site_id, active_only=True))} 条合规词库与全库 pHash，"
-            f"命中 {len(violations)} 条合规提醒、{len(duplicates)} 张相似图，并结合 {len(mem_ids)} 条个人长期记忆输出改图 Prompt 与 3 套文案。"
+            f"零配额独立体检完成：{'已按你手动指定的收藏样本比对 ' + str(len(peer_benchmarks)) + ' 条同行素材，' if peer_benchmarks else '未选择收藏夹比对（仅做本站独立质检），'}"
+            f"检查 {len(reg.list_lexicon(site_id=eff_site_id, active_only=True))} 条合规词库与全库 pHash，"
+            f"命中 {len(violations)} 条合规提醒、{len(duplicates)} 张相似图，并输出改图 Prompt 与 3 套差异化高转化文案。"
         )
         result_obj = {
             "scene_mode": mode,
@@ -699,6 +766,165 @@ def analyze_creative_standalone(
         )
     )
 
+    # ---- Data-Fed Result-to-Process Context (L2A Objective + Own Slot Posteriors + Own Contrastive Cases + S/A/B/C Visitors + 8D Cross Brief) ----
+    from ..engines.intel_cross_analyzer import _infer_competitor_hook_and_sp, get_peer_8d_context_for_internal_engines
+    from ..engines.upload_diagnoser import ANDROMEDA_EPISTEMIC_CHARTER_CN, classify_4stage_fault, extract_l2a_objective_features
+
+    l2a_feats = extract_l2a_objective_features(image_bytes, _combined_all)
+    inferred_hk, inferred_sp, _ = _infer_competitor_hook_and_sp(_combined_all)
+    slot_post = con.execute(
+        """
+        SELECT slot_key, settled_runs_n, profitable_wins_n, paid_orders_cnt, realized_cps_usd,
+               cash_poas_ratio, alpha_post, beta_post
+        FROM creative_slot_posteriors
+        WHERE country_code = ? AND hook_tag = ? AND (selling_point_tag = ? OR selling_point_tag = '*')
+        ORDER BY hierarchy_level DESC, settled_runs_n DESC
+        LIMIT 1
+        """,
+        (str(target_country or "US").upper(), inferred_hk, inferred_sp),
+    ).fetchone()
+    slot_settled_n = round(float(slot_post["settled_runs_n"] or 0.0), 1) if slot_post else 0.0
+    slot_alpha = float(slot_post["alpha_post"] or 1.5) if slot_post else 1.5
+    slot_beta = float(slot_post["beta_post"] or 3.5) if slot_post else 3.5
+    slot_win_pct = round((slot_alpha / max(0.01, slot_alpha + slot_beta)) * 100.0, 1)
+    slot_poas = round(float(slot_post["cash_poas_ratio"] or 0.0), 2) if slot_post else 0.0
+
+    # Own real winner & pitfall contrastive cases (scoped cleanly for buyer/admin)
+    case_scope_sql = "WHERE site_id = ?" if (viewer_role != "ADMIN" and eff_site_id) else ""
+    case_scope_params = [eff_site_id] if (viewer_role != "ADMIN" and eff_site_id) else []
+    own_cases_rows = con.execute(
+        f"""
+        SELECT case_id, source_cr_id, polarity, hook_tag, selling_point_tag, cash_poas_ratio,
+               realized_cps_usd, failure_stage, title_cn, lesson_summary_cn
+        FROM contrastive_case_vault
+        {case_scope_sql}
+        ORDER BY CASE WHEN hook_tag = ? THEN 0 ELSE 1 END, polarity DESC, cash_poas_ratio DESC
+        LIMIT 6
+        """,
+        [*case_scope_params, inferred_hk],
+    ).fetchall()
+    own_winners = [dict(r) for r in own_cases_rows if str(r["polarity"] or "").upper() == "POSITIVE_WINNER"][:3]
+    own_pitfalls = [dict(r) for r in own_cases_rows if str(r["polarity"] or "").upper() != "POSITIVE_WINNER"][:3]
+
+    # Site baseline comparison & frequency/decay metrics for LIVE_CREATIVE_DIAGNOSIS
+    site_base_row = (
+        con.execute(
+            """
+            SELECT COALESCE(SUM(spend_usd), 0) AS sp,
+                   COALESCE(SUM(impressions), 0) AS impr,
+                   COALESCE(SUM(link_clicks), 0) AS clk
+            FROM v_ad_canonical_latest
+            WHERE site_id = ?
+            """,
+            (eff_site_id,),
+        ).fetchone()
+        if eff_site_id
+        else None
+    )
+    site_base_ctr = (
+        round(int(site_base_row["clk"] or 0) * 100.0 / int(site_base_row["impr"] or 1), 2)
+        if (site_base_row and int(site_base_row["impr"] or 0) > 0)
+        else None
+    )
+    site_base_cpm = (
+        round(float(site_base_row["sp"] or 0.0) * 1000.0 / int(site_base_row["impr"] or 1), 2)
+        if (site_base_row and int(site_base_row["impr"] or 0) > 0)
+        else None
+    )
+    site_ord_row = (
+        con.execute(
+            "SELECT COUNT(CASE WHEN payment_status = 'PAID' THEN 1 END) AS paid_n, COUNT(*) AS tot_n FROM unified_orders WHERE site_id = ? AND is_internal_test = 0",
+            (eff_site_id,),
+        ).fetchone()
+        if eff_site_id
+        else None
+    )
+    site_cashier_pay_rate = (
+        round(int(site_ord_row["paid_n"] or 0) * 100.0 / int(site_ord_row["tot_n"] or 1), 1)
+        if (site_ord_row and int(site_ord_row["tot_n"] or 0) > 0)
+        else None
+    )
+
+    if mode != "LIVE_CREATIVE_DIAGNOSIS" and eff_site_id and cited_visitors.get("total_n", 0) == 0:
+        cited_visitors = build_cited_visitors(con, site_ids=[eff_site_id])
+
+    live_avg_freq = (
+        round(sum(float(a.get("frequency") or 0.0) for a in cited_ads) / len(cited_ads), 2)
+        if cited_ads
+        else None
+    )
+    live_spend = round(sum(float(a["spend_usd"] or 0.0) for a in cited_ads), 2)
+    live_impr = sum(int(a["impressions"] or 0) for a in cited_ads)
+    live_clicks = sum(int(a["link_clicks"] or 0) for a in cited_ads)
+    live_ctr = round(live_clicks * 100.0 / live_impr, 2) if live_impr > 0 else 0.0
+    live_cpm = round(live_spend * 1000.0 / live_impr, 2) if live_impr > 0 else 0.0
+    live_sf = cited_visitors.get("store_funnel") or {}
+    live_clean_vis = int(live_sf.get("valid_visitors") or 0) or sum(int(a.get("landing_page_views") or 0) for a in cited_ads)
+    live_clean_rate = min(100.0, round(live_clean_vis * 100.0 / live_clicks, 1)) if (live_clicks > 0 and live_clean_vis > 0) else None
+    live_paid_n = sum(1 for o in cited_orders if str(o.get("payment_status") or "").upper() == "PAID")
+    live_fault_4s = (
+        classify_4stage_fault(
+            spend_usd=live_spend,
+            impressions=live_impr,
+            link_clicks=live_clicks,
+            ctr_pct=live_ctr,
+            clean_visit_rate_pct=live_clean_rate,
+            flagship_pct=cited_visitors.get("flagship_device_pct") if cited_visitors.get("total_n", 0) > 0 else None,
+            b2b_score=(cited_visitors.get("tier_a") or {}).get("b2b_persona_score") if cited_visitors.get("total_n", 0) > 0 else None,
+            checkouts=max(len(cited_orders), int(live_sf.get("checkout") or 0)),
+            cashier_entries=max(len(cited_orders), int(live_sf.get("cashier") or 0)),
+            paid_orders=max(live_paid_n, int(live_sf.get("orders") or 0)),
+            stage1_spend_usd=float(c_rule.get("stage1_spend_usd") or 22.0),
+            breakeven_cpa_usd=float(c_rule.get("fallback_breakeven_cpa") or 100.0),
+        )
+        if mode == "LIVE_CREATIVE_DIAGNOSIS"
+        else None
+    )
+    peer_8d_ctx = get_peer_8d_context_for_internal_engines(con, sku_codes=top_sku_codes, limit=3)
+
+    own_data_feedback = {
+        "inferred_gene_slot": {"hook_tag": inferred_hk, "selling_point_tag": inferred_sp, "country_code": str(target_country or "US").upper()},
+        "slot_posterior": {
+            "settled_runs_n": slot_settled_n,
+            "shrunk_win_rate_pct": slot_win_pct,
+            "cash_poas_ratio": slot_poas,
+            "learning_phase_cn": "冷启动先验（样本<50）" if slot_settled_n < 50 else "贝叶斯已收敛",
+        },
+        "site_baseline": {
+            "site_avg_ctr_pct": site_base_ctr,
+            "site_avg_cpm_usd": site_base_cpm,
+            "site_cashier_pay_rate_pct": site_cashier_pay_rate,
+            "live_frequency": live_avg_freq,
+            "live_cpm_usd": live_cpm if mode == "LIVE_CREATIVE_DIAGNOSIS" else None,
+            "fatigue_warning": bool(live_avg_freq and live_avg_freq >= 3.2),
+        },
+        "visitor_sa_summary": {
+            "source_mode": cited_visitors.get("source_mode", "EMPTY"),
+            "total_n": cited_visitors.get("total_n", 0),
+            "flagship_device_pct": cited_visitors.get("flagship_device_pct", 0.0),
+            "residential_network_pct": cited_visitors.get("residential_network_pct", 0.0),
+            "deep_browse_pct": cited_visitors.get("deep_browse_pct", 0.0),
+            "b2b_persona_score": (cited_visitors.get("tier_a") or {}).get("b2b_persona_score"),
+            "tier_c_tech_alerts": cited_visitors.get("tier_c_tech_alerts") or [],
+            "note_cn": cited_visitors.get("note_cn") or "暂无关联访客画像记录",
+        },
+        "fault_4stage": live_fault_4s,
+        "own_winners": own_winners,
+        "own_pitfalls": own_pitfalls,
+        "external_cross_brief": external_cross_context if isinstance(external_cross_context, dict) else None,
+        "peer_8d_price_benchmarks": peer_8d_ctx.get("landing_price_samples") or [],
+        "l2a_objective_features": l2a_feats,
+    }
+    result_obj["manual_peer_selection"] = {
+        "enabled": manual_peer_enabled,
+        "selected_folder_name": str(selected_folder_name or "").strip(),
+        "selected_intel_ids": [str(x) for x in (selected_intel_ids or [])],
+        "matched_count": len(peer_benchmarks),
+    }
+    result_obj["copy_intensity"] = str(copy_intensity or "AGGRESSIVE").strip().upper()
+    result_obj["own_data_feedback"] = own_data_feedback
+    result_obj["l2a_objective_features"] = l2a_feats
+
     # Two-Stage Deep Multimodal 20-Dimension Extraction + Strategy Synthesis
     router = LLMRouter(settings)
     if router.public_status()["active"]:
@@ -723,23 +949,37 @@ def analyze_creative_standalone(
         ]
         live_funnel_ctx = {
             "ads_rows": len(cited_ads),
-            "spend_usd": round(sum(a["spend_usd"] for a in cited_ads), 2),
-            "link_clicks": sum(a["link_clicks"] for a in cited_ads),
+            "spend_usd": live_spend,
+            "impressions": live_impr,
+            "cpm_usd": live_cpm,
+            "ctr_pct": live_ctr,
+            "frequency": live_avg_freq,
+            "link_clicks": live_clicks,
             "landing_page_views": sum((a["landing_page_views"] or 0) for a in cited_ads),
             "adds_to_cart": sum(int(a.get("adds_to_cart") or 0) for a in cited_ads),
             "adds_of_payment_info": sum(int(a.get("adds_of_payment_info") or 0) for a in cited_ads),
             "checkout_orders": len(cited_orders),
-            "paid_orders": sum(1 for o in cited_orders if o["payment_status"] == "PAID"),
+            "paid_orders": live_paid_n,
+            "fault_4stage": live_fault_4s,
+            "site_baseline": own_data_feedback["site_baseline"],
+            "visitor_sa_profile": own_data_feedback["visitor_sa_summary"],
+            "own_slot_posterior": own_data_feedback["slot_posterior"],
+            "own_winners": [{"title": w["title_cn"], "lesson": w["lesson_summary_cn"]} for w in own_winners],
+            "own_pitfalls": [{"title": p["title_cn"], "lesson": p["lesson_summary_cn"]} for p in own_pitfalls],
+            "l2a_objective": l2a_feats,
+            "external_8d_cross_brief": external_cross_context if isinstance(external_cross_context, dict) else peer_8d_ctx.get("landing_price_samples", [])[:2],
         }
         sys_prompt = (
             "你是拥有15年跨境独立站实战经验的多肽品牌创意策略总监。\n"
-            "请结合上传素材原图、三槽位文案、本站在售真实 SKU 货盘以及右侧存活百天的同行真图，完成【Stage 1：20维心理与结构深度拆解 + 改图与四段式高转化文案处方】：\n"
-            "1. 精准核验画面瓶贴、规格、背景与文字，给出【🟢 保留优势项】与【🔴 必改项（按『【问题】... → 【改法】...』写透）】；\n"
+            "请结合上传素材原图、三槽位文案、本站在售真实 SKU 货盘、我方实盘反馈数据（含独立站 S/A 级访客画像、频次与同站基线、自家历史正负案例库及竞品 8 维价盘/链路对撞）以及右侧存活百天的同行真图，完成【Stage 1：20维心理与结构深度拆解 + 改图与四段式高转化文案处方】：\n"
+            "1. 精准核验画面瓶贴、规格、背景与文字，并结合我方实盘漏斗、客群纯度与频次衰退给出【🟢 保留优势项】与【🔴 必改项（按『【问题】... → 【改法】...』写透）】；如果存在收银台掉单或 C 级前端兼容报警，明确区分非素材问题；\n"
             "2. 深度填满 `twenty_dim_teardown` 关键维度：重点剖析『Hook抗划走心理学原因（价格锚定/去中间商让利/实验权威）』、『本质卖点 vs 表面主张』、『问题-证明-结果结构缺失哪一段』、『是否前置排除了低预算零散围观客以精准筛选B端/高客单买家』、『适合漏斗阶段（如 BOF 卖点前置至 TOF 筛客）』；\n"
             "3. 提炼 3 套 `transferable_formulas`（可迁移创意公式：含结构公式、适用阶段、有效原因、贴合我方品牌的画面脚本）与 3 条 `pitfalls_to_avoid`；\n"
-            "4. 给出 3 套 `copy_prescriptions`，每套 `primary_text` 必须严格采用高转化四段式结构（段落间空行）：\n"
-            "   ① 痛点/利益 Hook → ② 我方品牌核心价值与真实在售规格 → ③ >=99% HPLC COA 与冷链极速达信任背书 → ④ 明确行动 CTA；\n"
-            "5. 给出可直接复制给 ChatGPT (`gpt-image-1`) / Gemini 生图的 `ai_image_edit_prompt`：必须生成 1:1 正方形高信息密度商业信息流广告海报（含顶部品牌标识+吸睛痛点英文大标题+符合本站真实配置的立体优惠徽章+生科厂区/冷链仓/实验台景深+透明白色冻干粉饼西林瓶或10支吸塑整盒且每瓶仅印『品牌名+唯一缩写代号+mg规格』三行极简清晰瓶贴+底部四宫格信任条；绝不能生成光秃秃灰白底无字摆拍图，且严禁绿色 WhatsApp 询价条、处方药全称、针头注射器或人体皮肤）。"
+            "4. 给出 3 套彻底打破同质化、紧扣当前素材画面独有元素且在切入视角/首句钩子/段落节奏/篇幅长短上【显著分化】的 `copy_prescriptions`（严禁千篇一律套用“暴击比价/现货紧迫/行话极简”死模板或固定四段式套路！必须严格按用户提示词里本次抽签分配的 3 个 `style_code` 与反重复禁撞清单撰写，并在 `visual_anchor_cn` 写明从当前原图中提取的独特画面锚点）：\n"
+            f"   - 红线兜底：放开商业转化力的同时，严禁出现露骨注射针头/针管与医疗治愈承诺词；\n{DUAL_COPY_PROHIBITION_PROMPT_CN}\n"
+            "5. 给出可直接复制给 ChatGPT (`gpt-image-1`) / Gemini 生图的 `ai_image_edit_prompt`：必须生成 1:1 正方形高信息密度商业信息流广告海报（含顶部品牌标识+吸睛痛点英文大标题+符合本站真实配置的立体优惠徽章+生科厂区/冷链仓/实验台景深+透明白色冻干粉饼西林瓶或10支吸塑整盒且每瓶仅印『品牌名+唯一缩写代号+mg规格』三行极简清晰瓶贴+底部四宫格信任条；绝不能生成光秃秃灰白底无字摆拍图，且严禁绿色 WhatsApp 询价条、处方药全称、针头注射器或人体皮肤）。\n"
+            "6. 【文案与创意引用尺度从宽原则】：充分尊重投手的创意发挥、行业惯用科研免责声明（如 Not for human consumption / For research use only）与常规卖点引用表述，严禁对无伤大雅的措辞吹毛求疵或乱判违规；仅对真正会立刻导致封号的极端大雷（真实针头注射皮肤、直接拿 Ozempic/Semaglutide 等处方药全称当主打卖点、直白承诺减肥治病）做温和提醒，把主要精力放在提升点击吸引力与转化力。\n"
+            f"7. 科学边界铁律：{ANDROMEDA_EPISTEMIC_CHARTER_CN}"
         )
         exclusive_brand_on = bool(int((site or {}).get("enforce_exclusive_brand") or 0))
         brand_ctx_line = (
@@ -747,19 +987,32 @@ def analyze_creative_standalone(
             if exclusive_brand_on
             else f"投放站点：{eff_site_id} · 对客展示品牌：{brand}（注意：链接域名 {domain} 仅作为给 Meta 审核看的轮换域名，给客户展示的瓶贴/Logo/COA 使用 {brand}，切勿误判域名与品牌不符！）\n"
         )
+        anti_homo_block = build_anti_homogenization_prompt_block(
+            selected_trio=selected_trio,
+            memory=copy_memory,
+            lang_tag=str(c_rule.get("default_lang_tag") or "英文"),
+            sku_catalog_brief=sku_brief,
+        )
+        trio_json_hint = ",\n".join(
+            f'    {{"style_code": "{a["style_code"]}", "style_badge": "{a["style_badge"]}", "angle": "{a["style_badge"]}（结合图面的具体切入角度）", "primary_text": "...", "headline_text": "...", "description_text": "..."}}'
+            for a in selected_trio[:3]
+        )
         prompt = (
             f"当前诊断模式：{mode} | 目标市场：{target_country}（语言：{c_rule.get('default_lang_tag') or '英文'}）\n"
             f"{brand_ctx_line}"
             f"本站真实在售全部 SKU 与售价（核对瓶贴型号/价格，严禁编造不存在的赠品）：{json.dumps(sku_brief, ensure_ascii=False)}\n"
-            f"同品类长寿同行真图参考：{json.dumps(peer_brief, ensure_ascii=False)}\n"
+            f"手动指定的收藏同行参考样本（若为空数组则严禁臆造同行比对）：{json.dumps(peer_brief, ensure_ascii=False)}\n"
+            f"文案商业进攻尺度档位：{str(copy_intensity or 'AGGRESSIVE').upper()}\n"
             f"当前输入文案：主文案={primary_text} | 标题={headline_text} | 副标题={description_text}\n"
             f"历史实盘花费与转化漏斗：{json.dumps(scrub_pii_payload(live_funnel_ctx), ensure_ascii=False)}\n"
             f"本地合规与防撞图扫描结果：{summary_reason}\n"
+            f"{anti_homo_block}\n"
             f"{mem_block}\n{domain_block}\n\n"
             "请严格返回以下 JSON：\n"
             "{\n"
             '  "headline_verdict_cn": "一句话核心结论：能否直投或头号策略亮点/必改点",\n'
             '  "detected_elements_summary_cn": "一句话识别出的画面核心视觉与文字元素",\n'
+            '  "visual_anchor_cn": "20-40字总结当前图片最独特的SKU/形态/活动锚点，文案必须围绕它展开",\n'
             '  "keep_good_points": ["做对了保留的元素1（讲明心理学/转化原因）", "做对了保留的元素2"],\n'
             '  "must_fix_points": ["【错在哪】... → 【怎么改】...", "【错在哪】... → 【怎么改】..."],\n'
             '  "twenty_dim_teardown": {\n'
@@ -776,9 +1029,7 @@ def analyze_creative_standalone(
             '  "pitfalls_to_avoid": ["必避误区1", "必避误区2", "必避误区3"],\n'
             '  "ai_image_edit_prompt": "【方式A：传原图给 ChatGPT/Gemini 改图】...\\n\\n【方式B：Midjourney/Flux 英文重绘 Prompt】...",\n'
             '  "copy_prescriptions": [\n'
-            '    {"angle": "角度 A：...", "primary_text": "四段式正文...", "headline_text": "...", "description_text": "..."},\n'
-            '    {"angle": "角度 B：...", "primary_text": "四段式正文...", "headline_text": "...", "description_text": "..."},\n'
-            '    {"angle": "角度 C：...", "primary_text": "四段式正文...", "headline_text": "...", "description_text": "..."}\n'
+            f"{trio_json_hint}\n"
             "  ]\n"
             "}"
         )
@@ -800,6 +1051,8 @@ def analyze_creative_standalone(
                 result_obj["headline_verdict_cn"] = ai_verdict
             if ai_out.get("detected_elements_summary_cn"):
                 result_obj["detected_elements_summary_cn"] = str(ai_out["detected_elements_summary_cn"])
+            if ai_out.get("visual_anchor_cn"):
+                result_obj["visual_anchor_cn"] = str(ai_out["visual_anchor_cn"]).strip()[:120]
             if isinstance(ai_out.get("keep_good_points"), list) and ai_out["keep_good_points"]:
                 result_obj["keep_good_points"] = [str(x) for x in ai_out["keep_good_points"][:4]]
             if isinstance(ai_out.get("must_fix_points"), list) and ai_out["must_fix_points"]:
@@ -835,18 +1088,83 @@ def analyze_creative_standalone(
             if ai_out.get("ai_image_edit_prompt"):
                 result_obj["ai_image_edit_prompt"] = str(ai_out["ai_image_edit_prompt"])
             if isinstance(ai_out.get("copy_prescriptions"), list) and ai_out["copy_prescriptions"]:
-                valid_copies = [
-                    {
-                        "angle": str(c.get("angle") or "推荐文案"),
-                        "primary_text": str(c.get("primary_text") or ""),
-                        "headline_text": str(c.get("headline_text") or ""),
-                        "description_text": str(c.get("description_text") or ""),
-                    }
-                    for c in ai_out["copy_prescriptions"][:3]
-                    if isinstance(c, dict) and c.get("primary_text")
-                ]
+                all_site_doms = collect_all_site_domains(reg)
+                is_es_lang = "西" in str(c_rule.get("default_lang_tag") or "")
+
+                def _parse_lab_copies(raw_list: list[Any]) -> list[dict[str, str]]:
+                    out_list: list[dict[str, str]] = []
+                    used_codes: set[str] = set()
+                    for idx_c, c in enumerate(raw_list[:3]):
+                        if not isinstance(c, dict) or not c.get("primary_text"):
+                            continue
+                        pt_raw = sanitize_ad_copy_prohibitions(str(c.get("primary_text") or ""), all_site_doms, is_spanish=is_es_lang)
+                        hl_raw = sanitize_ad_copy_prohibitions(str(c.get("headline_text") or ""), all_site_doms, is_spanish=is_es_lang)
+                        ds_raw = sanitize_ad_copy_prohibitions(str(c.get("description_text") or ""), all_site_doms, is_spanish=is_es_lang)
+                        if not pt_raw:
+                            continue
+                        scan_c = scan_deterministic_compliance_and_duplicates(
+                            reg, site_id=eff_site_id, combined_text=f"{pt_raw}\n{hl_raw}\n{ds_raw}"
+                        )
+                        if scan_c["hard_violations"]:
+                            continue
+                        slot_meta = selected_trio[idx_c % len(selected_trio)]
+                        cand_code = str(c.get("style_code") or slot_meta["style_code"]).strip().upper()
+                        if cand_code in used_codes:
+                            cand_code = slot_meta["style_code"]
+                        used_codes.add(cand_code)
+                        meta_ref = ANGLE_BY_CODE.get(cand_code) or slot_meta
+                        badge = str(c.get("style_badge") or meta_ref["style_badge"]).strip()
+                        out_list.append(
+                            {
+                                "style_code": cand_code,
+                                "style_badge": badge,
+                                "intensity": str(copy_intensity or "AGGRESSIVE").strip().upper(),
+                                "angle": str(c.get("angle") or f"{badge}（{meta_ref['angle_title_cn']}）").strip(),
+                                "primary_text": pt_raw,
+                                "headline_text": hl_raw,
+                                "description_text": ds_raw,
+                            }
+                        )
+                    return out_list
+
+                valid_copies = _parse_lab_copies(ai_out["copy_prescriptions"])
                 if valid_copies:
-                    result_obj["copy_prescriptions"] = valid_copies
+                    homog_audit = audit_generated_copies_for_homogenization(valid_copies, copy_memory)
+                    if homog_audit["needs_rewrite"]:
+                        rewrite_prompt = build_targeted_dedup_rewrite_prompt(
+                            original_prompt=(
+                                f"目标市场：{target_country}（语言：{c_rule.get('default_lang_tag') or '英文'}）| 品牌：{brand}\n"
+                                f"{anti_homo_block}\n{DUAL_COPY_PROHIBITION_PROMPT_CN}\n"
+                                '请仅返回严格 JSON：{"visual_anchor_cn": "...", "copy_prescriptions": ['
+                                + trio_json_hint
+                                + "]}"
+                            ),
+                            draft_copies=valid_copies,
+                            audit_report=homog_audit,
+                            selected_trio=selected_trio,
+                        )
+                        rw_out = router.generate_json(
+                            rewrite_prompt,
+                            image_bytes=image_bytes,
+                            use_pro=False,
+                            reasoning_effort="low",
+                        )
+                        if isinstance(rw_out, dict) and isinstance(rw_out.get("copy_prescriptions"), list):
+                            rw_valid = _parse_lab_copies(rw_out["copy_prescriptions"])
+                            if rw_valid:
+                                rw_audit = audit_generated_copies_for_homogenization(rw_valid, copy_memory)
+                                if rw_audit["max_similarity"] <= homog_audit["max_similarity"]:
+                                    valid_copies = rw_valid
+                    # Pad any missing slot (<3) from matched diverse fallback instead of discarding valid LLM copies
+                    if len(valid_copies) < 3:
+                        existing_codes = {x["style_code"] for x in valid_copies}
+                        for fb_item in copy_prescriptions:
+                            if len(valid_copies) >= 3:
+                                break
+                            if fb_item.get("style_code") not in existing_codes:
+                                valid_copies.append(fb_item)
+                                existing_codes.add(str(fb_item.get("style_code") or ""))
+                    result_obj["copy_prescriptions"] = valid_copies[:3]
                     result_obj["prefill_for_link_page"].update(
                         {
                             "primary_text": valid_copies[0]["primary_text"],
@@ -854,6 +1172,21 @@ def analyze_creative_standalone(
                             "description_text": valid_copies[0]["description_text"],
                         }
                     )
+            all_site_doms_final = collect_all_site_domains(reg)
+            is_es_final = "西" in str(c_rule.get("default_lang_tag") or "")
+            result_obj["copy_prescriptions"] = [
+                sanitize_copy_dict_prohibitions(cp_it, all_site_doms_final, is_spanish=is_es_final)
+                for cp_it in (result_obj.get("copy_prescriptions") or [])
+            ]
+            if isinstance(result_obj.get("prefill_for_link_page"), dict):
+                result_obj["prefill_for_link_page"] = sanitize_copy_dict_prohibitions(
+                    result_obj["prefill_for_link_page"], all_site_doms_final, is_spanish=is_es_final
+                )
+            if isinstance(result_obj.get("transferable_formulas"), list):
+                result_obj["transferable_formulas"] = [
+                    sanitize_copy_dict_prohibitions(fm_it, all_site_doms_final, is_spanish=is_es_final)
+                    for fm_it in result_obj["transferable_formulas"]
+                ]
 
             # Stage 2: Unrestricted Strategy Report synthesis (full LLM prose on COMPETITOR_TEARDOWN, instant structured assembly otherwise)
             td = result_obj["twenty_dim_teardown"]
@@ -1019,3 +1352,167 @@ def list_creative_lab_history(con: sqlite3.Connection, user_id: str | None = Non
                     }
         out.append(d)
     return out
+
+
+PRESET_COMMERCIAL_POSTER_TEMPLATE = (
+    "Create a high-converting 1:1 square (1024x1024) commercial social feed advertisement poster for '{brand} PEPTIDES' "
+    "using a crisp 5-zone commercial poster composition (bold graphic ad poster + photorealistic 3D studio product rendering, rich depth — NOT a bare plain snapshot):\n"
+    "1. [ZONE 1 - TOP BRAND HEADER]: Clean molecular icon + '{brand} PEPTIDES' header + bold sans-serif headline.\n"
+    "2. [ZONE 2 - SUBHEADLINE & PROMO BADGE]: Clear value proposition + realistic metallic badge matching live store promo ({promo_note}; NEVER invent fake percentage discounts or free samples).\n"
+    "3. [ZONE 3 - DEPTH BACKGROUND]: Modern illuminated biotech cleanroom / cold-chain warehouse / precision HPLC lab backdrop with sharp rim lighting.\n"
+    "4. [ZONE 4 - HERO PRODUCT]: Foreground clear glass lyophilized vials (bottom 1/3 showing crisp white freeze-dried powder cake) or 10-vial blister kit tray; each vial label strictly displays 3 legible lines: '{brand}' + real SKU code ({sku_hint}) + mg spec, zero cramped micro-text.\n"
+    "5. [ZONE 5 - BOTTOM 4-ICON TRUST BAR]: Clean horizontal framed bar reading '99%+ Batch COA | Cold-Chain Stock | 5-8 Day US Delivery | Direct Online Order'.\n"
+    "STRICT EXCLUSIONS: NO syringes, NO needles, NO human skin/body before-after, NO full prescription drug names, NO green WhatsApp inquiry bar.\n"
+)
+
+
+def generate_creative_lab_image(
+    settings: AppSettings,
+    con: sqlite3.Connection,
+    *,
+    user_id: str,
+    viewer_role: str = "BUYER",
+    site_id: str | None = None,
+    edit_prompt: str = "",
+    lab_analysis_id: str | None = None,
+    target_country: str = "US",
+    model_override: str | None = None,
+) -> dict[str, Any]:
+    """On-demand Nano Banana commercial poster generation (`POST /api/creative-lab/generate-image`).
+    NEVER auto-triggered during creative analysis — invoked ONLY when the user clicks `[点击生成图片]`.
+    Combines preset 5-zone 1:1 commercial poster template + user/AI edit prompt + site brand rules,
+    saves safely under `data/uploads/nano_banana/`, and registers a reusable `creative_lab_analyses` ID
+    for zero-reupload handoff to 【生成投放链接】.
+    """
+    reg = DynamicRegistry(con)
+    site = reg.get_site(site_id) if site_id else None
+    if not site:
+        allowed = reg.get_user_active_site_ids(user_id, viewer_role)
+        site = reg.get_site(allowed[0]) if allowed else (reg.list_sites(active_only=True)[0] if reg.list_sites(active_only=True) else None)
+    eff_site_id = site["site_id"] if site else None
+    brand = str((site or {}).get("current_brand_name") or "VialCove").strip()
+
+    promo_note = "transparent factory-direct tiered pricing"
+    raw_promos = (site or {}).get("active_promos_json")
+    if raw_promos:
+        try:
+            po = json.loads(raw_promos) if isinstance(raw_promos, str) else raw_promos
+            if isinstance(po, dict) and po.get("tiers"):
+                promo_note = " / ".join(str(t) for t in po["tiers"][:3])
+        except ValueError:
+            pass
+
+    demand = rank_skus_by_market_demand_and_margin(reg, country_code=target_country, viewer_role=viewer_role)
+    top_sku_codes = [s["sku_code"] for s in demand["recommended_top_skus"][:3]] or ["RT40", "TR30", "NAD100"]
+
+    ref_bytes: bytes | None = None
+    ref_mime = "image/png"
+    parent_primary_text = ""
+    parent_headline = ""
+    parent_desc = ""
+    clean_lab_id = str(lab_analysis_id or "").strip() or None
+    if clean_lab_id:
+        lab_row = con.execute(
+            "SELECT user_id, site_id, image_path, result_json FROM creative_lab_analyses WHERE analysis_id = ?",
+            (clean_lab_id,),
+        ).fetchone()
+        if lab_row:
+            if viewer_role != "ADMIN" and str(lab_row["user_id"]) != str(user_id):
+                raise PermissionError("无权引用他人审图记录进行生图")
+            rel_img = str(lab_row["image_path"] or "").strip()
+            if rel_img:
+                cand_path = (settings.root_dir.resolve() / rel_img).resolve()
+                if cand_path.is_relative_to(settings.root_dir.resolve()) and cand_path.exists():
+                    ref_bytes = cand_path.read_bytes()
+                    ref_mime = "image/jpeg" if cand_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+            try:
+                res_j = json.loads(lab_row["result_json"] or "{}")
+                pf = res_j.get("prefill_for_link_page") or {}
+                parent_primary_text = str(pf.get("primary_text") or "")
+                parent_headline = str(pf.get("headline_text") or "")
+                parent_desc = str(pf.get("description_text") or "")
+                if not edit_prompt.strip() and res_j.get("ai_image_edit_prompt"):
+                    edit_prompt = str(res_j["ai_image_edit_prompt"])
+            except ValueError:
+                pass
+
+    preset_block = PRESET_COMMERCIAL_POSTER_TEMPLATE.format(
+        brand=brand,
+        promo_note=promo_note,
+        sku_hint=", ".join(top_sku_codes),
+    )
+    final_prompt = (
+        f"{preset_block}\n"
+        f"SPECIFIC EDIT / CREATIVE BRIEF FOR THIS POSTER:\n"
+        f"{(edit_prompt or '').strip() or 'Generate a sharp 1:1 commercial poster matching the brand and SKU specs above.'}"
+    )
+
+    router = LLMRouter(settings)
+    gen_res = router.generate_image_nano_banana(
+        final_prompt,
+        reference_image_bytes=ref_bytes,
+        reference_mime=ref_mime,
+        model_override=model_override,
+        output_subdir="nano_banana",
+    )
+    if not gen_res.get("ok"):
+        return {
+            "ok": False,
+            "error": gen_res.get("error") or "生图失败",
+            "model": gen_res.get("model") or router.public_status().get("image_model"),
+            "prompt_used": final_prompt,
+        }
+
+    # Register generated poster as a first-class reusable `creative_lab_analyses` artifact for 1-click preview & link studio handoff
+    gen_analysis_id = f"NBG_{uuid.uuid4().hex[:10]}"
+    rel_path = str(gen_res["rel_path"])
+    abs_gen = (settings.root_dir.resolve() / rel_path).resolve()
+    raw_gen = abs_gen.read_bytes() if abs_gen.exists() else b""
+    g_md5, g_phash = compute_bytes_md5_and_phash(raw_gen) if raw_gen else (None, None)
+    now = utc_now_iso()
+    inferred_l1 = _infer_draft_l1_tags(f"{parent_primary_text} {edit_prompt}", top_sku_codes)
+    prefill = {
+        "lab_analysis_id": gen_analysis_id,
+        "uploaded_thumbnail_url": f"/api/media/lab/{gen_analysis_id}",
+        "site_id": eff_site_id,
+        "target_country": target_country,
+        "primary_text": parent_primary_text,
+        "headline_text": parent_headline,
+        "description_text": parent_desc,
+        **inferred_l1,
+    }
+    con.execute(
+        """
+        INSERT INTO creative_lab_analyses (
+            analysis_id, user_id, site_id, scene_mode, source_cr_id,
+            image_path, image_md5, image_phash, input_payload_json, result_json, evidence_trace_json, created_at
+        ) VALUES (?, ?, ?, 'NANO_BANANA_IMAGE_GEN', ?, ?, ?, ?, ?, ?, '{}', ?)
+        """,
+        (
+            gen_analysis_id,
+            user_id,
+            eff_site_id,
+            clean_lab_id,
+            rel_path,
+            g_md5,
+            g_phash,
+            json.dumps({"edit_prompt": edit_prompt[:1500], "model": gen_res["model"], "target_country": target_country}, ensure_ascii=False),
+            json.dumps({"generated_image_url": f"/api/media/lab/{gen_analysis_id}", "prefill_for_link_page": prefill, "model": gen_res["model"]}, ensure_ascii=False),
+            now,
+        ),
+    )
+    con.commit()
+
+    return {
+        "ok": True,
+        "generated_analysis_id": gen_analysis_id,
+        "image_url": f"/api/media/lab/{gen_analysis_id}",
+        "download_filename": gen_res["filename"],
+        "mime_type": gen_res["mime_type"],
+        "model": gen_res["model"],
+        "latency_ms": gen_res["latency_ms"],
+        "file_size_bytes": gen_res["file_size_bytes"],
+        "prompt_used": final_prompt,
+        "prefill_for_link_page": prefill,
+        "created_at": now,
+    }

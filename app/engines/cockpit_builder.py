@@ -8,10 +8,9 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
-from ..ai.buyer_coach import get_buyer_growth_history
 from ..ai.periodic_reporter import list_periodic_reports
 from ..config.dynamic_registry import DynamicRegistry
-from ..utils.tz_clock import get_dual_clock_status, pt_date_range, pt_month_bounds, today_pt_str
+from ..utils.tz_clock import get_dual_clock_status, pt_date_range, pt_month_bounds, pt_week_bounds, today_pt_str
 from .evidence_builder import (
     build_cited_ads,
     build_cited_orders,
@@ -26,19 +25,485 @@ from .margin_and_breakeven import compute_dual_roi_ledger, dynamic_breakeven_cpa
 from .sku_market_demand import rank_skus_by_market_demand_and_margin
 
 
-def _resolve_range_pt(range_key: str) -> tuple[str, str, str]:
+def _resolve_range_pt(
+    range_key: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> tuple[str, str, str]:
+    s_in = str(start_date or "").strip()[:10]
+    e_in = str(end_date or "").strip()[:10]
+    if s_in and e_in and len(s_in) == 10 and len(e_in) == 10:
+        if s_in > e_in:
+            s_in, e_in = e_in, s_in
+        return "custom", s_in, e_in
+    if s_in and len(s_in) == 10:
+        return "custom", s_in, s_in
     rk = (range_key or "7d_pt").strip().lower()
     today = today_pt_str()
-    if rk in ("today_pt", "1d", "today"):
+    if rk in ("today_pt", "1d", "today", "daily"):
         return "today_pt", today, today
+    if rk in ("yesterday_pt", "yesterday", "yday", "yday_pt"):
+        yday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+        return "yesterday_pt", yday, yday
+    if rk in ("weekly", "week_pt", "week"):
+        _, s, e = pt_week_bounds()
+        return "weekly", s, e
     if rk in ("30d_pt", "30d"):
         s, e = pt_date_range(30)
         return "30d_pt", s, e
-    if rk in ("month_pt", "month"):
+    if rk in ("month_pt", "month", "monthly"):
         _, s, e = pt_month_bounds()
         return "month_pt", s, e
     s, e = pt_date_range(7)
     return "7d_pt", s, e
+
+
+# Complete 14-Dim Standard Ad Metrics Catalog with实战控盘防坑 Tooltips (Prompt Section 2.1 Table)
+METRICS_14D_TOOLTIPS: dict[str, dict[str, str]] = {
+    "amount_spent": {
+        "en_name": "Amount spent",
+        "cn_name": "已花费金额",
+        "formula_cn": "选定 UTC-8 区间内 SUM(spend_usd)，支持系列、广告组、单条图文下钻。",
+        "tooltip_cn": "在右上角选定的时间段内，该广告系列/广告组/单条图文已烧掉多少广告费。注意它看的是账面实时消耗节奏：若预算给 USD 100 但半天只花了 USD 0.5，说明竞价没抢过别人或受众卡死了。",
+    },
+    "purchases": {
+        "en_name": "Purchases",
+        "cn_name": "购买总数",
+        "formula_cn": "面板转化数 SUM(purchases_cnt)，同屏并列独立站 unified_orders 实付单数核对。",
+        "tooltip_cn": "客户在独立站完成付款、并成功通过像素或服务端 CAPI 回传给 Meta 记账的成交单数。防坑点：若客户看完广告转去 WhatsApp 私域下单，或支付回调稍有延迟，面板会漏记或晚记，看盘时务必拿网站后台真实付款单二次核对。",
+    },
+    "cost_per_purchase": {
+        "en_name": "Cost per purchase",
+        "cn_name": "单次购买成本 (CPA)",
+        "formula_cn": "Amount spent ÷ Purchases；当 CPA > 预警线 时强制红色高亮文本 #DC2626。",
+        "tooltip_cn": "代表每买来 1 个成交客户花了多少广告费（如花 USD 120 出 3 单，CPA 就是 USD 40）。它是控盘硬红线——只要 CPA 低于预警线，这组广告就在稳定替你赚钱。",
+    },
+    "purchase_roas": {
+        "en_name": "Purchase ROAS",
+        "cn_name": "广告花费回报率",
+        "formula_cn": "广告回传订单总营收 ÷ Amount spent（同步提供独立站实付口径 ROI）。",
+        "tooltip_cn": "为什么有了 CPA 还要看 ROAS？因为不同客户买的单价不一样：若某组广告 CPA 高达 USD 80（看似偏贵），但买走的全是 USD 400 的多盒装大单（ROAS 达到 5.0），它其实是超级利润组，只看 CPA 就会误关。",
+    },
+    "landing_page_views": {
+        "en_name": "Landing page views",
+        "cn_name": "落地页浏览量 (LPV)",
+        "formula_cn": "SUM(landing_page_views)，自动附带加载率 LPV ÷ Outbound clicks。",
+        "tooltip_cn": "客户点了广告链接，并且独立站页面真正在手机上加载出来了，才算 1 次 LPV。这是照妖镜指标——若出站点击有 50 次但 LPV 只有 10 次，说明服务器太慢、跳转链路卡顿，客户还没看到商品就把网页关了。",
+    },
+    "adds_to_cart": {
+        "en_name": "Adds to cart",
+        "cn_name": "加入购物车数 (ATC)",
+        "formula_cn": "SUM(adds_to_cart)，新图文未出首单前的核心早期信号。",
+        "tooltip_cn": "客户进站看完产品和价格后点击“Add to Cart”的次数。在新图文刚花十几美金、还没跑出首单时，ATC 是最重要的早期信号：有加购说明图没骗人、客群精准、价格能接受，值得多给耐心；连加购都是 0 则基本没戏。",
+    },
+    "checkouts_initiated": {
+        "en_name": "Checkouts initiated",
+        "cn_name": "发起结账数 (IC)",
+        "formula_cn": "SUM(checkouts_initiated)，自动计算 ATC→IC 与 IC→Purchases 两段转化。",
+        "tooltip_cn": "客户从购物车点进收银台准备填地址、刷卡的次数。两段断层判法：有 ATC 却没 IC，多半是被高额运费或起订门槛吓跑了；有 IC 却没变成 Purchases，90% 是收单通道风控拒付或缺少 Apple Pay 等便捷支付方式。",
+    },
+    "outbound_clicks": {
+        "en_name": "Outbound clicks",
+        "cn_name": "出站点击数",
+        "formula_cn": "SUM(outbound_clicks)，剔除站内互动水分的真实跳出点击。",
+        "tooltip_cn": "客户点击图文底部的链接卡片或行动号召按钮，真正离开社交平台跳往外部独立站的点击次数。只有这个点击才有可能转化成生意。",
+    },
+    "unique_outbound_ctr": {
+        "en_name": "CTR (link)",
+        "cn_name": "链接点击率",
+        "formula_cn": "链接/出站点击次数 ÷ 总曝光次数 × 100%（与 Meta 后台默认 CTR (link click-through rate) 1:1 对齐；副文案附唯一出站点击率参考）。",
+        "tooltip_cn": "与 Meta 后台默认列 CTR (link click-through rate) 严格同口径（点击次数 ÷ 曝光次数），跨多组/跨多天汇总零去重误差，且与 CPM、CPC 满足严格传导关系。副文案同步给出按人头去重的唯一出站点击率供参考。",
+    },
+    "cost_per_outbound_click": {
+        "en_name": "Cost per outbound click",
+        "cn_name": "单次出站点击成本",
+        "formula_cn": "Amount spent ÷ Outbound clicks，由 CPM ÷ CTR 传导决定。",
+        "tooltip_cn": "代表把 1 个真实访客领进店门口花了多少钱。它由“流量底价（CPM）”除以“图文点击率（CTR）”决定——只要图文足够吸引人把点击率拉高，哪怕在美国高价区，单次进店成本也能压得很便宜。",
+    },
+    "cpm": {
+        "en_name": "CPM",
+        "cn_name": "千次展示成本",
+        "formula_cn": "(Amount spent ÷ Impressions) × 1,000，同地区单日翻倍时触发预警。",
+        "tooltip_cn": "广告在用户手机上每刷出来 1,000 次的收费，可理解成“商业街摊位费”。美国本土购买力强、抢量激烈，CPM 天然比波多黎各高一大截；但若同一地区某天 CPM 突然翻倍暴涨，往往是素材质量太差、受众过窄或擦边敏感词被系统惩罚性加价。",
+    },
+    "frequency": {
+        "en_name": "Frequency",
+        "cn_name": "频次",
+        "formula_cn": "总展示次数 ÷ 覆盖独立人数；静态图文达 2.2 以上触发换图预警。",
+        "tooltip_cn": "代表平均每个受众刷到这张图几次。数值在 1.0–1.5 说明基本都在触达新客；一旦静态图文频次爬升到 2.2–2.5 以上，同一批人反复看到死板旧图就会审美疲劳，表现为点击率下滑、CPA 抬头，提醒该换新图了。",
+    },
+    "quality_ranking": {
+        "en_name": "Quality ranking",
+        "cn_name": "质量排名",
+        "formula_cn": "仅在 Ads 层级满 500 曝光时显示枚举等级，未满显示 未满 500 曝光。",
+        "tooltip_cn": "把你的图文和抢同一批美国人群的同行广告做对比给出的视觉与体验体检分（Above average / Average / 低于平均后 35%·20%·10%）。掉进 Below average 说明图片模糊、铺字太满像牛皮癣或引起用户隐藏反感，系统会直接涨 CPM。",
+    },
+    "conversion_rate_ranking": {
+        "en_name": "Conversion rate ranking",
+        "cn_name": "转化率排名",
+        "formula_cn": "仅在 Ads 层级满 500 曝光时显示枚举等级，未满显示 未满 500 曝光。",
+        "tooltip_cn": "同样跟同行比，预估点你广告的人最终买单的概率排名。若 Unique outbound CTR 很高但 Conversion rate ranking 垫底，说明犯了“标题党/货不对板”的毛病——骗来了大量点击，但进站后没人买账。",
+    },
+}
+
+
+def _aggregate_14d_ad_metrics(
+    ads_rows: list[dict[str, Any]],
+    paid_orders: list[dict[str, Any]],
+    *,
+    warning_line_cpa: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Aggregate canonical ad rows + storefront paid orders into the 14 standard ad metrics + drill-down rows.
+    Strictly zero COGS / net profit fields so BUYER payloads remain 100% cost-confidential.
+    """
+    tot_spend = round(sum(float(a.get("spend_usd") or 0.0) for a in ads_rows), 2)
+    tot_impr = sum(int(a.get("impressions") or 0) for a in ads_rows)
+    tot_reach = sum(int(a.get("reach") or 0) for a in ads_rows)
+    tot_out_clicks = sum(int(a.get("outbound_clicks") or a.get("link_clicks") or 0) for a in ads_rows)
+    tot_uniq_out = sum(
+        int(a.get("unique_outbound_clicks") or 0) or (
+            min(int(a.get("outbound_clicks") or a.get("link_clicks") or 0), int(a.get("reach") or 0))
+            if int(a.get("reach") or 0) > 0
+            else int(a.get("outbound_clicks") or a.get("link_clicks") or 0)
+        )
+        for a in ads_rows
+    )
+    tot_lpv = sum(int(a.get("landing_page_views") or 0) for a in ads_rows)
+    tot_atc = sum(int(a.get("adds_to_cart") or 0) for a in ads_rows)
+    tot_ic = sum(int(a.get("checkouts_initiated") or 0) for a in ads_rows)
+    panel_purchases = sum(int(a.get("fb_purchases") or 0) for a in ads_rows)
+    ad_attr_rev = round(sum(float(a.get("fb_purchase_value_usd") or 0.0) for a in ads_rows), 2)
+
+    store_paid_cnt = len(paid_orders)
+    store_gross_sales = round(sum(float(o.get("gross_paid_usd") or 0.0) for o in paid_orders), 2)
+
+    eff_purchases = store_paid_cnt if store_paid_cnt > 0 else panel_purchases
+    cpa_val = round(tot_spend / eff_purchases, 2) if (eff_purchases > 0 and tot_spend > 0.0) else None
+    is_over_warn = bool(cpa_val is not None and cpa_val > warning_line_cpa)
+
+    gross_roi = round(store_gross_sales / tot_spend, 2) if tot_spend > 0.0 else None
+    panel_roas = round(ad_attr_rev / tot_spend, 2) if (tot_spend > 0.0 and ad_attr_rev > 0.0) else None
+    display_roas = panel_roas if panel_roas is not None else gross_roi
+
+    lpv_load_pct = min(100.0, round(tot_lpv * 100.0 / tot_out_clicks, 1)) if tot_out_clicks > 0 else None
+    atc_to_ic_pct = min(100.0, round(tot_ic * 100.0 / tot_atc, 1)) if tot_atc > 0 else None
+    ic_to_pur_pct = min(100.0, round(eff_purchases * 100.0 / tot_ic, 1)) if tot_ic > 0 else None
+
+    reach_denom = tot_reach if tot_reach > 0 else tot_impr
+    link_ctr = round(tot_out_clicks * 100.0 / tot_impr, 2) if tot_impr > 0 else None
+    uniq_out_ctr = round(tot_uniq_out * 100.0 / reach_denom, 2) if reach_denom > 0 else None
+    cost_per_out = round(tot_spend / tot_out_clicks, 2) if tot_out_clicks > 0 else None
+    cpm_val = round(tot_spend * 1000.0 / tot_impr, 2) if tot_impr > 0 else None
+    is_multi_row = len(ads_rows) > 1
+
+    if tot_reach > 0:
+        freq_val: float | None = round(tot_impr / tot_reach, 2)
+    else:
+        freq_rows = [float(a.get("frequency") or 0.0) for a in ads_rows if float(a.get("frequency") or 0.0) > 0]
+        freq_val = round(sum(freq_rows) / len(freq_rows), 2) if freq_rows else None
+
+    def _clean_ranking(val: Any) -> str:
+        s = str(val or "").strip()
+        if not s or s.lower() in {"-", "—", "none", "null", "n/a", "na", "unknown"}:
+            return ""
+        return s
+
+    # Quality ranking & Conversion rate ranking: strictly show "未满 500 曝光" when impressions < 500;
+    # NEVER fabricate a fake "Average" when the CSV did not include these Ads-level columns!
+    if tot_impr < 500:
+        qual_rank_str = "未满 500 曝光"
+        conv_rank_str = "未满 500 曝光"
+        qual_rank_sub = "曝光不足 500 暂不出分"
+        conv_rank_sub = "曝光不足 500 暂不出分"
+    else:
+        q_vals = [_clean_ranking(a.get("quality_ranking")) for a in ads_rows if _clean_ranking(a.get("quality_ranking"))]
+        c_vals = [_clean_ranking(a.get("conversion_rate_ranking")) for a in ads_rows if _clean_ranking(a.get("conversion_rate_ranking"))]
+        qual_rank_str = q_vals[0] if q_vals else "—"
+        conv_rank_str = c_vals[0] if c_vals else "—"
+        qual_rank_sub = "满 500 曝光评级" if q_vals else "未导该列（仅 Ads 广告层提供）"
+        conv_rank_sub = "满 500 曝光评级" if c_vals else "未导该列（仅 Ads 广告层提供）"
+
+    def _m(
+        key: str,
+        display: str,
+        raw: Any,
+        sub_note: str = "",
+        is_alert: bool = False,
+        is_over_warning_line: bool = False,
+    ) -> dict[str, Any]:
+        meta = METRICS_14D_TOOLTIPS[key]
+        return {
+            "key": key,
+            "en_name": meta["en_name"],
+            "cn_name": meta["cn_name"],
+            "label_cn": f"{meta['en_name']}（{meta['cn_name']}）",
+            "display_value": display,
+            "value": display,
+            "raw_value": raw,
+            "sub_note": sub_note,
+            "sub_text": sub_note,
+            "is_alert": is_alert,
+            "is_over_warning_line": is_over_warning_line,
+            "formula_cn": meta["formula_cn"],
+            "tooltip_cn": meta["tooltip_cn"],
+        }
+
+    metrics_14d = [
+        _m("amount_spent", f"${tot_spend:,.2f}", tot_spend, f"覆盖 {len(ads_rows)} 条 canonical 快照"),
+        _m("purchases", f"{panel_purchases} 单", panel_purchases, f"独立站实付核对：{store_paid_cnt} 单"),
+        _m(
+            "cost_per_purchase",
+            f"${cpa_val:.2f}" if cpa_val is not None else "—",
+            cpa_val,
+            (f"超出预警线 ${warning_line_cpa:.0f}" if is_over_warn else f"预警线 ${warning_line_cpa:.0f}"),
+            is_alert=is_over_warn,
+            is_over_warning_line=is_over_warn,
+        ),
+        _m(
+            "purchase_roas",
+            f"{display_roas:.2f}x" if display_roas is not None else "—",
+            display_roas,
+            f"独立站实付 ROI：{f'{gross_roi:.2f}x' if gross_roi is not None else '—'}",
+        ),
+        _m(
+            "landing_page_views",
+            f"{tot_lpv:,}",
+            tot_lpv,
+            f"页面加载率：{f'{lpv_load_pct:.1f}%' if lpv_load_pct is not None else '—'}",
+            is_alert=bool(lpv_load_pct is not None and tot_out_clicks >= 15 and lpv_load_pct < 65.0),
+        ),
+        _m("adds_to_cart", f"{tot_atc:,}", tot_atc, "新图文首单前核心早期信号"),
+        _m(
+            "checkouts_initiated",
+            f"{tot_ic:,}",
+            tot_ic,
+            f"ATC→IC {f'{atc_to_ic_pct:.1f}%' if atc_to_ic_pct is not None else '—'} · IC→买单 {f'{ic_to_pur_pct:.1f}%' if ic_to_pur_pct is not None else '—'}",
+        ),
+        _m("outbound_clicks", f"{tot_out_clicks:,}", tot_out_clicks, "剔除站内互动水分的跳出点击"),
+        _m(
+            "unique_outbound_ctr",
+            f"{link_ctr:.2f}%" if link_ctr is not None else "—",
+            link_ctr,
+            (
+                f"点击 {tot_out_clicks:,} / 曝光 {tot_impr:,}"
+                + (f" · 唯一出站 {uniq_out_ctr:.2f}%" if uniq_out_ctr is not None else "")
+            ),
+            is_alert=bool(link_ctr is not None and tot_impr >= 500 and link_ctr < 0.8),
+        ),
+        _m(
+            "cost_per_outbound_click",
+            f"${cost_per_out:.2f}" if cost_per_out is not None else "—",
+            cost_per_out,
+            "由 CPM ÷ CTR 传导决定",
+        ),
+        _m("cpm", f"${cpm_val:.2f}" if cpm_val is not None else "—", cpm_val, f"总曝光 {tot_impr:,}"),
+        _m(
+            "frequency",
+            f"{freq_val:.2f}" if freq_val is not None else "—",
+            freq_val,
+            (
+                ("多组累加参考 · " if is_multi_row else "")
+                + ("≥2.2 触发换图防疲劳预警" if (freq_val is not None and freq_val >= 2.2) else "1.0–1.5 为新客健康区间")
+            ),
+            is_alert=bool(freq_val is not None and freq_val >= 2.2),
+        ),
+        _m(
+            "quality_ranking",
+            qual_rank_str,
+            qual_rank_str if qual_rank_str != "—" else None,
+            qual_rank_sub,
+            is_alert="below" in qual_rank_str.lower(),
+        ),
+        _m(
+            "conversion_rate_ranking",
+            conv_rank_str,
+            conv_rank_str if conv_rank_str != "—" else None,
+            conv_rank_sub,
+            is_alert="below" in conv_rank_str.lower(),
+        ),
+    ]
+
+    # Per-entity drilldown rows (Campaign / AdSet / Ad)
+    by_entity: dict[str, dict[str, Any]] = {}
+    for a in ads_rows:
+        ekey = f"{a.get('ad_account_id') or '-'}::{a.get('ad_id') or a.get('ad_name') or a.get('adset_name') or a.get('campaign_name_raw')}"
+        b = by_entity.setdefault(
+            ekey,
+            {
+                "site_id": a.get("site_id") or "",
+                "ad_account_id": a.get("ad_account_id") or "-",
+                "campaign_name": a.get("campaign_name_raw") or "-",
+                "adset_name": a.get("adset_name") or "-",
+                "ad_name": a.get("ad_name") or a.get("campaign_name_raw") or "-",
+                "ad_id": a.get("ad_id") or "",
+                "global_cr_id": a.get("global_cr_id") or "",
+                "country_code": a.get("country_code") or "US",
+                "spend_usd": 0.0,
+                "purchases": 0,
+                "fb_purchase_value_usd": 0.0,
+                "impressions": 0,
+                "reach": 0,
+                "outbound_clicks": 0,
+                "unique_outbound_clicks": 0,
+                "landing_page_views": 0,
+                "adds_to_cart": 0,
+                "checkouts_initiated": 0,
+                "quality_ranking": "",
+                "conversion_rate_ranking": "",
+            },
+        )
+        b["spend_usd"] += float(a.get("spend_usd") or 0.0)
+        b["purchases"] += int(a.get("fb_purchases") or 0)
+        b["fb_purchase_value_usd"] += float(a.get("fb_purchase_value_usd") or 0.0)
+        b["impressions"] += int(a.get("impressions") or 0)
+        b["reach"] += int(a.get("reach") or 0)
+        oc = int(a.get("outbound_clicks") or a.get("link_clicks") or 0)
+        b["outbound_clicks"] += oc
+        b["unique_outbound_clicks"] += int(a.get("unique_outbound_clicks") or 0) or oc
+        b["landing_page_views"] += int(a.get("landing_page_views") or 0)
+        b["adds_to_cart"] += int(a.get("adds_to_cart") or 0)
+        b["checkouts_initiated"] += int(a.get("checkouts_initiated") or 0)
+        if not b["quality_ranking"] and a.get("quality_ranking"):
+            b["quality_ranking"] = str(a["quality_ranking"])
+        if not b["conversion_rate_ranking"] and a.get("conversion_rate_ranking"):
+            b["conversion_rate_ranking"] = str(a["conversion_rate_ranking"])
+
+    drill_rows: list[dict[str, Any]] = []
+    for b in sorted(by_entity.values(), key=lambda x: -x["spend_usd"]):
+        sp = round(b["spend_usd"], 2)
+        pur = b["purchases"]
+        imp = b["impressions"]
+        rch = b["reach"] or imp
+        oc = b["outbound_clicks"]
+        cpa_r = round(sp / pur, 2) if (pur > 0 and sp > 0) else None
+        roas_r = round(b["fb_purchase_value_usd"] / sp, 2) if (sp > 0 and b["fb_purchase_value_usd"] > 0) else None
+        drill_rows.append(
+            {
+                **b,
+                "spend_usd": sp,
+                "cpa_usd": cpa_r,
+                "is_over_warning_line": bool(cpa_r is not None and cpa_r > warning_line_cpa),
+                "purchase_roas": roas_r,
+                "lpv_load_pct": min(100.0, round(b["landing_page_views"] * 100.0 / oc, 1)) if oc > 0 else None,
+                "link_ctr_pct": round(oc * 100.0 / imp, 2) if imp > 0 else None,
+                "unique_outbound_ctr_pct": round(min(b["unique_outbound_clicks"], rch) * 100.0 / rch, 2) if rch > 0 else None,
+                "cost_per_outbound_click": round(sp / oc, 2) if oc > 0 else None,
+                "cpm_usd": round(sp * 1000.0 / imp, 2) if imp > 0 else None,
+                "frequency": round(imp / b["reach"], 2) if b["reach"] > 0 else None,
+                "quality_ranking": (_clean_ranking(b["quality_ranking"]) or "—") if imp >= 500 else "未满 500 曝光",
+                "conversion_rate_ranking": (_clean_ranking(b["conversion_rate_ranking"]) or "—") if imp >= 500 else "未满 500 曝光",
+            }
+        )
+
+    summary = {
+        "spend_usd": tot_spend,
+        "panel_purchases": panel_purchases,
+        "store_paid_orders": store_paid_cnt,
+        "gross_sales_usd": store_gross_sales,
+        "ad_attributed_revenue_usd": ad_attr_rev,
+        "gross_roi": gross_roi,
+        "panel_roas": panel_roas,
+        "cpa_usd": cpa_val,
+        "warning_line_cpa_usd": warning_line_cpa,
+        "is_over_warning_line": is_over_warn,
+    }
+    return metrics_14d, drill_rows[:50], summary
+
+
+def build_cockpit_period_board(
+    reg: DynamicRegistry,
+    *,
+    target_user_id: str,
+    viewer_role: str = "BUYER",
+    period: str = "daily",
+    start_date: str | None = None,
+    end_date: str | None = None,
+    site_id: str | None = None,
+) -> dict[str, Any]:
+    """Build 14-Dim Period Ad Data Board (`GET /api/cockpit/period-board`: daily | weekly | monthly | custom).
+    Iron Law #3: Strictly aggregates `v_ad_canonical_latest` (`DAILY_CANONICAL` only) + `unified_orders` paid revenue.
+    RBAC: Strictly zero COGS / net profit / `cash_poas_ratio` fields exposed.
+    """
+    con = reg.con
+    u_row = con.execute("SELECT * FROM users_and_buyers WHERE user_id = ?", (target_user_id,)).fetchone()
+    if not u_row:
+        raise ValueError(f"未找到投手账号: {target_user_id}")
+
+    p_norm = (period or "daily").strip().lower()
+    if p_norm not in ("daily", "yesterday", "yesterday_pt", "weekly", "monthly", "custom"):
+        p_norm = "daily"
+    rk, start_pt, end_pt = _resolve_range_pt(p_norm, start_date=start_date, end_date=end_date)
+
+    site_ids = reg.get_user_active_site_ids(target_user_id, u_row["role"])
+    if site_id and site_id.strip():
+        sid = site_id.strip()
+        if viewer_role != "ADMIN" and sid not in site_ids:
+            raise PermissionError(f"无权查看站点 {sid} 的区间看板")
+        site_ids = [sid]
+
+    be_us = dynamic_breakeven_cpa(reg, "US", site_ids[0] if len(site_ids) == 1 else None)
+    warning_line_cpa = float(be_us["breakeven_cpa_usd"])
+
+    ads_rows: list[dict[str, Any]] = []
+    paid_orders: list[dict[str, Any]] = []
+    if site_ids:
+        ph = ",".join("?" * len(site_ids))
+        ads_rows = [
+            dict(r)
+            for r in con.execute(
+                f"""
+                SELECT v.*
+                FROM v_ad_canonical_latest v
+                WHERE (v.user_id_at_time = ? OR v.site_id IN ({ph}))
+                  AND COALESCE(v.settlement_date_pt, v.report_end_date) BETWEEN ? AND ?
+                ORDER BY v.spend_usd DESC
+                """,
+                [target_user_id, *site_ids, start_pt, end_pt],
+            ).fetchall()
+        ]
+        paid_orders = [
+            dict(r)
+            for r in con.execute(
+                f"""
+                SELECT order_id, site_id, attributed_cr_id, country_code, payment_status, gross_paid_usd, settlement_date_pt, created_at_gmt
+                FROM unified_orders
+                WHERE is_internal_test = 0
+                  AND payment_status = 'PAID'
+                  AND (user_id_at_time = ? OR site_id IN ({ph}))
+                  AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?
+                ORDER BY created_at_gmt DESC
+                """,
+                [target_user_id, *site_ids, start_pt, end_pt],
+            ).fetchall()
+        ]
+
+    metrics_14d, drill_rows, summary = _aggregate_14d_ad_metrics(
+        ads_rows,
+        paid_orders,
+        warning_line_cpa=warning_line_cpa,
+    )
+    period_labels = {
+        "daily": "每日看板",
+        "yesterday": "昨日看板",
+        "yesterday_pt": "昨日看板",
+        "weekly": "每周看板",
+        "monthly": "每月看板",
+        "custom": "自定义区间看板",
+    }
+    return {
+        "ok": True,
+        "period": p_norm,
+        "period_label_cn": period_labels.get(p_norm, "每日看板"),
+        "range_key": rk,
+        "start_date_pt": start_pt,
+        "end_date_pt": end_pt,
+        "window_pt": f"{start_pt} ~ {end_pt}",
+        "site_ids": site_ids,
+        "warning_line_cpa_usd": warning_line_cpa,
+        "summary": summary,
+        "metrics_14d": metrics_14d,
+        "rows": drill_rows,
+    }
 
 
 def _pill_style_from_verdict(verdict_code: str) -> str:
@@ -57,17 +522,25 @@ def build_buyer_cockpit(
     target_user_id: str,
     viewer_role: str = "BUYER",
     range_key: str = "7d_pt",
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble all 6 clear sections of the Buyer Personal Cockpit (`GET /api/me/cockpit`), 100% aligned with `horse_race_engine`."""
+    """Assemble the Buyer Personal Cockpit (`GET /api/me/cockpit`):
+    - 5 core KPIs (Spend, Purchases, Gross Sales Revenue, Gross ROI, Avg CPA vs 预警线 with red alert).
+    - Zero subjective `综合表现分` score card and zero COGS/net profit exposure to BUYER.
+    - 14-dim period ad data board + bottom 3-in-1 cabin (Running Ads + Periodic Reports + Embedded AI Chat).
+    """
     con = reg.con
     u_row = con.execute("SELECT * FROM users_and_buyers WHERE user_id = ?", (target_user_id,)).fetchone()
     if not u_row:
         raise ValueError(f"未找到投手账号: {target_user_id}")
 
-    rk, start_pt, end_pt = _resolve_range_pt(range_key)
+    rk, start_pt, end_pt = _resolve_range_pt(range_key, start_date=start_date, end_date=end_date)
     site_ids = reg.get_user_active_site_ids(target_user_id, u_row["role"])
     all_sites = [s for s in reg.list_sites(active_only=False) if s["site_id"] in site_ids]
-    total_site_cap = round(sum(float(s.get("daily_budget_cap_usd") or 250.0) for s in all_sites), 2)
+    total_site_cap = round(sum(float(s.get("effective_budget_cap_usd") or s.get("daily_budget_cap_usd") or 250.0) for s in all_sites), 2)
+    total_default_cap = round(sum(float(s.get("default_daily_budget_cap_usd") or s.get("daily_budget_cap_usd") or 250.0) for s in all_sites), 2)
+    has_override_cap = any(s.get("admin_override_budget_cap_usd") is not None for s in all_sites)
     be_us = dynamic_breakeven_cpa(reg, "US", site_ids[0] if len(site_ids) == 1 else None)
     be_cpa = float(be_us["breakeven_cpa_usd"])
     clock = get_dual_clock_status()
@@ -89,7 +562,9 @@ def build_buyer_cockpit(
         ).fetchall()
         o_rows = con.execute(
             f"""
-            SELECT * FROM unified_orders
+            SELECT order_id, site_id, user_id_at_time, attributed_cr_id, customer_hash,
+                   country_code, payment_status, gross_paid_usd, settlement_date_pt, created_at_gmt
+            FROM unified_orders
             WHERE is_internal_test = 0
               AND (user_id_at_time = ? OR site_id IN ({ph}))
               AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?
@@ -105,10 +580,15 @@ def build_buyer_cockpit(
     total_impr = sum(int(a["impressions"] or 0) for a in ads_rows)
     total_clicks = sum(int(a["link_clicks"] or 0) for a in ads_rows)
     total_lpv = sum(int(a["landing_page_views"] or 0) for a in ads_rows)
+    panel_purchases = sum(int(a.get("fb_purchases") or 0) for a in ads_rows)
+    ad_attr_rev_usd = round(sum(float(a.get("fb_purchase_value_usd") or 0.0) for a in ads_rows), 2)
 
     paid_orders = [o for o in ord_rows if o["payment_status"] == "PAID"]
     unpaid_checkouts = [o for o in ord_rows if o["payment_status"] != "PAID"]
     paid_n = len(paid_orders)
+    gross_sales_usd = round(sum(float(o.get("gross_paid_usd") or 0.0) for o in paid_orders), 2)
+    gross_roi = round(gross_sales_usd / total_spend, 2) if total_spend > 0.0 else None
+    panel_roas = round(ad_attr_rev_usd / total_spend, 2) if (total_spend > 0.0 and ad_attr_rev_usd > 0.0) else None
     uniq_checkout_users = len({o["customer_hash"] for o in ord_rows})
     unpaid_uniq_users = len({o["customer_hash"] for o in unpaid_checkouts} - {o["customer_hash"] for o in paid_orders})
 
@@ -127,13 +607,10 @@ def build_buyer_cockpit(
             or 0
         )
 
-    avg_paid_cpa = round(total_spend / paid_n, 2) if (paid_n > 0 and total_spend > 0.0) else None
+    eff_paid_cnt = paid_n if paid_n > 0 else panel_purchases
+    avg_paid_cpa = round(total_spend / eff_paid_cnt, 2) if (eff_paid_cnt > 0 and total_spend > 0.0) else None
     cpa_delta = round(be_cpa - avg_paid_cpa, 2) if avg_paid_cpa is not None else None
-
-    eval_hist = get_buyer_growth_history(con, target_user_id, limit=10)
-    latest_score = eval_hist[-1]["overall_score"] if eval_hist else 80.0
-    prev_score = eval_hist[-2]["overall_score"] if len(eval_hist) >= 2 else latest_score
-    score_delta = round(latest_score - prev_score, 1)
+    is_over_warning_line = bool(avg_paid_cpa is not None and avg_paid_cpa > be_cpa)
 
     today_sp = round(
         sum(float(a["spend_usd"] or 0.0) for a in ads_rows if (a.get("settlement_date_pt") or a.get("report_end_date")) == clock["pt_date"]),
@@ -141,13 +618,22 @@ def build_buyer_cockpit(
     )
     budget_rem = round(max(0.0, total_site_cap - today_sp), 2)
 
+    spend_label = {
+        "today_pt": "今日广告花费",
+        "yesterday_pt": "昨日广告花费",
+        "month_pt": "本月广告花费",
+        "custom": "自定义区间花费",
+    }.get(rk, "近 7 天广告花费")
+    cap_tag = f"主管核定上限 ${total_site_cap:g}（默认 ${total_default_cap:g}）" if has_override_cap else f"今日生效上限 ${total_site_cap:g}"
+
+    # Exactly 5 core operating KPIs (removed `综合表现分`, added `销售额数据` & `ROI`, renamed `保本线` -> `预警线`)
     kpis = [
         {
             "key": "spend",
-            "label": "今日广告花费" if rk == "today_pt" else ("本月广告花费" if rk == "month_pt" else "近 7 天广告花费"),
+            "label": spend_label,
             "value": f"${total_spend:,.2f}",
             "raw_value": total_spend,
-            "sub_text": f"今日预算上限 ${total_site_cap:g} · 还能花 ${budget_rem:g}" + ("" if today_sp <= total_site_cap else " · ⚠️ 接近上限"),
+            "sub_text": f"{cap_tag} · 剩余可花 ${budget_rem:g}" + ("" if today_sp <= total_site_cap else " · 超上限提醒"),
             "status": "ok" if today_sp <= total_site_cap else "warn",
         },
         {
@@ -155,32 +641,49 @@ def build_buyer_cockpit(
             "label": "实际成交单数",
             "value": f"{paid_n} 单",
             "raw_value": paid_n,
-            "sub_text": f"还有 {unpaid_uniq_users} 人填单未付款 · {wa_leads} 人加 WhatsApp 询价",
+            "panel_purchases": panel_purchases,
+            "sub_text": f"面板回传 {panel_purchases} 单 · 填单未付 {unpaid_uniq_users} 人 · WA 询盘 {wa_leads} 人",
             "status": "ok" if paid_n > 0 else "neutral",
+        },
+        {
+            "key": "gross_sales",
+            "label": "销售额数据",
+            "value": f"${gross_sales_usd:,.2f}",
+            "raw_value": gross_sales_usd,
+            "ad_attributed_revenue_usd": ad_attr_rev_usd,
+            "sub_text": f"独立站实付营收主口径 · 面板归因营收 ${ad_attr_rev_usd:,.2f}",
+            "status": "ok" if gross_sales_usd > 0 else "neutral",
+        },
+        {
+            "key": "roi",
+            "label": "ROI（花费回报率）",
+            "value": f"{gross_roi:.2f}x" if gross_roi is not None else "—",
+            "raw_value": gross_roi,
+            "panel_roas": panel_roas,
+            "sub_text": (
+                f"区间销售额 ÷ 广告花费 · 面板 ROAS {panel_roas:.2f}x"
+                if panel_roas is not None
+                else "区间销售额 ÷ 广告花费（无花费时显示 —）"
+            ),
+            "status": "ok" if (gross_roi is not None and gross_roi >= 2.0) else ("warn" if (gross_roi is not None and gross_roi < 1.0) else "neutral"),
         },
         {
             "key": "avg_cpa",
             "label": "平均每单广告费",
             "value": f"${avg_paid_cpa:.1f}" if avg_paid_cpa is not None else ("待传报表" if paid_n > 0 else "暂无成交"),
             "raw_value": avg_paid_cpa,
+            "warning_line_usd": be_cpa,
+            "is_over_warning_line": is_over_warning_line,
             "sub_text": (
-                f"比保本线(${be_cpa:.0f})每单多赚 ${cpa_delta:.1f}"
+                f"低于预警线 (${be_cpa:.0f}) ${cpa_delta:.1f}/单"
                 if (cpa_delta is not None and cpa_delta >= 0)
                 else (
-                    f"超出保本线(${be_cpa:.0f}) ${abs(cpa_delta):.1f}/单"
+                    f"超出预警线 (${be_cpa:.0f}) ${abs(cpa_delta):.1f}/单"
                     if cpa_delta is not None
-                    else (f"已有 {paid_n} 单成交 · 上传报表后自动算每单广告费" if paid_n > 0 else f"控制在 ${be_cpa:.0f}/单以内即盈利")
+                    else (f"已有 {paid_n} 单成交 · 上传报表后自动核算 CPA" if paid_n > 0 else f"单均广告费预警线：USD {be_cpa:.0f}")
                 )
             ),
-            "status": "ok" if (cpa_delta is not None and cpa_delta >= 0) else ("err" if cpa_delta is not None else "neutral"),
-        },
-        {
-            "key": "growth_score",
-            "label": "综合表现分",
-            "value": f"{latest_score:.0f} 分",
-            "raw_value": latest_score,
-            "sub_text": f"较上次 {'+' if score_delta >= 0 else ''}{score_delta:g} 分 · 去左侧【复盘与成长诊断】看详情",
-            "status": "ok" if score_delta >= 0 else "warn",
+            "status": "err" if is_over_warning_line else ("ok" if (cpa_delta is not None and cpa_delta >= 0) else "neutral"),
         },
     ]
 
@@ -386,26 +889,82 @@ def build_buyer_cockpit(
     r_weekly = list_periodic_reports(con, user_id=target_user_id, report_type="WEEKLY", viewer_role=viewer_role, limit=4)
     r_monthly = list_periodic_reports(con, user_id=target_user_id, report_type="MONTHLY", viewer_role=viewer_role, limit=3)
 
+    # Hydrate current user's AI content feedback map (`target_type::target_ref_id` -> {rating, comment_text})
+    fb_rows = con.execute(
+        "SELECT target_type, target_ref_id, rating, comment_text FROM ai_content_feedback WHERE user_id = ?",
+        (target_user_id,),
+    ).fetchall()
+    feedback_map = {
+        f"{r['target_type']}::{r['target_ref_id']}": {
+            "rating": r["rating"],
+            "comment_text": r["comment_text"] or "",
+        }
+        for r in fb_rows
+    }
+
+    # Build 14-dim period metrics for the currently selected range as default board snapshot
+    cur_metrics_14d, cur_drill_rows, cur_summary_14d = _aggregate_14d_ad_metrics(
+        ads_rows,
+        paid_orders,
+        warning_line_cpa=be_cpa,
+    )
+
     return {
         "header": {
             "user_id": u_row["user_id"],
             "buyer_code": u_row["buyer_code"],
             "display_name": u_row["display_name"],
-            "sites": [{"site_id": s["site_id"], "site_display_name": s["site_display_name"], "daily_budget_cap_usd": s["daily_budget_cap_usd"]} for s in all_sites],
+            "sites": [
+                {
+                    "site_id": s["site_id"],
+                    "site_display_name": s["site_display_name"],
+                    "daily_budget_cap_usd": s["effective_budget_cap_usd"],
+                    "default_daily_budget_cap_usd": s["default_daily_budget_cap_usd"],
+                    "admin_override_budget_cap_usd": s["admin_override_budget_cap_usd"],
+                    "effective_budget_cap_usd": s["effective_budget_cap_usd"],
+                }
+                for s in all_sites
+            ],
             "breakeven_cpa_usd": be_cpa,
+            "warning_line_cpa_usd": be_cpa,
+            "gross_sales_usd": gross_sales_usd,
+            "gross_roi": gross_roi,
+            "is_over_warning_line": is_over_warning_line,
             "range_key": rk,
+            "start_date_pt": start_pt,
+            "end_date_pt": end_pt,
             "window_pt": f"{start_pt} ~ {end_pt}",
             "clock": clock,
         },
         "kpis": kpis,
         "cpa_trend": {
             "breakeven_cpa_usd": be_cpa,
+            "warning_line_cpa_usd": be_cpa,
             "streak_below_breakeven_days": streak_below,
             "points": trend_series,
         },
         "four_step_funnel": four_step_funnel,
         "probe_funnel_averages": ueval["war_room"].get("probe_funnel_averages"),
         "country_market_watermarks": ueval["war_room"].get("country_market_watermarks"),
+        "period_board": {
+            "period": "daily" if rk in ("today_pt", "yesterday_pt") else ("monthly" if rk == "month_pt" else ("custom" if rk == "custom" else "weekly")),
+            "period_label_cn": {
+                "today_pt": "今日（美西）",
+                "yesterday_pt": "昨日（美西）",
+                "7d_pt": "近 7 天",
+                "30d_pt": "近 30 天",
+                "month_pt": "本月",
+                "custom": "自定义区间",
+            }.get(rk, "近 7 天"),
+            "range_key": rk,
+            "start_date_pt": start_pt,
+            "end_date_pt": end_pt,
+            "window_pt": f"{start_pt} ~ {end_pt}",
+            "warning_line_cpa_usd": be_cpa,
+            "summary": cur_summary_14d,
+            "metrics_14d": cur_metrics_14d,
+            "rows": cur_drill_rows,
+        },
         "active_campaign_actions": active_actions,
         "dead_account_resurrections": ueval.get("dead_account_resurrections") or [],
         "battle_blueprints_1600": blueprints_1600,
@@ -414,6 +973,7 @@ def build_buyer_cockpit(
             "weekly": r_weekly,
             "monthly": r_monthly,
         },
+        "feedback_map": feedback_map,
     }
 
 
@@ -573,7 +1133,7 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
         rev = float(con.execute("SELECT COALESCE(SUM(gross_paid_usd),0) AS r FROM unified_orders WHERE site_id = ? AND is_internal_test = 0 AND payment_status='PAID'", (sid,)).fetchone()["r"] or 0.0)
         cpa = round(sp / pn, 2) if pn > 0 else None
         ev = make_evidence_trace(
-            summary_reason_cn=f"{s['site_display_name']}（{s.get('primary_buyer_name') or '未指派'}）：累计花费 ${sp:.2f}，实际付款 {pn} 单（营收 ${rev:.2f}），站点混合单均成本 {f'${cpa:.1f}' if cpa else '暂无实付'} vs 美区保本线 ${be_us:.0f}。",
+            summary_reason_cn=f"{s['site_display_name']}（{s.get('primary_buyer_name') or '未指派'}）：累计花费 ${sp:.2f}，实际付款 {pn} 单（营收 ${rev:.2f}），站点混合单均成本 {f'${cpa:.1f}' if cpa else '暂无实付'} vs 美区预警线 ${be_us:.0f}。",
             cited_ads=build_cited_ads(con, site_ids=[sid], limit=6),
             cited_orders=build_cited_orders(con, viewer_role="ADMIN", site_ids=[sid], breakeven_cpa_usd=be_us, limit=6),
             viewer_role="ADMIN",

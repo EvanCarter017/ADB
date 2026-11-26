@@ -40,6 +40,7 @@ class AIJobManager:
         title_cn: str,
         fn: Callable[[], Any],
         dedup_key: str | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Enqueue `fn` on the background worker pool and return job metadata in `<1ms`."""
         with self._lock:
@@ -56,6 +57,7 @@ class AIJobManager:
                 "viewer_role": viewer_role,
                 "job_type": job_type,
                 "title_cn": title_cn,
+                "meta": dict(meta) if isinstance(meta, dict) else {},
                 "dedup_key": dedup_key or "",
                 "status": "RUNNING",
                 "created_at": _utc_iso(),
@@ -63,6 +65,7 @@ class AIJobManager:
                 "finished_mono": None,
                 "finished_at": None,
                 "result": None,
+                "result_summary_cn": "",
                 "error": None,
             }
             self._jobs[job_id] = rec
@@ -73,9 +76,11 @@ class AIJobManager:
         def _runner() -> None:
             try:
                 res = fn()
+                summary_cn = self._extract_result_summary(job_type, res)
                 with self._lock:
                     rec["status"] = "SUCCEEDED"
                     rec["result"] = res
+                    rec["result_summary_cn"] = summary_cn
                     rec["finished_mono"] = time.monotonic()
                     rec["finished_at"] = _utc_iso()
                     if dedup_key and self._inflight_by_key.get(dedup_key) == job_id:
@@ -113,7 +118,7 @@ class AIJobManager:
                 if active_only and rec["status"] not in ("QUEUED", "RUNNING"):
                     continue
                 items.append(self._public_view(rec, include_result=False))
-                if len(items) >= 25:
+                if len(items) >= 40:
                     break
             return items
 
@@ -131,6 +136,32 @@ class AIJobManager:
             self._jobs.pop(jid, None)
 
     @staticmethod
+    def _extract_result_summary(job_type: str, res: Any) -> str:
+        if not isinstance(res, dict):
+            return ""
+        if job_type == "CREATIVE_LAB_ANALYZE":
+            r = res.get("result") if isinstance(res.get("result"), dict) else {}
+            return str(r.get("headline_verdict_cn") or "")[:120]
+        if job_type == "ADLIB_CROSS_ANALYSIS":
+            db = res.get("decision_brief") if isinstance(res.get("decision_brief"), dict) else {}
+            return str(db.get("verdict_title_cn") or "")[:120]
+        if job_type == "GENERATE_REPORT":
+            rp = res.get("report") if isinstance(res.get("report"), dict) else {}
+            return str(rp.get("executive_summary_cn") or rp.get("title_cn") or "周期诊断报告已生成")[:120]
+        if job_type == "BATTLE_PLAN_GENERATE":
+            pl = res.get("plan") if isinstance(res.get("plan"), dict) else {}
+            return str(pl.get("executive_verdict_cn") or pl.get("headline_cn") or "作战方案已更新")[:120]
+        if job_type == "GENERATE_RX_BATCH":
+            return f"已生成 {res.get('batch_size') or 0} 张 80/20 防撞处方单"
+        if job_type == "PRE_AUDIT_LINK":
+            return str(res.get("verdict_cn") or res.get("summary_cn") or "上线前预审已完成")[:120]
+        if job_type == "VOC_BATCH_EXTRACT":
+            return f"已提炼新增 {res.get('inserted_count') or 0} 条客户异议洞察"
+        if job_type == "ADLIB_LIVE_SEARCH":
+            return f"检索命中 {len(res.get('ads') or [])} 条外部公开广告"
+        return str(res.get("summary_cn") or res.get("message") or "后台执行完成")[:120]
+
+    @staticmethod
     def _public_view(rec: dict[str, Any], *, include_result: bool = False) -> dict[str, Any]:
         end_m = rec["finished_mono"] if rec["finished_mono"] is not None else time.monotonic()
         elapsed_s = round(max(0.0, end_m - float(rec["started_mono"])), 2)
@@ -140,10 +171,12 @@ class AIJobManager:
             "job_id": rec["job_id"],
             "job_type": rec["job_type"],
             "title_cn": rec["title_cn"],
+            "meta": rec.get("meta") or {},
             "status": rec["status"],
             "elapsed_sec": elapsed_s,
             "created_at": rec["created_at"],
             "finished_at": rec["finished_at"],
+            "result_summary_cn": rec.get("result_summary_cn") or "",
             "error": rec["error"],
         }
         if include_result and rec["status"] == "SUCCEEDED":

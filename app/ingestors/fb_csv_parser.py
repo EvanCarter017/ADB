@@ -11,7 +11,7 @@ import hashlib
 import re
 import sqlite3
 import uuid
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,53 +39,74 @@ CR_CODE_RE = re.compile(r"(?<![A-Za-z0-9])(C\d{4,})(?![A-Za-z0-9])", re.IGNORECA
 COPY_SUFFIX_RE = re.compile(r"\s*[-–—]\s*(广告)?副本(\s*\d+)?$|\s*[-–—]\s*copy(\s*\d+)?$", re.IGNORECASE)
 
 META_COLUMN_ALIASES: dict[str, list[str]] = {
-    "date_start": ["reporting starts", "报告开始日期", "统计开始日期", "day", "date", "单日", "日期"],
-    "date_end": ["reporting ends", "报告结束日期", "统计结束日期", "day", "date", "单日", "日期"],
-    "ad_account_id": ["account id", "ad account id", "广告账户编号", "账户编号", "账户 id"],
-    "campaign_id": ["campaign id", "广告系列编号", "广告系列 id", "系列编号"],
-    "campaign_name": ["campaign name", "广告系列名称", "系列名称"],
-    "adset_id": ["ad set id", "adset id", "广告组编号", "广告组 id"],
-    "adset_name": ["ad set name", "adset name", "广告组名称"],
-    "ad_id": ["ad id", "广告编号", "广告 id"],
-    "ad_name": ["ad name", "广告名称"],
-    "country": ["country", "region", "国家 地区", "国家或地区", "地区"],
-    "delivery_status": ["ad delivery", "ad set delivery", "campaign delivery", "delivery status", "delivery", "ads", "投放状态", "广告投放状态", "广告组投放状态", "广告系列投放状态", "广告系列投放", "广告组投放", "广告投放"],
-    "campaign_budget": ["campaign budget", "广告系列预算"],
-    "campaign_budget_type": ["campaign budget type", "广告系列预算类型"],
-    "adset_budget": ["ad set budget", "adset budget", "广告组预算"],
-    "adset_budget_type": ["ad set budget type", "adset budget type", "广告组预算类型"],
-    "daily_budget": ["ad set budget", "campaign budget", "daily budget", "广告组预算", "广告系列预算", "日预算", "预算"],
-    "budget_type": ["ad set budget type", "campaign budget type", "budget type", "广告组预算类型", "广告系列预算类型", "预算类型"],
-    "end_schedule": ["ends", "schedule end", "结束日期", "排期结束"],
-    "last_edit": ["last significant edit", "上次重要编辑", "最近重大编辑"],
-    "reach": ["reach", "覆盖人数", "触达人数"],
-    "frequency": ["frequency", "频次", "展示频次"],
-    "spend": ["amount spent", "spend", "花费金额", "已花费金额", "消耗", "花费"],
-    "impressions": ["impressions", "展示次数", "曝光量", "曝光次数"],
-    "cpm": ["cpm cost per 1 000 impressions", "cpm", "千次展示费用", "千展费用"],
-    "link_clicks": ["link clicks", "outbound clicks", "链接点击量", "外链点击量", "出站点击量"],
-    "all_clicks": ["clicks all", "点击量 全部", "全部点击量"],
-    "cpc": ["cpc cost per link click", "cpc", "单次链接点击费用"],
-    "ctr": ["ctr link click through rate", "outbound ctr", "ctr", "链接点击率"],
+    "date_start": ["reporting starts", "报告开始日期", "報告開始日期", "统计开始日期", "lượt bắt đầu báo cáo", "day", "date", "单日", "日期"],
+    "date_end": ["reporting ends", "报告结束日期", "報告結束日期", "统计结束日期", "lượt kết thúc báo cáo", "day", "date", "单日", "日期"],
+    "ad_account_id": ["account id", "ad account id", "广告账户编号", "廣告帳號編號", "账户编号", "账户 id", "id tài khoản quảng cáo", "id tài khoản"],
+    "campaign_id": ["campaign id", "广告系列编号", "廣告系列編號", "行銷活動編號", "广告系列 id", "系列编号", "id chiến dịch"],
+    "campaign_name": ["campaign name", "广告系列名称", "廣告系列名稱", "行銷活動名稱", "系列名称", "tên chiến dịch"],
+    "adset_id": ["ad set id", "adset id", "广告组编号", "廣告組合編號", "广告组 id", "id nhóm quảng cáo"],
+    "adset_name": ["ad set name", "adset name", "广告组名称", "廣告組合名稱", "tên nhóm quảng cáo"],
+    "ad_id": ["ad id", "广告编号", "廣告編號", "广告 id", "id quảng cáo"],
+    "ad_name": ["ad name", "广告名称", "廣告名稱", "tên quảng cáo"],
+    "country": ["country", "region", "国家 地区", "國家 地區", "国家或地区", "地区", "地區", "quốc gia", "khu vực"],
+    "delivery_status": [
+        "ad delivery", "ad set delivery", "campaign delivery", "delivery status", "delivery", "ads",
+        "投放状态", "广告投放状态", "广告组投放状态", "广告系列投放状态", "广告系列投放", "广告组投放", "广告投放",
+        "廣告投遞狀態", "廣告組合投遞狀態", "行銷活動投遞狀態", "投遞狀態",
+        "phân phối quảng cáo", "phân phối nhóm quảng cáo", "phân phối chiến dịch", "phân phối",
+    ],
+    "campaign_budget": ["campaign budget", "广告系列预算", "行銷活動預算", "廣告系列預算", "ngân sách chiến dịch"],
+    "campaign_budget_type": ["campaign budget type", "广告系列预算类型", "行銷活動預算類型", "loại ngân sách chiến dịch"],
+    "adset_budget": ["ad set budget", "adset budget", "广告组预算", "廣告組合預算", "ngân sách nhóm quảng cáo"],
+    "adset_budget_type": ["ad set budget type", "adset budget type", "广告组预算类型", "廣告組合預算類型", "loại ngân sách nhóm quảng cáo"],
+    "daily_budget": [
+        "ad set budget", "campaign budget", "daily budget", "budget",
+        "广告组预算", "广告系列预算", "廣告組合預算", "日预算", "预算", "預算",
+        "ngân sách nhóm quảng cáo", "ngân sách chiến dịch", "ngân sách",
+    ],
+    "budget_type": [
+        "ad set budget type", "campaign budget type", "budget type",
+        "广告组预算类型", "广告系列预算类型", "预算类型", "預算類型",
+        "loại ngân sách nhóm quảng cáo", "loại ngân sách chiến dịch", "loại ngân sách",
+    ],
+    "end_schedule": ["ends", "schedule end", "结束日期", "結束日期", "排期结束", "kết thúc"],
+    "last_edit": ["last significant edit", "上次重要编辑", "上次重大編輯", "最近重大编辑", "lượt chỉnh sửa quan trọng gần đây nhất"],
+    "reach": ["reach", "覆盖人数", "触达人数", "觸及人數", "người tiếp cận"],
+    "frequency": ["frequency", "频次", "展示频次", "頻率", "tần suất"],
+    "spend": ["amount spent", "total spend", "spend", "花费金额", "已花费金额", "花費金額", "已花費金額", "廣告花費", "总花费", "消耗", "花费", "花費", "số tiền đã chi tiêu"],
+    "impressions": ["impressions", "展示次数", "曝光量", "曝光次数", "曝光次數", "展示次數", "lượt hiển thị"],
+    "cpm": ["cpm cost per 1 000 impressions", "cpm chi phí trên mỗi 1 000 lượt hiển thị", "cpm", "千次展示费用", "千展费用", "每千次曝光成本"],
+    "link_clicks": ["link clicks", "outbound clicks", "链接点击量", "連結點擊次數", "外链点击量", "出站点击量", "lượt click vào liên kết", "lượt click ra ngoài"],
+    "outbound_clicks": ["outbound clicks", "出站点击量", "外链点击量", "出站点击次数", "連外點擊次數", "lượt click ra ngoài"],
+    "unique_outbound_clicks": ["unique outbound clicks", "唯一出站点击量", "独立出站点击人数", "去重出站点击", "lượt click ra ngoài duy nhất"],
+    "quality_ranking": ["quality ranking", "质量排名", "品質排名", "xếp thứ tự chất lượng"],
+    "conversion_rate_ranking": ["conversion rate ranking", "转化率排名", "轉換率排名", "xếp thứ tự tỷ lệ chuyển đổi"],
+    "all_clicks": ["clicks all", "点击量 全部", "全部点击量", "點擊次數 全部", "lượt click tất cả"],
+    "cpc": ["cpc cost per link click", "cpc chi phí trên mỗi lượt click vào liên kết", "cpc all", "cpc tất cả", "cpc", "单次链接点击费用", "單次連結點擊成本"],
+    "ctr": ["ctr link click through rate", "ctr tỷ lệ click vào liên kết", "outbound ctr", "ctr all", "ctr tất cả", "ctr", "链接点击率", "連結點擊率"],
     "hook_rate": ["hook rate", "thumbstop rate", "3秒播放率", "前3秒完播率", "视频前3秒播放率"],
-    "video_3s": ["3 second video plays", "video plays at 3 seconds", "3秒视频播放次数", "视频3秒播放量"],
-    "post_engagements": ["post engagements", "post engagement", "帖子互动", "帖子参与度", "贴文互动次数"],
-    "lpv": ["landing page views", "website landing page views", "落地页浏览量", "网站落地页浏览量"],
+    "video_3s": ["3 second video plays", "video plays at 3 seconds", "3秒视频播放次数", "视频3秒播放量", "lượt phát video trong 3 giây"],
+    "post_engagements": ["post engagements", "post engagement", "帖子互动", "帖子参与度", "贴文互动次数", "lượt tương tác với bài viết"],
+    "lpv": ["landing page views", "website landing page views", "落地页浏览量", "网站落地页浏览量", "連結頁面瀏覽次數", "著陸頁瀏覽次數", "lượt xem trang đích trên trang web", "lượt xem trang đích"],
     "lpv_purchase_rate": ["purchases rate per landing page views", "落地页购买转化率"],
-    "atc": ["adds to cart", "website adds to cart", "actions add to cart", "加入购物车", "网站加入购物车"],
-    "ic": ["checkouts initiated", "website checkouts initiated", "actions initiate checkout", "发起结账", "网站发起结账", "结账发起次数", "网站结账发起次数"],
-    "payment_info": ["adds of payment info", "website adds of payment info", "actions add payment info", "添加支付信息", "网站添加支付信息", "填卡数", "支付信息添加次数"],
+    "atc": ["adds to cart", "website adds to cart", "actions add to cart", "加入购物车", "网站加入购物车", "加入購物車", "網站加入購物車", "lượt thêm vào giỏ hàng trên trang web", "lượt thêm vào giỏ hàng"],
+    "ic": ["checkouts initiated", "website checkouts initiated", "actions initiate checkout", "发起结账", "网站发起结账", "结账发起次数", "网站结账发起次数", "開始結帳", "網站開始結帳", "lượt bắt đầu thanh toán trên trang web", "lượt bắt đầu thanh toán"],
+    "payment_info": ["adds of payment info", "website adds of payment info", "actions add payment info", "添加支付信息", "网站添加支付信息", "填卡数", "支付信息添加次数", "新增付款資訊", "lượt thêm thông tin thanh toán trên trang web", "lượt thêm thông tin thanh toán"],
     "pay_to_pur_pct": ["支付 购买比例", "支付购买比例", "payment to purchase rate"],
-    "image_name": ["image name", "图片名称"],
-    "video_name": ["video name", "视频名称"],
-    "video_id": ["video id", "视频编号", "视频 id"],
-    "objective": ["objective", "广告目标", "营销目标"],
-    "purchase_value": ["purchases conversion value", "website purchases conversion value", "action values omni purchase", "购物转化价值", "网站购物转化价值"],
-    "results": ["results", "成效"],
-    "result_indicator": ["result indicator", "成效指标"],
-    "cost_per_result": ["cost per results", "cost per result", "单次成效费用"],
-    "initial_results": ["initial results", "结果 初始"],
-    "initial_result_indicator": ["initial result indicator", "成效 初始 指标"],
+    "image_name": ["image name", "图片名称", "圖片名稱", "tên hình ảnh"],
+    "video_name": ["video name", "视频名称", "影片名稱", "tên video"],
+    "video_id": ["video id", "视频编号", "视频 id", "影片編號", "id video"],
+    "objective": ["objective", "广告目标", "营销目标", "行銷目標", "mục tiêu"],
+    "purchase_value": [
+        "purchases conversion value", "website purchases conversion value", "action values omni purchase",
+        "购物转化价值", "网站购物转化价值", "購買轉換價值",
+        "giá trị chuyển đổi của lượt mua trên trang web", "giá trị chuyển đổi của lượt mua",
+    ],
+    "results": ["results", "成效", "成果", "kết quả"],
+    "result_indicator": ["result indicator", "成效指标", "成果指標", "chỉ báo kết quả"],
+    "cost_per_result": ["cost per results", "cost per result", "单次成效费用", "每次成果成本", "單次成果費用", "chi phí trên mỗi kết quả"],
+    "initial_results": ["initial results", "结果 初始", "kết quả ban đầu"],
+    "initial_result_indicator": ["initial result indicator", "成效 初始 指标", "chỉ báo kết quả ban đầu"],
 }
 
 PURCHASE_HEADER_PATTERNS = (
@@ -99,6 +120,8 @@ PURCHASE_HEADER_PATTERNS = (
     "购物次数",
     "购买次数",
     "购物",
+    "lượt mua trên trang web",
+    "lượt mua",
 )
 
 
@@ -109,7 +132,7 @@ def normalize_country_code(raw: str) -> str:
     low = s.lower()
     if low in {"pr", "pri", "puerto rico", "波多黎各"}:
         return "PR"
-    if low in {"us", "usa", "united states", "united states of america", "美国", "美区"}:
+    if low in {"us", "usa", "united states", "united states of america", "美国", "美区", "hoa kỳ", "mỹ"}:
         return "US"
     if low in {"hk", "hong kong", "中国香港", "香港"}:
         return "HK"
@@ -151,7 +174,18 @@ def _map_columns(headers: list[str]) -> tuple[dict[str, str], list[str]]:
 
     purchase_cols: list[str] = []
     for nh, orig in normed.items():
-        if "value" in nh or "价值" in nh or "cost" in nh or "费用" in nh or "roas" in nh:
+        if (
+            "value" in nh
+            or "价值" in nh
+            or "giá trị" in nh
+            or "cost" in nh
+            or "费用" in nh
+            or "chi phí" in nh
+            or "roas" in nh
+            or "trong ứng dụng" in nh
+            or "in app" in nh
+            or "应用内" in nh
+        ):
             continue
         if any(nh == p or nh.startswith(p + " ") for p in PURCHASE_HEADER_PATTERNS):
             purchase_cols.append(orig)
@@ -193,6 +227,12 @@ def sync_legacy_unbound_creatives(con: sqlite3.Connection, *, site_id: str | Non
     from ..engines.margin_and_breakeven import dynamic_breakeven_cpa
 
     reg = DynamicRegistry(con)
+    cutover_obj = reg.get_hyperparam("methodology_cutover_json", {})
+    archived_cutover_ids = {
+        str(x).strip()
+        for x in ((cutover_obj.get("archived_cr_ids") if isinstance(cutover_obj, dict) else None) or [])
+        if str(x).strip()
+    }
     where_s = "AND c.site_id = ?" if site_id else ""
     params: list[Any] = [site_id] if site_id else []
     rows = con.execute(
@@ -208,6 +248,7 @@ def sync_legacy_unbound_creatives(con: sqlite3.Connection, *, site_id: str | Non
         FROM creatives_vault c
         LEFT JOIN v_ad_canonical_latest v ON v.global_cr_id = c.global_cr_id
         WHERE COALESCE(c.attribution_mode, 'BOUND_VERIFIED') = 'LEGACY_UNBOUND'
+          AND COALESCE(c.lifecycle_state, '') NOT IN ('LEGACY_ARCHIVED', 'ARCHIVED_DUP')
           {where_s}
         GROUP BY c.global_cr_id
         """,
@@ -220,6 +261,8 @@ def sync_legacy_unbound_creatives(con: sqlite3.Connection, *, site_id: str | Non
 
     for r in rows:
         cid = str(r["global_cr_id"])
+        if cid in archived_cutover_ids:
+            continue
         sid = str(r["site_id"])
         cc = str(r["target_country"] or "US").upper()
         eff_cc = cc if cc in ("US", "PR") else "US"
@@ -299,6 +342,7 @@ def ingest_meta_csv_bytes(
     filename: str = "meta_export.csv",
     attribution_mode: str | None = None,
     account_status_override: str | None = None,
+    allow_incomplete_columns: bool = False,
 ) -> dict[str, Any]:
     """Parse and store an offline Meta CSV/XLSX export for `site_id` with PT settlement alignment, operability & attribution mode."""
     reg = DynamicRegistry(con)
@@ -319,20 +363,78 @@ def ingest_meta_csv_bytes(
 
     headers, rows, encoding_used = read_any_table(raw_bytes, filename)
     fmap, purchase_cols = _map_columns(headers)
-    if "spend" not in fmap or ("campaign_name" not in fmap and "ad_name" not in fmap):
-        raise TableParseError(
-            f"未能识别为 Meta 广告导出表（需包含【广告系列名称/Campaign name】与【花费金额/Amount spent】列）。当前表头: {', '.join(headers[:10])}"
+
+    ledger_rows = con.execute(
+        "SELECT ad_account_id, site_id, account_timezone, account_status FROM ad_accounts_ledger ORDER BY ad_account_id ASC"
+    ).fetchall()
+    account_site_map = {str(r["ad_account_id"]): str(r["site_id"]) for r in ledger_rows}
+
+    # Check cross-site account binding BEFORE missing-column blocking so cross-site leaks are always caught immediately
+    if ad_account_id and str(ad_account_id).strip():
+        pre_acc = clean_meta_id(ad_account_id)
+        if pre_acc and pre_acc in account_site_map and account_site_map[pre_acc] != site_id:
+            raise TableParseError(f"广告账户 {pre_acc} 已绑定站点 {account_site_map[pre_acc]}，禁止错传至 {site_id}")
+    if "ad_account_id" in fmap:
+        acc_h = fmap["ad_account_id"]
+        for _r in rows:
+            csv_acc = clean_meta_id(_r.get(acc_h, ""))
+            if csv_acc and csv_acc in account_site_map and account_site_map[csv_acc] != site_id:
+                raise TableParseError(f"广告账户 {csv_acc} 已绑定站点 {account_site_map[csv_acc]}，禁止错传至 {site_id}")
+
+    # Strict mandatory field validation (English / Simplified Chinese / Traditional Chinese fully interchangeable)
+    missing_required: list[str] = []
+    if "date_start" not in fmap and "date_end" not in fmap:
+        missing_required.append("【报告日期 / Reporting starts】")
+    if not any(k in fmap for k in ("ad_name", "adset_name", "campaign_name", "ad_id", "adset_id", "campaign_id")):
+        missing_required.append("【广告/广告组/系列名称 / Ad or Ad set or Campaign name】")
+    if "spend" not in fmap:
+        missing_required.append("【已花费金额 / Amount spent】")
+    if not allow_incomplete_columns:
+        if "impressions" not in fmap:
+            missing_required.append("【展示次数 / Impressions】")
+        if not any(k in fmap for k in ("outbound_clicks", "link_clicks", "ctr")):
+            missing_required.append("【出站点击量或链接点击量 / Outbound clicks or Link clicks】")
+        has_funnel_or_conv = bool(
+            purchase_cols
+            or any(k in fmap for k in ("lpv", "lpv_purchase_rate", "atc", "ic", "results", "initial_results"))
         )
+        if not has_funnel_or_conv:
+            missing_required.append("【落地页浏览/加购/发起结账/购物次数 / LPV, ATC, Checkouts, or Purchases】")
+
+    if missing_required:
+        raise TableParseError(
+            "导入被拦截：Meta 报表缺少必填字段，请在 Meta 后台「自定义列」补勾后重新导出（中/英/越南语表头均自动识别，可点右侧「📋 字段搜索词」查看对应搜索词；如今日仅作应急补录，可在下方「⚙️ 高级选项」勾选临时放行精简表）："
+            + "、".join(missing_required)
+            + f"。当前表头: {', '.join(headers[:12])}"
+        )
+
+    detected_export_level = (
+        "AD" if ("ad_name" in fmap or "ad_id" in fmap)
+        else ("AD_SET" if ("adset_name" in fmap or "adset_id" in fmap) else "CAMPAIGN")
+    )
+    missing_recommended: list[str] = []
+    if "ad_name" not in fmap:
+        missing_recommended.append("广告名称 (Ad name · 建议切到「广告」层导出以便精准归因单图)")
+    if "ad_id" not in fmap:
+        missing_recommended.append("广告编号 (Ad ID)")
+    if "delivery_status" not in fmap:
+        missing_recommended.append("投放状态 (Delivery)")
+    if "impressions" not in fmap:
+        missing_recommended.append("展示次数 (Impressions · 当前暂由覆盖×频次推算)")
+    if not any(k in fmap for k in ("outbound_clicks", "link_clicks", "ctr")):
+        missing_recommended.append("出站/链接点击量 (Outbound/Link clicks)")
+    if "lpv" not in fmap and "lpv_purchase_rate" not in fmap:
+        missing_recommended.append("落地页浏览量 (Landing page views)")
+    if "ic" not in fmap:
+        missing_recommended.append("发起结账 (Checkouts initiated)")
+    if not purchase_cols and "results" not in fmap:
+        missing_recommended.append("购物次数 (Purchases)")
 
     snap_kind = "INTRADAY_DIFF" if str(snapshot_kind).upper() == "INTRADAY_DIFF" else "DAILY_CANONICAL"
     now = utc_now_iso()
     today_pt = today_pt_str()
     batch_id = f"b_{uuid.uuid4().hex[:10]}"
 
-    ledger_rows = con.execute(
-        "SELECT ad_account_id, site_id, account_timezone, account_status FROM ad_accounts_ledger ORDER BY ad_account_id ASC"
-    ).fetchall()
-    account_site_map = {str(r["ad_account_id"]): str(r["site_id"]) for r in ledger_rows}
     account_tz_map = {
         str(r["ad_account_id"]): (r["account_timezone"] or "America/Los_Angeles")
         for r in ledger_rows
@@ -404,16 +506,33 @@ def ingest_meta_csv_bytes(
 
     def _norm_iso_date(raw_d: str, fallback_d: str) -> str:
         s = (raw_d or "").strip()
-        m = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
+        if not s:
+            return fallback_d[:10]
+        m = re.match(r"^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", s)
         if m:
             return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-        return (s or fallback_d)[:10]
+        m_us = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})", s)
+        if m_us:
+            a, b, y = int(m_us.group(1)), int(m_us.group(2)), int(m_us.group(3))
+            mo, dy = (a, b) if a <= 12 else (b, a)
+            return f"{y:04d}-{mo:02d}-{dy:02d}"
+        for fmt in ("%b %d, %Y", "%B %d, %Y", "%b-%d-%Y", "%d %b %Y", "%d-%b-%Y"):
+            try:
+                return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+            except ValueError:
+                continue
+        cand = s[:10]
+        try:
+            date.fromisoformat(cand)
+            return cand
+        except ValueError:
+            return fallback_d[:10]
 
     def _norm_delivery_status(raw_st: str, end_sched: str, report_end_iso: str) -> str:
         low = (raw_st or "").strip().lower()
-        if low in {"deleted", "已删除"}:
+        if low in {"deleted", "已删除", "đã xóa"}:
             return "DELETED"
-        if low in {"0", "off"} or low.startswith(("off_", "off ")) or any(
+        if low in {"0", "off", "tắt", "đã tắt"} or low.startswith(("off_", "off ")) or any(
             tok in low
             for tok in (
                 "已关闭",
@@ -436,11 +555,17 @@ def ingest_meta_csv_bytes(
                 "disapproved",
                 "rejected",
                 "error",
+                "không hoạt động",
+                "tạm dừng",
+                "đã lưu trữ",
+                "đã hoàn thành",
+                "bị từ chối",
+                "lỗi",
             )
         ):
             return "PAUSED"
         sched_s = (end_sched or "").strip()
-        if sched_s and sched_s.lower() not in {"ongoing", "进行中", "-", "0"}:
+        if sched_s and sched_s.lower() not in {"ongoing", "进行中", "đang diễn ra", "-", "0"}:
             m_end = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", sched_s)
             if m_end:
                 end_iso = f"{int(m_end.group(1)):04d}-{int(m_end.group(2)):02d}-{int(m_end.group(3)):02d}"
@@ -451,11 +576,11 @@ def ingest_meta_csv_bytes(
     def _detect_budget_type(btype_col: str, camp_s: str, adset_s: str) -> str:
         bt = (btype_col or "").strip().lower()
         if bt and bt != "0":
-            if any(k in bt for k in ("使用广告系列预算", "广告系列预算", "using campaign budget", "campaign budget")):
+            if any(k in bt for k in ("使用广告系列预算", "广告系列预算", "using campaign budget", "campaign budget", "sử dụng ngân sách chiến dịch", "ngân sách chiến dịch")):
                 return "CBO"
-            if any(k in bt for k in ("单日预算", "总预算", "daily", "lifetime", "ad set budget", "广告组预算")):
+            if any(k in bt for k in ("单日预算", "总预算", "daily", "lifetime", "ad set budget", "广告组预算", "hàng ngày", "trọn đời", "ngân sách nhóm quảng cáo")):
                 return "ABO"
-        if re.search(r"\bCBO\b", f"{camp_s} {adset_s}", re.I):
+        if re.search(r"(?<![A-Za-z0-9])CBO(?![A-Za-z0-9])", f"{camp_s} {adset_s}", re.I):
             return "CBO"
         return "ABO"
 
@@ -481,15 +606,16 @@ def ingest_meta_csv_bytes(
         camp_raw = get_val(row, "campaign_name")
         ad_name = get_val(row, "ad_name")
         adset_name = get_val(row, "adset_name")
+        primary_entity_lbl = (camp_raw or adset_name or ad_name).strip()
+        low_entity = primary_entity_lbl.lower()
 
-        if (not camp_raw and not ad_name and not adset_name) or camp_raw.lower() in {
-            "total",
-            "summary",
-            "account total",
-            "总计",
-            "汇总",
-            "结果汇总",
-        }:
+        if (
+            (not primary_entity_lbl and not get_val(row, "ad_id") and not get_val(row, "adset_id") and not get_val(row, "campaign_id"))
+            or low_entity in {"total", "summary", "account total", "总计", "汇总", "结果汇总", "總計", "彙總", "tổng", "tổng cộng"}
+            or low_entity.startswith("results from ")
+            or low_entity.startswith("kết quả từ ")
+            or ("个广告" in primary_entity_lbl and "结果" in primary_entity_lbl)
+        ):
             dropped_summary_rows += 1
             continue
 
@@ -501,7 +627,15 @@ def ingest_meta_csv_bytes(
                     f"检测到被 Excel 损坏为科学计数法的编号 '{raw_id}'（字段 {id_fld}）！请上传从 Meta 直接下载的原始 CSV，切勿用 Excel 打开后覆盖保存。"
                 )
 
-        row_acc = clean_meta_id(get_val(row, "ad_account_id")) or default_acc
+        # When caller explicitly binds `ad_account_id`, bind every snapshot row to it (and guard against cross-site CSV rows)
+        csv_row_acc = clean_meta_id(get_val(row, "ad_account_id"))
+        if ad_account_id and str(ad_account_id).strip():
+            row_acc = str(ad_account_id).strip()
+            if csv_row_acc and csv_row_acc in account_site_map and account_site_map[csv_row_acc] != site_id:
+                con.rollback()
+                raise TableParseError(f"表内广告账户 {csv_row_acc} 已绑定站点 {account_site_map[csv_row_acc]}，禁止错传至 {site_id}")
+        else:
+            row_acc = csv_row_acc or default_acc
         ledger_site_id = account_site_map.get(row_acc)
         if ledger_site_id is not None and ledger_site_id != site_id:
             con.rollback()
@@ -572,7 +706,7 @@ def ingest_meta_csv_bytes(
         ad_id = clean_meta_id(get_val(row, "ad_id")) or None
 
         country = normalize_country_code(get_val(row, "country"))
-        if country == "US" and re.search(r"\b(PR|Puerto[-_ ]?Rico|波多黎各)\b", f"{camp_raw} {adset_name} {ad_name}", re.I):
+        if country == "US" and re.search(r"(?<![A-Za-z0-9])(PR|Puerto[-_ ]?Rico|波多黎各)(?![A-Za-z0-9])", f"{camp_raw} {adset_name} {ad_name}", re.I):
             country = "PR"
         countries_seen.add(country)
 
@@ -596,8 +730,18 @@ def ingest_meta_csv_bytes(
         spend = parse_float(get_val(row, "spend"))
         impr = int(round(parse_float(get_val(row, "impressions"))))
         reach = int(round(parse_float(get_val(row, "reach"))))
-        freq = parse_float(get_val(row, "frequency")) or (round(impr / reach, 2) if reach > 0 else 0.0)
+        freq = parse_float(get_val(row, "frequency"))
+        if allow_incomplete_columns and impr <= 0 and reach > 0:
+            impr = int(round(reach * freq)) if freq > 0 else reach
+        if freq <= 0 and reach > 0 and impr > 0:
+            freq = round(impr / reach, 2)
         clicks = int(round(parse_float(get_val(row, "link_clicks"))))
+        out_clicks = int(round(parse_float(get_val(row, "outbound_clicks")))) or clicks
+        uniq_out_clicks = int(round(parse_float(get_val(row, "unique_outbound_clicks"))))
+        if uniq_out_clicks <= 0 and out_clicks > 0:
+            uniq_out_clicks = min(out_clicks, reach) if reach > 0 else out_clicks
+        qual_rank = get_val(row, "quality_ranking").strip() or None
+        conv_rank = get_val(row, "conversion_rate_ranking").strip() or None
         lpv = int(round(parse_float(get_val(row, "lpv"))))
         atc = int(round(parse_float(get_val(row, "atc"))))
         ic = int(round(parse_float(get_val(row, "ic"))))
@@ -605,6 +749,12 @@ def ingest_meta_csv_bytes(
         video_3s = int(round(parse_float(get_val(row, "video_3s"))))
         post_eng = int(round(parse_float(get_val(row, "post_engagements"))))
         pur_val = parse_float(get_val(row, "purchase_value"))
+
+        res_raw = get_val(row, "results")
+        ind_raw = get_val(row, "result_indicator").lower()
+        if not res_raw and get_val(row, "initial_results"):
+            res_raw = get_val(row, "initial_results")
+            ind_raw = get_val(row, "initial_result_indicator").lower()
 
         cpm = parse_float(get_val(row, "cpm")) or (round(spend * 1000.0 / impr, 2) if impr > 0 else 0.0)
         cpc = parse_float(get_val(row, "cpc")) or (round(spend / clicks, 2) if clicks > 0 else 0.0)
@@ -633,17 +783,13 @@ def ingest_meta_csv_bytes(
 
         lpv_pur_rate = parse_float(get_val(row, "lpv_purchase_rate"))
 
-        res_raw = get_val(row, "results")
-        ind_raw = get_val(row, "result_indicator").lower()
-        if not res_raw and get_val(row, "initial_results"):
-            res_raw = get_val(row, "initial_results")
-            ind_raw = get_val(row, "initial_result_indicator").lower()
-
         messaging_convs = 0
         is_messaging_ind = bool(ind_raw and any(tok in ind_raw for tok in MESSAGING_IND_TOKENS))
         is_engagement_ind = bool(ind_raw and ("post_engagement" in ind_raw or "page_engagement" in ind_raw))
-        is_ic_ind = bool(ind_raw and ("initiate_checkout" in ind_raw or "initiated_checkout" in ind_raw or "结账" in ind_raw))
-        is_pur_ind = bool(ind_raw and ("purchase" in ind_raw or "购物" in ind_raw))
+        is_ic_ind = bool(ind_raw and ("initiate_checkout" in ind_raw or "initiated_checkout" in ind_raw or "结账" in ind_raw or "結帳" in ind_raw))
+        is_atc_ind = bool(ind_raw and ("add_to_cart" in ind_raw or "购物车" in ind_raw or "購物車" in ind_raw))
+        is_lpv_ind = bool(ind_raw and ("landing_page_view" in ind_raw or "落地页" in ind_raw or "著陸頁" in ind_raw))
+        is_pur_ind = bool(ind_raw and ("purchase" in ind_raw or "购物" in ind_raw or "購物" in ind_raw or "購買" in ind_raw))
         is_lead_ind = bool(ind_raw and ("fb_pixel_lead" in ind_raw or "fb_pixel_contact" in ind_raw or "潜在客户" in ind_raw or "联络" in ind_raw))
 
         if is_messaging_ind and res_raw:
@@ -652,6 +798,10 @@ def ingest_meta_csv_bytes(
             messaging_convs = int(round(parse_float(res_raw)))
         elif is_ic_ind and ic == 0 and res_raw:
             ic = int(round(parse_float(res_raw)))
+        elif is_atc_ind and atc == 0 and res_raw:
+            atc = int(round(parse_float(res_raw)))
+        elif is_lpv_ind and lpv == 0 and res_raw:
+            lpv = int(round(parse_float(res_raw)))
 
         messaging_convs_total += messaging_convs
 
@@ -784,6 +934,24 @@ def ingest_meta_csv_bytes(
 
         # Upsert canonical daily rows AND prevent overlapping multi-day summary exports from multiplying spend!
         if snap_kind == "DAILY_CANONICAL":
+            # Seamless Ad-Set -> Ads upgrade dedup: when a real Ad-level export arrives later for the same
+            # (ad_account_id, adset_name, date), supersede any prior temporary Ad-Set-only placeholder row!
+            if detected_export_level == "AD" and adset_name:
+                con.execute(
+                    """
+                    DELETE FROM ad_insights_snapshots
+                    WHERE snapshot_kind = 'DAILY_CANONICAL'
+                      AND ad_account_id = ?
+                      AND adset_name = ?
+                      AND ad_name = adset_name
+                      AND campaign_name_raw = adset_name
+                      AND ad_id LIKE ?
+                      AND country_code = ?
+                      AND report_start_date <= ?
+                      AND report_end_date >= ?
+                    """,
+                    (row_acc, adset_name, f"{row_acc}_%", country, d_end, d_start),
+                )
             dedup_entity = ad_id or f"{camp_id or camp_raw or ''}::{adset_id or adset_name or ''}::{ad_name or ''}"
             if d_start < d_end:
                 # Multi-day cumulative summary export: supersede prior overlapping range rows for the same entity
@@ -830,7 +998,8 @@ def ingest_meta_csv_bytes(
                 is_unregistered_wild, reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
                 campaign_id, campaign_name_raw, base_series_name, adset_id, adset_name, ad_id, ad_name,
                 last_edit_at, country_code, delivery_status, daily_budget_usd, budget_type, campaign_budget_usd, adset_budget_usd,
-                spend_usd, impressions, reach, frequency, cpm_usd, link_clicks, cpc_link_usd, ctr_link_pct,
+                spend_usd, impressions, reach, frequency, cpm_usd, link_clicks, outbound_clicks, unique_outbound_clicks,
+                cpc_link_usd, ctr_link_pct, quality_ranking, conversion_rate_ranking,
                 hook_rate_pct, video_3s_views, post_engagements,
                 landing_page_views, has_lpv_metric, adds_to_cart, checkouts_initiated, adds_of_payment_info, payment_to_purchase_pct,
                 fb_purchases, fb_purchase_value_usd,
@@ -841,6 +1010,7 @@ def ingest_meta_csv_bytes(
                 ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?,
                 ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?,
@@ -862,12 +1032,12 @@ def ingest_meta_csv_bytes(
                 d_start,
                 d_end,
                 camp_id,
-                camp_raw or ad_name or adset_name,
+                camp_raw or adset_name or ad_name,
                 base_series,
                 adset_id,
                 adset_name or None,
                 ad_id,
-                ad_name or None,
+                ad_name or adset_name or camp_raw or None,
                 get_val(row, "last_edit") or None,
                 country,
                 norm_status,
@@ -881,8 +1051,12 @@ def ingest_meta_csv_bytes(
                 freq,
                 cpm,
                 clicks,
+                out_clicks,
+                uniq_out_clicks,
                 cpc,
                 ctr,
+                qual_rank,
+                conv_rank,
                 hook_rate_pct,
                 video_3s,
                 post_eng,
@@ -929,6 +1103,8 @@ def ingest_meta_csv_bytes(
         "is_legacy_plus8_account": any(is_legacy_plus8_timezone(t) for t in tz_seen),
         "settlement_dates_pt": sorted(dates_seen),
         "inserted_rows": inserted_rows,
+        "detected_export_level": detected_export_level,
+        "missing_recommended_columns": missing_recommended,
         "matched_creatives_count": len(matched_creatives),
         "messaging_conversations_count": messaging_convs_total,
         "adds_to_cart_count": atc_total,

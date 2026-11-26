@@ -538,6 +538,9 @@ def test_6_battle_planner_two_stage_decoupling_zero_hardcoded_templates(kv_env):
 
     app, _ = kv_env
     lm = _login(app, "LM", "buyer123")
+    # V4 On-Demand AI: prescriptions are NOT auto-generated on workbench load; trigger manual generation first
+    assert lm.post("/api/recommendations/generate", json={"site_id": "s0009", "country_code": "US", "batch_size": 3}).status_code == 200
+    assert lm.post("/api/recommendations/generate", json={"site_id": "s0009", "country_code": "PR", "batch_size": 1}).status_code == 200
     wb = lm.get("/api/workbench").json()
     bp9 = next(b for b in wb["battle_blueprints_1600"] if b["site_id"] == "s0009")
     rows = bp9["ai_battle_plan"]["adset_rows"]

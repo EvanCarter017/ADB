@@ -1811,13 +1811,40 @@ def get_tech_console_overview(settings: AppSettings, con: sqlite3.Connection) ->
 
     from ..engines.topology_auditor import _scrub_tech_safe_text, audit_data_topology_health
 
+    primary_by_site = {
+        str(r["site_id"]): str(r["user_id"])
+        for r in con.execute(
+            """
+            SELECT site_id, user_id
+            FROM site_buyer_assignments
+            WHERE effective_to_gmt IS NULL AND assignment_role = 'PRIMARY_BUYER'
+            """
+        ).fetchall()
+    }
+    active_buyers = [
+        {
+            "user_id": str(r["user_id"]),
+            "buyer_code": str(r["buyer_code"] or ""),
+            "display_name": _scrub_tech_safe_text(str(r["display_name"] or "")),
+        }
+        for r in con.execute(
+            """
+            SELECT user_id, buyer_code, display_name
+            FROM users_and_buyers
+            WHERE role = 'BUYER' AND is_active = 1
+            ORDER BY buyer_code ASC, user_id ASC
+            """
+        ).fetchall()
+    ]
+
     site_health: list[dict[str, Any]] = []
     for s in con.execute(
         """
-        SELECT site_id, site_display_name, active_clean_domain, capi_primary_slot, has_cloak_enabled,
+        SELECT site_id, site_display_name, current_brand_name, enforce_exclusive_brand,
+               active_clean_domain, capi_primary_slot, has_cloak_enabled, default_age_range,
                store_api_base_url, store_api_hmac_secret, bridge_site_key, store_timezone,
                bridge_last_sync_at, bridge_last_status, bridge_last_latency_ms, bridge_last_error, bridge_alerts_json,
-               is_active, updated_at
+               site_status, is_active, updated_at
         FROM sites ORDER BY site_id
         """
     ).fetchall():
@@ -1839,8 +1866,12 @@ def get_tech_console_overview(settings: AppSettings, con: sqlite3.Connection) ->
             alerts_obj = json.loads(s["bridge_alerts_json"] or "{}") if s["bridge_alerts_json"] else {}
         except ValueError:
             alerts_obj = {}
-        unreg_cnt = int(alerts_obj.get("unreg_ads_count") or 0)
-        miss_cnt = int(alerts_obj.get("missing_param_ads_count") or 0)
+        from .store_sync import enrich_site_bridge_alerts
+
+        alerts_obj = enrich_site_bridge_alerts(con, sid, alerts_obj)
+        unreg_cnt = int(alerts_obj.get("actionable_unreg_ads_count") or 0)
+        miss_cnt = int(alerts_obj.get("actionable_missing_param_ads_count") or 0)
+        noise_cnt = int(alerts_obj.get("noise_unreg_count") or 0)
         untagged_pct = float(alerts_obj.get("untagged_share_pct") or 0.0)
         untagged_alert = bool(alerts_obj.get("untagged_alert"))
         is_partial = bool(alerts_obj.get("partial"))
@@ -1864,6 +1895,8 @@ def get_tech_console_overview(settings: AppSettings, con: sqlite3.Connection) ->
             diag_parts.append("区间单量超5000条已截断(建议按周拉)")
         if unreg_cnt > 0 or miss_cnt > 0 or untagged_alert:
             diag_parts.append(f"漏参报警：未登记{unreg_cnt}条 / 漏参{miss_cnt}条 / 未带参占比{untagged_pct:.1f}%")
+        elif noise_cnt > 0:
+            diag_parts.append(f"已过滤爬虫/0流量噪音{noise_cnt}条")
         elif has_csv and has_vis:
             diag_parts.append("离线报表与进站探针正常")
         elif has_csv:
@@ -1873,7 +1906,13 @@ def get_tech_console_overview(settings: AppSettings, con: sqlite3.Connection) ->
             {
                 "site_id": sid,
                 "site_display_name": _scrub_tech_safe_text(s["site_display_name"]),
+                "current_brand_name": _scrub_tech_safe_text(str(s["current_brand_name"] or "VialCove")),
+                "enforce_exclusive_brand": bool(s["enforce_exclusive_brand"]),
                 "domain": s["active_clean_domain"],
+                "default_age_range": str(s["default_age_range"] or "30-65+"),
+                "has_cloak_enabled": bool(s["has_cloak_enabled"]),
+                "site_status": str(s["site_status"] or "ACTIVE"),
+                "primary_user_id": primary_by_site.get(sid, ""),
                 "bridge_site_key": str(s["bridge_site_key"] or ""),
                 "store_timezone": str(s["store_timezone"] or alerts_obj.get("store_timezone") or ""),
                 "store_api_base_url": base_url,
@@ -1887,6 +1926,7 @@ def get_tech_console_overview(settings: AppSettings, con: sqlite3.Connection) ->
                 "orders_truncated": is_truncated,
                 "unreg_ads_count": unreg_cnt,
                 "missing_param_ads_count": miss_cnt,
+                "noise_unreg_count": noise_cnt,
                 "untagged_share_pct": untagged_pct,
                 "untagged_alert": untagged_alert,
                 "capi_slot": s["capi_primary_slot"] or "-",
@@ -1915,6 +1955,7 @@ def get_tech_console_overview(settings: AppSettings, con: sqlite3.Connection) ->
         },
         "recent_runs": runs,
         "sites_tech_health": site_health,
+        "active_buyers": active_buyers,
         "topology_health": audit_data_topology_health(con),
     }
 

@@ -42,10 +42,10 @@ OBJECTION_CATEGORY_META: dict[str, dict[str, str]] = {
         "pr_copy": "Puerto Rico Island Flat-Rate 5-8 Day Delivery — Zero island surcharges, zero customs hold.",
     },
     "SHIPPING_FEE": {
-        "label_cn": "海岛/偏远附加运费顾虑",
+        "label_cn": "运费与附加费顾虑",
         "hook_tag": "发货速度",
         "selling_point_tag": "价格优势",
-        "default_hook_cn": "明确标注统一平价运费（尤其波多黎各无海岛附加费）与满额减免",
+        "default_hook_cn": "明确标注统一平价运费（波多黎各无额外附加费）与满额减免",
         "us_copy": "Flat-Rate Tracked US Shipping — Transparent checkout totals with zero hidden handling fees.",
         "pr_copy": "Ship Direct to Puerto Rico at Standard Mainland Flat Rate — No extra island shipping surcharge!",
     },
@@ -84,6 +84,58 @@ OBJECTION_CATEGORY_META: dict[str, dict[str, str]] = {
 }
 
 ENTRY_GATEWAY_SKUS = {"NAD100", "GHK50", "BPC10", "LIPOC", "SM10", "TB10"}
+
+# ---- Market-Specific Angle Focus Rules (US: Quality/COA/Lab Report | PR: Price/Low-Barrier/Logistics/Timeliness | Common: FastShip/Stock/Factory) ----
+US_PRIMARY_TOKENS = ("coa", "检验", "检测", "报告", "质量", "质谱", "纯度质量", "批次")
+PR_PRIMARY_TOKENS = ("价格", "低价", "特惠", "海岛", "物流", "时效", "直发", "防热")
+UNIVERSAL_TOKENS = ("发货速度", "现货库存", "源头厂家", "冷链", "售后保障", "纯度")
+
+DEFAULT_MARKET_ARMS: dict[str, list[tuple[str, str, str, str]]] = {
+    "US": [
+        ("COA检验报告", "纯度质量", "CATEGORY", "WHALE_KIT"),
+        ("质量背书", "现货库存", "CATEGORY", "STANDARD_MULTI"),
+        ("源头厂家", "COA检验报告", "CATEGORY", "STANDARD_MULTI"),
+        ("发货速度", "纯度", "CATEGORY", "STANDARD_MULTI"),
+        ("现货库存", "纯度", "CATEGORY", "WHALE_KIT"),
+        ("源头厂家", "售后保障", "CATEGORY", "STANDARD_MULTI"),
+    ],
+    "PR": [
+        ("价格优势", "物流时效", "CATEGORY", "ENTRY_SINGLE"),
+        ("物流时效", "低价门槛", "CATEGORY", "ENTRY_SINGLE"),
+        ("发货速度", "价格优势", "CATEGORY", "STANDARD_MULTI"),
+        ("物流时效", "保温防热", "CATEGORY", "STANDARD_MULTI"),
+        ("现货库存", "价格优势", "CATEGORY", "ENTRY_SINGLE"),
+        ("源头厂家", "低价门槛", "CATEGORY", "STANDARD_MULTI"),
+    ],
+}
+
+
+def compute_market_angle_fit(country_code: str, hook_tag: str, selling_point_tag: str) -> tuple[str, float]:
+    """Classify `(hook_tag, selling_point_tag)` affinity for `country_code`:
+    - US primary: Quality / COA / Lab Report (paired with universal FastShip/Stock/Factory)
+    - PR primary: Price Advantage / Low Barrier / Island Logistics & Timeliness (paired with universal FastShip/Stock/Factory)
+    Returns `(tier, fit_delta)` where tier in `('PRIMARY', 'UNIVERSAL', 'MISMATCH')`.
+    """
+    cc = str(country_code or "US").upper()
+    blob = f"{hook_tag or ''} {selling_point_tag or ''}".lower()
+    has_us_primary = any(t in blob for t in US_PRIMARY_TOKENS)
+    has_pr_primary = any(t in blob for t in PR_PRIMARY_TOKENS)
+    has_pr_price = any(t in blob for t in ("价格", "低价", "特惠"))
+    has_universal = any(t in blob for t in UNIVERSAL_TOKENS)
+
+    if cc == "PR":
+        if has_pr_primary:
+            return "PRIMARY", 0.16
+        if has_us_primary and not has_pr_primary:
+            return "MISMATCH", -0.12
+        return ("UNIVERSAL", 0.04) if has_universal else ("UNIVERSAL", 0.0)
+
+    # US & Tier-1 English markets
+    if has_us_primary and not has_pr_price:
+        return "PRIMARY", 0.16
+    if has_pr_price:
+        return "MISMATCH", -0.16
+    return ("UNIVERSAL", 0.05) if has_universal else ("UNIVERSAL", 0.0)
 
 
 def scrub_voc_pii(text: str | None) -> str:
@@ -226,11 +278,15 @@ def compute_external_and_voc_boosts(con: sqlite3.Connection) -> tuple[dict[tuple
     adlib_raw: dict[tuple[str, str, str], float] = {}
     intel_rows = con.execute(
         """
-        SELECT visual_category, funnel_type, cta, max_running_days, collation_count, seen_ads_count, countries_json
-        FROM intel_creatives
-        WHERE archived = 0
-          AND visual_category != '非多肽噪音已拦截'
-          AND COALESCE(max_running_days, 0) >= 30
+        SELECT ic.visual_category, ic.funnel_type, ic.cta, ic.max_running_days,
+               ic.collation_count, ic.seen_ads_count, ic.countries_json
+        FROM site_adlib_favorites sf
+        JOIN intel_creatives ic ON ic.id = sf.intel_id
+        WHERE ic.archived = 0
+          AND sf.starred = 1
+          AND COALESCE(sf.learning_status, 'NONE') = 'LEARNED'
+          AND ic.visual_category != '非多肽噪音已拦截'
+          AND COALESCE(ic.max_running_days, 0) >= 30
         """
     ).fetchall()
 
@@ -264,7 +320,21 @@ def compute_external_and_voc_boosts(con: sqlite3.Connection) -> tuple[dict[tuple
         target_countries = ["US", "PR"] if ("GLOBAL" in c_list or "ALL" in c_list or not c_list) else [str(c).upper() for c in c_list]
 
         for cc in target_countries:
-            for hk, sp in mapped_pairs:
+            if cc == "PR":
+                if "批发" in vcat:
+                    cc_pairs = [("价格优势", "物流时效"), ("发货速度", "价格优势")]
+                elif "冷链" in vcat or "美仓" in vcat:
+                    cc_pairs = [("物流时效", "保温防热"), ("物流时效", "低价门槛")]
+                else:
+                    cc_pairs = [("价格优势", "物流时效"), ("物流时效", "低价门槛")]
+            else:
+                if "COA" in vcat or "HPLC" in vcat or "源头" in vcat:
+                    cc_pairs = [("COA检验报告", "纯度质量"), ("源头厂家", "COA检验报告")]
+                elif "冷链" in vcat or "美仓" in vcat:
+                    cc_pairs = [("质量背书", "现货库存"), ("发货速度", "纯度")]
+                else:
+                    cc_pairs = [("COA检验报告", "纯度质量"), ("发货速度", "纯度")]
+            for hk, sp in cc_pairs:
                 adlib_raw[(cc, hk, sp)] = adlib_raw.get((cc, hk, sp), 0.0) + longevity_w * 0.04
 
     adlib_boost = {k: round(min(0.25, v), 4) for k, v in adlib_raw.items()}
@@ -452,22 +522,31 @@ def evaluate_creative_runs_for_knowledge_vault(
         # ---- GATE 2: `LEGACY_UNBOUND` One-Way Filter ----
         if attr_mode == "LEGACY_UNBOUND":
             cpa_panel = (panel_sp / paid_n) if paid_n > 0 else None
+            raw_ptxt = str(cv.get("primary_text") or "").strip()
+            is_csv_placeholder_tag = (
+                (not raw_ptxt or raw_ptxt.startswith("(老站历史未绑码计划"))
+                and str(cv.get("hook_tag") or "") == "现货库存"
+                and str(cv.get("selling_point_tag") or "") == "纯度"
+            )
             if paid_n >= 2 and cpa_panel is not None and cpa_panel <= fb_be_cpa:
                 seeded_legacy_winners_cnt += 1
-                _add_to_slot(
-                    cc,
-                    str(cv.get("hook_tag") or "发货速度"),
-                    str(cv.get("selling_point_tag") or "纯度"),
-                    str(cv.get("landing_type") or "CATEGORY"),
-                    sku_tier,
-                    run_w=0.5,
-                    win_w=0.5,
-                    vso_n=vso_n,
-                    paid_n=paid_n,
-                    outlay=real_outlay * 0.5,
-                    acct_m=acct_margin * 0.5,
-                    cash_m=cash_margin * 0.5,
-                )
+                # Do NOT let hardcoded CSV import placeholder ('现货库存' x '纯度' on unbound legacy campaigns like PR B2)
+                # poison country-specific Bayes angle ranking!
+                if not is_csv_placeholder_tag:
+                    _add_to_slot(
+                        cc,
+                        str(cv.get("hook_tag") or "发货速度"),
+                        str(cv.get("selling_point_tag") or "纯度"),
+                        str(cv.get("landing_type") or "CATEGORY"),
+                        sku_tier,
+                        run_w=0.5,
+                        win_w=0.5,
+                        vso_n=vso_n,
+                        paid_n=paid_n,
+                        outlay=real_outlay * 0.5,
+                        acct_m=acct_margin * 0.5,
+                        cash_m=cash_margin * 0.5,
+                    )
                 distilled_cases.append(
                     {
                         "case_id": f"case_leg_win_{cid}",
@@ -484,7 +563,7 @@ def evaluate_creative_runs_for_knowledge_vault(
                         "failure_stage": "NONE",
                         "attribution_mode": "LEGACY_UNBOUND",
                         "title_cn": f"历史验证赢家种子 ({cc} · {cv.get('hook_tag')}+{cv.get('selling_point_tag')})",
-                        "lesson_summary_cn": f"历史实盘跑出 {paid_n} 单（实收单均 CPS ${realized_cps or cpa_panel:.2f} <= 保本线），以 0.5 保守正样本权重注入先验。",
+                        "lesson_summary_cn": f"历史实盘跑出 {paid_n} 单（实收单均 CPS ${realized_cps or cpa_panel:.2f} <= 预警线），以 0.5 保守正样本权重注入先验。",
                         "copy_snippet": str(cv.get("primary_text") or "")[:160],
                         "keyword_tokens_json": json.dumps(_tokenize_keywords(f"{cv.get('hook_tag')} {cv.get('selling_point_tag')} {cv.get('primary_text')}"), ensure_ascii=False),
                     }
@@ -563,6 +642,15 @@ def evaluate_creative_runs_for_knowledge_vault(
         else:
             if panel_sp < 50.0 and paid_n == 0:
                 continue
+            # Cashier Shield Gate: if creative drove >=2 checkouts with 0 paid orders while site cashier pay rate collapsed (<30%),
+            # do NOT mislabel it as a creative `NEGATIVE_PITFALL` — protect creative from payment gateway outages!
+            if vso_n >= 2 and paid_n == 0:
+                gw_r = con.execute(
+                    "SELECT COUNT(*) AS tot, COUNT(CASE WHEN payment_status = 'PAID' THEN 1 END) AS paid FROM unified_orders WHERE site_id = ? AND is_internal_test = 0",
+                    (cv.get("site_id"),),
+                ).fetchone()
+                if gw_r and int(gw_r["tot"] or 0) >= 5 and (int(gw_r["paid"] or 0) / max(1, int(gw_r["tot"] or 1))) < 0.30:
+                    continue
             polarity = "NEGATIVE_PITFALL"
             if ctr_pct < 1.0:
                 f_stage = "FRONTEND_CTR_DEAD"
@@ -626,17 +714,9 @@ def evaluate_creative_runs_for_knowledge_vault(
         else:
             excluded_legacy_zero_cnt += 1
 
-    # Ensure baseline skeleton arms exist for active markets ('US', 'PR') so cold-start 80/20 recommender always has clean arms
-    default_arms = [
-        ("发货速度", "纯度", "CATEGORY", "STANDARD_MULTI"),
-        ("现货库存", "纯度", "CATEGORY", "WHALE_KIT"),
-        ("黑五特惠", "价格优势", "CATEGORY", "WHALE_KIT"),
-        ("源头厂家", "纯度", "CATEGORY", "STANDARD_MULTI"),
-        ("发货速度", "现货库存", "CATEGORY", "ENTRY_SINGLE"),
-        ("源头厂家", "售后保障", "CATEGORY", "STANDARD_MULTI"),
-    ]
+    # Ensure market-differentiated baseline arms exist for active markets ('US', 'PR')
     for cc in ("US", "PR"):
-        for hk, sp_t, lt, st in default_arms:
+        for hk, sp_t, lt, st in DEFAULT_MARKET_ARMS.get(cc, DEFAULT_MARKET_ARMS["US"]):
             slot_stats.setdefault(
                 (cc, hk, sp_t, lt, st),
                 {"runs": 0.0, "wins": 0.0, "vso_cnt": 0, "paid_cnt": 0, "outlay": 0.0, "acct_margin": 0.0, "cash_margin": 0.0},
@@ -752,6 +832,12 @@ def evaluate_creative_runs_for_knowledge_vault(
             acct3 = v["acct_margin"]
             cash3 = v["cash_margin"]
             mu_2_parent = mu_2_map[(hk, sp_t)]
+            if r3 < 0.5:
+                fit_tier, _ = compute_market_angle_fit(cc, hk, sp_t)
+                if fit_tier == "PRIMARY":
+                    mu_2_parent = max(mu_2_parent, 0.38)
+                elif fit_tier == "MISMATCH":
+                    mu_2_parent = min(mu_2_parent, 0.16)
             a_boost3 = adlib_boost_map.get((cc, hk, sp_t), 0.0)
             v_boost3 = voc_boost_map.get((cc, hk, sp_t), voc_boost_map.get((cc, hk, "*"), 0.0))
             alpha_p = kappa * mu_2_parent + w3 + a_boost3 + v_boost3
@@ -1158,7 +1244,7 @@ def submit_voc_quick_tag(
         raise ValueError("请填写客户原话或常见顾虑内容")
 
     local_copy = meta["pr_copy"] if cc == "PR" else meta["us_copy"]
-    hook_cn = meta["default_hook_cn"] + ("（针对波多黎各海岛平价直邮定向强化）" if cc == "PR" else "")
+    hook_cn = meta["default_hook_cn"] + ("（针对波多黎各价格与物流时效定向强化）" if cc == "PR" else "")
     now_iso = utc_now_iso()
 
     cur = con.execute(
@@ -1283,7 +1369,7 @@ def extract_voc_from_chat_batch(
         r_clean = scrub_voc_pii(it.get("winning_rebuttal_text"))
         hits = max(1, int(it.get("hit_count") or 1))
         local_copy = meta["pr_copy"] if cc == "PR" else meta["us_copy"]
-        hook_cn = meta["default_hook_cn"] + ("（波多黎各海岛平价直邮重点回应）" if cc == "PR" else "")
+        hook_cn = meta["default_hook_cn"] + ("（波多黎各价格与物流时效重点回应）" if cc == "PR" else "")
         cur = con.execute(
             """
             INSERT INTO whatsapp_voc_insights (

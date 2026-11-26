@@ -128,7 +128,7 @@ def cleanup_and_seed_clean_playbook_rules(con: sqlite3.Connection) -> dict[str, 
         """
         UPDATE domain_rule_memory
         SET title_cn = 'VialCove 美区与波多黎各流量单价分层规律',
-            rule_text_cn = '美区直购竞价千次展示成本较高，仅直购信号清晰、带纯度检测背书的链接卡能稳定跑赢保本线，含人体功效暗示图片易触发高价风控惩罚；波多黎各流量单价显著更低，适合低成本测款与私域询盘验证。',
+            rule_text_cn = '美区直购竞价千次展示成本较高，仅直购信号清晰、带纯度检测背书的链接卡能稳定跑赢预警线，含人体功效暗示图片易触发高价风控惩罚；波多黎各流量单价显著更低，适合低成本测款与私域询盘验证。',
             gain_metric_cn = '实盘沉淀'
         WHERE rule_code = 'R_VIALCOVE_US_PR_SPLIT'
         """
@@ -161,7 +161,7 @@ def cleanup_and_seed_clean_playbook_rules(con: sqlite3.Connection) -> dict[str, 
                 "R_VIALCOVE_US_PR_SPLIT",
                 "PLAYBOOK",
                 "VialCove 美区与波多黎各流量单价分层规律",
-                "美区直购竞价千次展示成本较高，仅直购信号清晰、带纯度检测背书的链接卡能稳定跑赢保本线，含人体功效暗示图片易触发高价风控惩罚；波多黎各流量单价显著更低，适合低成本测款与私域询盘验证。",
+                "美区直购竞价千次展示成本较高，仅直购信号清晰、带纯度检测背书的链接卡能稳定跑赢预警线，含人体功效暗示图片易触发高价风控惩罚；波多黎各流量单价显著更低，适合低成本测款与私域询盘验证。",
                 "实盘沉淀",
             ),
         ]
@@ -183,6 +183,36 @@ def cleanup_and_seed_clean_playbook_rules(con: sqlite3.Connection) -> dict[str, 
             """
             INSERT INTO system_hyperparams_and_dicts (config_key, config_value_json, description_cn, updated_at)
             VALUES ('playbook_v32_baseline_seeded', 'true', '团队操盘铁律本V3.2干净基线已完成初始化', ?)
+            ON CONFLICT(config_key) DO UPDATE SET config_value_json = 'true', updated_at = excluded.updated_at
+            """,
+            (now,),
+        )
+
+    # 5. Seed permanent No-Installment Iron Law (`R_PLAYBOOK_NO_INSTALLMENT`) idempotently
+    no_inst_marker = con.execute(
+        "SELECT config_value_json FROM system_hyperparams_and_dicts WHERE config_key = 'playbook_no_installment_iron_law_seeded'"
+    ).fetchone()
+    if not (no_inst_marker and str(no_inst_marker["config_value_json"]).strip().lower() in ("true", "1", '"true"')):
+        if not con.execute("SELECT 1 FROM domain_rule_memory WHERE rule_code = 'R_PLAYBOOK_NO_INSTALLMENT'").fetchone():
+            create_domain_rule_proposal(
+                con,
+                rule_code="R_PLAYBOOK_NO_INSTALLMENT",
+                category="PLAYBOOK",
+                title_cn="无分期付款选项铁律（严禁编造 Klarna / Afterpay / 分期结账）",
+                rule_text_cn=(
+                    "我方独立站不提供任何分期付款 / 先买后付（BNPL）选项！所有广告图、主文案、标题、副标题、AI 预检与配套文案、"
+                    "处方单及复盘建议中，严禁出现 Klarna、Afterpay、Affirm、Sezzle、4-Pay / Pay in 4 / 4 pagos、Buy Now Pay Later、"
+                    "分期付款等任何不存在的支付承诺；仅可提我方真实支持的官网直付方式（如信用卡/借记卡、Apple Pay 等）。"
+                ),
+                empirical_n=0,
+                gain_metric_cn="主管亲定",
+                status="ACTIVE",
+            )
+            seeded += 1
+        con.execute(
+            """
+            INSERT INTO system_hyperparams_and_dicts (config_key, config_value_json, description_cn, updated_at)
+            VALUES ('playbook_no_installment_iron_law_seeded', 'true', '团队铁律：无分期付款选项已完成初始化', ?)
             ON CONFLICT(config_key) DO UPDATE SET config_value_json = 'true', updated_at = excluded.updated_at
             """,
             (now,),

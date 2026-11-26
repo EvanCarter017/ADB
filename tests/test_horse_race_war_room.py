@@ -197,9 +197,10 @@ def test_dod_2_cold_start_zero_ctr_weight_clean_visit_cap_and_persona_ranking(hr
         f"{cur_pt},{cur_pt},GH_ABO_1,ad_cb_1,GH_US_ABO_{code_cb}_LinkCard_1121,US,20.00,1000,50,58,0,0\n"
         f"{cur_pt},{cur_pt},GH_ABO_2,ad_b2b_2,GH_US_ABO_{code_b2b}_LinkCard_1121,US,20.00,1000,14,12,0,0\n"
     ).encode("utf-8")
+    assert gh.post("/api/ad-accounts/FS_HR_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_HR_01", "snapshot_kind": "DAILY_CANONICAL"},
         files={"file": ("day1.csv", day1_csv, "text/csv")},
     ).status_code == 200
 
@@ -280,7 +281,7 @@ def test_dod_2_cold_start_zero_ctr_weight_clean_visit_cap_and_persona_ranking(hr
     assert cb_card["b2b_persona_score"] < 25.0
     assert b2b_card["score_personal"] > cb_card["score_personal"] + 15.0
     assert "访客质量好" in b2b_card["verdict_sub_tag"]
-    # Note: `cb_card` had 8 AWS bots scrubbed + 10 hits deduplicated to 5 clean visits on 50 clicks (10% < 75%) -> triggers S-tier Cloak/Bot Sentinel!
+    # Genuine broken-link/bot outage (`cb_card`: 50 clicks >= 15, 0 LPV, 18 raw hits = 36% < 50%, 0 ATC/IC/Paid) triggers `LINK_ANOMALY_HOLD`!
     assert cb_card["verdict_code"] == "LINK_ANOMALY_HOLD"
 
     # Verify Admin-only Tab 2 is empty for Buyer role (`GH`) and accessible to `ADMIN`
@@ -336,7 +337,8 @@ def test_dod_3_promotion_lift_top10_cross_site_phash_and_tech_403(hr_env):
         f"Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Country,Amount spent (USD),Impressions,Link clicks,Landing page views,Checkouts initiated,Purchases\n"
         f"2026-11-20,2026-11-21,GH_ABO_Win,ad_w707,GH_US_ABO_{win_code}_LinkCard_1120,US,60.00,1500,32,29,2,1\n"
     ).encode("utf-8")
-    assert gh.post("/api/csv/upload", data={"site_id": "s0008"}, files={"file": ("w.csv", win_csv, "text/csv")}).status_code == 200
+    assert gh.post("/api/ad-accounts/FS_HR_02/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
+    assert gh.post("/api/csv/upload", data={"site_id": "s0008", "ad_account_id": "FS_HR_02"}, files={"file": ("w.csv", win_csv, "text/csv")}).status_code == 200
     assert gh.post(
         "/api/wa-inquiries/ingest",
         json={"site_id": "s0008", "store_cr_code": win_code, "is_qualified_wholesale": True, "estimated_order_usd": 520.0},
@@ -510,7 +512,9 @@ def test_dod_4_zero_spend_csv_guard_small_sample_dup_warning_and_ai_remix_prescr
     first_p = rx_json["prescriptions"][0]
     assert first_p["site_id"] != "s0008"
     assert first_p["brand_name"] in first_p["image_prompt"]
-    assert first_p["domain"] in first_p["ad_copy"]
+    assert first_p["brand_name"] in first_p["ad_copy"]
+    # Round-2 §2.7: Ad copy MUST NOT expose site domains or URLs
+    assert first_p["domain"] not in first_p["ad_copy"]
 
     # Blacklisted creative must be rejected with HTTP 400
     with closing(sqlite3.connect(tmp_path / "data" / "test_hr.sqlite")) as con2:

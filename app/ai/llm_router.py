@@ -28,6 +28,10 @@ EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PHONE_RE = re.compile(r"(?:\+?\d[\d\-\s().]{8,}\d)")
 VALID_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 
+# Short-lived in-process cooldown for stalled primary models (avoids repeated 20-60s timeout waits)
+_UNHEALTHY_MODEL_UNTIL: dict[str, float] = {}
+_TRANSIENT_MODEL_COOLDOWN_SEC = 180.0
+
 
 def is_openai_reasoning_model(model_name: str) -> bool:
     m = (model_name or "").strip().lower()
@@ -127,17 +131,17 @@ def _parse_json_safely(raw_text: str) -> dict[str, Any] | None:
 
 
 def _normalize_image_for_vision(image_bytes: bytes, fallback_mime: str = "image/jpeg") -> tuple[str, str]:
-    """Ensure image is clean RGB JPEG/PNG <= 1536px for sharp vial-label OCR without oversized base64."""
+    """Ensure image is clean RGB JPEG/PNG <= 1536px and compact (<450KB) for sharp vial-label OCR without slow multi-MB uploads."""
     try:
         from PIL import Image
 
         with Image.open(io.BytesIO(image_bytes)) as im:
             w, h = im.size
-            if max(w, h) > 1536 or im.mode not in ("RGB", "RGBA"):
+            if max(w, h) > 1536 or im.mode not in ("RGB", "RGBA") or len(image_bytes) > 450_000:
                 rgb = im.convert("RGB")
                 rgb.thumbnail((1536, 1536))
                 buf = io.BytesIO()
-                rgb.save(buf, format="JPEG", quality=90)
+                rgb.save(buf, format="JPEG", quality=88)
                 return base64.b64encode(buf.getvalue()).decode("ascii"), "image/jpeg"
             fmt = (im.format or "").upper()
             mime = "image/png" if fmt == "PNG" else ("image/webp" if fmt == "WEBP" else "image/jpeg")
@@ -150,6 +154,7 @@ class LLMRouter:
     def __init__(self, settings: AppSettings):
         self.settings = settings
         self.last_error: str = ""
+        self.last_model_used: str = ""
 
     def load_config(self) -> dict[str, Any]:
         default_provider = self.settings.llm_provider
@@ -167,6 +172,7 @@ class LLMRouter:
             "model": default_model,
             "pro_model": default_pro,
             "fast_model": default_fast,         # non-thinking fast model for instant pre-generation & rapid Q&A
+            "image_model": self.settings.gemini_image_model or "gemini-2.5-flash-image",
             "base_url": default_base,
             "temperature": 1.0 if (
                 (default_provider == "openai_compatible" and is_openai_reasoning_model(default_model))
@@ -186,7 +192,7 @@ class LLMRouter:
             try:
                 saved = json.loads(cfg_file.read_text(encoding="utf-8"))
                 if isinstance(saved, dict):
-                    for k in ("api_key", "model", "pro_model", "fast_model", "base_url", "reasoning_effort", "pro_reasoning_effort", "image_detail", "updated_at"):
+                    for k in ("api_key", "model", "pro_model", "fast_model", "image_model", "base_url", "reasoning_effort", "pro_reasoning_effort", "image_detail", "updated_at"):
                         if k in saved and saved[k] is not None and str(saved[k]).strip() != "":
                             cfg[k] = str(saved[k]).strip()
                     for fk in ("temperature",):
@@ -230,7 +236,7 @@ class LLMRouter:
                     if cur["provider"] == "openai_compatible"
                     else "https://generativelanguage.googleapis.com"
                 )
-        for k in ("model", "pro_model", "fast_model", "base_url"):
+        for k in ("model", "pro_model", "fast_model", "image_model", "base_url"):
             if updates.get(k) and str(updates[k]).strip():
                 cur[k] = str(updates[k]).strip().rstrip("/")
         if cur["provider"] == "gemini_native" and "api.openai.com" in cur.get("base_url", ""):
@@ -296,6 +302,7 @@ class LLMRouter:
             "model": c["model"],
             "pro_model": c["pro_model"],
             "fast_model": c["fast_model"],
+            "image_model": c.get("image_model") or self.settings.gemini_image_model or "gemini-2.5-flash-image",
             "is_reasoning_model": is_reasoning,
             "reasoning_effort": c["reasoning_effort"],
             "pro_reasoning_effort": c["pro_reasoning_effort"],
@@ -459,8 +466,23 @@ class LLMRouter:
         use_pro: bool = False,
         reasoning_effort: str | None = None,
         temperature: float | None = None,
+        timeout_sec: float | None = None,
     ) -> str | None:
-        model_name = _clean_gemini_model_name(cfg["pro_model"] if use_pro else cfg["model"])
+        primary_model = _clean_gemini_model_name(cfg["pro_model"] if use_pro else cfg["model"])
+        fast_fallback = _clean_gemini_model_name(str(cfg.get("fast_model") or ""))
+        now_mono = time.monotonic()
+        primary_cooling = bool(
+            fast_fallback
+            and fast_fallback != primary_model
+            and _UNHEALTHY_MODEL_UNTIL.get(primary_model, 0.0) > now_mono
+        )
+        if primary_cooling:
+            candidate_models = [fast_fallback, primary_model]
+        else:
+            candidate_models = [primary_model]
+            if fast_fallback and fast_fallback != primary_model:
+                candidate_models.append(fast_fallback)
+
         parts: list[dict[str, Any]] = [{"text": scrub_pii_text(user_prompt)}]
         if image_bytes:
             b64, norm_mime = _normalize_image_for_vision(image_bytes, fallback_mime=mime_type)
@@ -475,39 +497,55 @@ class LLMRouter:
         base_url = cfg["base_url"].rstrip("/")
         if "api.openai.com" in base_url:
             base_url = "https://generativelanguage.googleapis.com"
-        url = f"{base_url}/v1beta/models/{model_name}:generateContent"
         max_out_toks = max(2048, min(32768, int(cfg.get("max_completion_tokens") or 8192)))
-        gen_cfg: dict[str, Any] = {
-            "temperature": float(temperature if temperature is not None else cfg.get("temperature", 1.0)),
-            "maxOutputTokens": max_out_toks,
-        }
         eff_effort = (reasoning_effort or (cfg["pro_reasoning_effort"] if use_pro else cfg["reasoning_effort"]) or "medium").lower()
-        t_cfg = _build_gemini_thinking_config(model_name, eff_effort)
-        if t_cfg is not None:
-            gen_cfg["thinkingConfig"] = t_cfg
-        if expect_json:
-            gen_cfg["responseMimeType"] = "application/json"
-        payload: dict[str, Any] = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
-        if system_prompt:
-            payload["systemInstruction"] = {"parts": [{"text": scrub_pii_text(system_prompt)}]}
-        timeout = float(cfg.get("timeout_sec") or 75.0)
-        try:
-            r = httpx.post(url, params={"key": cfg["api_key"]}, json=payload, timeout=timeout)
-            if r.status_code == 400 and "thinkingConfig" in gen_cfg:
-                fallback_gen = {k: v for k, v in gen_cfg.items() if k != "thinkingConfig"}
-                fallback_payload = {**payload, "generationConfig": fallback_gen}
-                r = httpx.post(url, params={"key": cfg["api_key"]}, json=fallback_payload, timeout=timeout)
-            r.raise_for_status()
-            data = r.json()
-            self.last_error = ""
-            cand_parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-            non_thought = [p["text"] for p in cand_parts if isinstance(p, dict) and "text" in p and not p.get("thought")]
-            if non_thought:
-                return "\n".join(non_thought)
-            return str(cand_parts[-1].get("text") or "") if cand_parts else ""
-        except Exception as exc:
-            self.last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
-            return None
+        inst_timeout = getattr(self, "_interactive_timeout_sec", None)
+        base_timeout = float(timeout_sec if timeout_sec is not None else (inst_timeout if inst_timeout is not None else (cfg.get("timeout_sec") or 75.0)))
+        headers = {"x-goog-api-key": cfg["api_key"], "Content-Type": "application/json"}
+
+        for attempt_idx, model_name in enumerate(candidate_models):
+            url = f"{base_url}/v1beta/models/{model_name}:generateContent"
+            gen_cfg: dict[str, Any] = {
+                "temperature": float(temperature if temperature is not None else cfg.get("temperature", 1.0)),
+                "maxOutputTokens": max_out_toks,
+            }
+            use_low_effort = (attempt_idx > 0) or (primary_cooling and model_name == fast_fallback)
+            t_cfg = _build_gemini_thinking_config(model_name, "low" if use_low_effort else eff_effort)
+            if t_cfg is not None:
+                gen_cfg["thinkingConfig"] = t_cfg
+            if expect_json:
+                gen_cfg["responseMimeType"] = "application/json"
+            payload: dict[str, Any] = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
+            if system_prompt:
+                payload["systemInstruction"] = {"parts": [{"text": scrub_pii_text(system_prompt)}]}
+            req_timeout = base_timeout if attempt_idx == 0 else max(30.0, base_timeout)
+            try:
+                r = httpx.post(url, headers=headers, json=payload, timeout=req_timeout)
+                if r.status_code == 400 and "thinkingConfig" in gen_cfg:
+                    fallback_gen = {k: v for k, v in gen_cfg.items() if k != "thinkingConfig"}
+                    fallback_payload = {**payload, "generationConfig": fallback_gen}
+                    r = httpx.post(url, headers=headers, json=fallback_payload, timeout=req_timeout)
+                r.raise_for_status()
+                data = r.json()
+                self.last_error = ""
+                self.last_model_used = model_name
+                _UNHEALTHY_MODEL_UNTIL.pop(model_name, None)
+                cand_parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                non_thought = [p["text"] for p in cand_parts if isinstance(p, dict) and "text" in p and not p.get("thought")]
+                if non_thought:
+                    return "\n".join(non_thought)
+                return str(cand_parts[-1].get("text") or "") if cand_parts else ""
+            except Exception as exc:
+                self.last_error = f"{type(exc).__name__}({model_name}): {str(exc)[:220]}"
+                is_transient = isinstance(exc, (httpx.TimeoutException, httpx.ConnectError)) or (
+                    isinstance(exc, httpx.HTTPStatusError) and exc.response is not None and exc.response.status_code in (429, 500, 502, 503, 504)
+                )
+                if is_transient and model_name == primary_model and fast_fallback and fast_fallback != primary_model:
+                    _UNHEALTHY_MODEL_UNTIL[primary_model] = time.monotonic() + _TRANSIENT_MODEL_COOLDOWN_SEC
+                if attempt_idx + 1 < len(candidate_models) and is_transient:
+                    continue
+                return None
+        return None
 
     def generate_json(
         self,
@@ -519,6 +557,7 @@ class LLMRouter:
         use_pro: bool = False,
         reasoning_effort: str | None = None,
         temperature: float | None = None,
+        timeout_sec: float | None = None,
     ) -> dict[str, Any] | None:
         cfg = self.load_config()
         if not cfg.get("enabled") or not cfg.get("api_key"):
@@ -546,6 +585,7 @@ class LLMRouter:
                 use_pro=use_pro,
                 reasoning_effort=reasoning_effort,
                 temperature=temperature,
+                timeout_sec=timeout_sec,
             )
         return _parse_json_safely(raw or "") if raw else None
 
@@ -652,11 +692,13 @@ class LLMRouter:
                 use_fast=use_fast,
             )
             yielded = False
+            gem_headers = {"x-goog-api-key": cfg["api_key"], "Content-Type": "application/json"}
             try:
                 with httpx.stream(
                     "POST",
                     url,
-                    params={"key": cfg["api_key"], "alt": "sse"},
+                    headers=gem_headers,
+                    params={"alt": "sse"},
                     json=payload,
                     timeout=float(cfg.get("timeout_sec") or 110.0),
                 ) as r:
@@ -668,7 +710,8 @@ class LLMRouter:
                         with httpx.stream(
                             "POST",
                             url,
-                            params={"key": cfg["api_key"], "alt": "sse"},
+                            headers=gem_headers,
+                            params={"alt": "sse"},
                             json=fb_payload,
                             timeout=float(cfg.get("timeout_sec") or 110.0),
                         ) as r2:
@@ -797,15 +840,16 @@ class LLMRouter:
                 history=history,
                 use_fast=use_fast,
             )
+            gem_headers = {"x-goog-api-key": cfg["api_key"], "Content-Type": "application/json"}
             try:
                 async with httpx.AsyncClient(timeout=float(cfg.get("timeout_sec") or 75.0)) as client:
-                    async with client.stream("POST", url, params={"key": cfg["api_key"], "alt": "sse"}, json=payload) as r:
+                    async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=payload) as r:
                         if r.status_code != 200 and "thinkingConfig" in payload.get("generationConfig", {}):
                             fb_payload = {
                                 **payload,
                                 "generationConfig": {k: v for k, v in payload["generationConfig"].items() if k != "thinkingConfig"},
                             }
-                            async with client.stream("POST", url, params={"key": cfg["api_key"], "alt": "sse"}, json=fb_payload) as r2:
+                            async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=fb_payload) as r2:
                                 if r2.status_code != 200:
                                     return
                                 async for line in r2.aiter_lines():
@@ -949,4 +993,22 @@ class LLMRouter:
             ),
             "latency_ms": ms,
             "reply": parsed.get("msg") or "连通正常",
+        }
+
+    def generate_image_nano_banana(
+        self,
+        prompt: str,
+        *,
+        reference_image_bytes: bytes | None = None,
+        reference_mime: str = "image/png",
+        model_override: str | None = None,
+        output_subdir: str = "nano_banana",
+    ) -> dict[str, Any]:
+        """RETIRED (V4 Round-2 §2.6): In-app AI image generation has been permanently removed.
+        Only plain-text image edit prompts are generated for external copy & use.
+        """
+        return {
+            "ok": False,
+            "retired": True,
+            "error": "站内 AI 生图功能已下线（仅保留纯文本改图提示词复制功能）",
         }
