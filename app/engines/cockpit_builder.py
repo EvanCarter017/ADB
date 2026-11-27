@@ -5,12 +5,20 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 from typing import Any
 
-from ..ai.periodic_reporter import list_periodic_reports
+from ..ai.periodic_reporter import build_report_generation_heatmap, list_periodic_reports
 from ..config.dynamic_registry import DynamicRegistry
-from ..utils.tz_clock import get_dual_clock_status, pt_date_range, pt_month_bounds, pt_week_bounds, today_pt_str
+from ..utils.tz_clock import (
+    expand_store_daily_end_date,
+    get_dual_clock_status,
+    pt_date_range,
+    pt_month_bounds,
+    pt_week_bounds,
+    today_pt_str,
+)
 from .evidence_builder import (
     build_cited_ads,
     build_cited_orders,
@@ -147,11 +155,178 @@ METRICS_14D_TOOLTIPS: dict[str, dict[str, str]] = {
 }
 
 
+def _empty_bridge_funnel_bucket() -> dict[str, Any]:
+    return {
+        "visitors": 0,
+        "valid_visitors": 0,
+        "view_content": 0,
+        "add_to_cart": 0,
+        "checkout": 0,
+        "add_address": 0,
+        "add_shipping": 0,
+        "add_payment_info": 0,
+        "cashier": 0,
+        "orders": 0,
+        "events": {
+            "view_content": 0,
+            "add_to_cart": 0,
+            "checkout": 0,
+            "add_address": 0,
+            "add_shipping": 0,
+            "add_payment_info": 0,
+            "cashier": 0,
+            "orders": 0,
+        },
+    }
+
+
+def _add_funnel_dict(dst: dict[str, Any], src: dict[str, Any]) -> None:
+    if not isinstance(src, dict):
+        return
+    for k in (
+        "visitors",
+        "valid_visitors",
+        "view_content",
+        "add_to_cart",
+        "checkout",
+        "add_address",
+        "add_shipping",
+        "add_payment_info",
+        "cashier",
+        "orders",
+    ):
+        dst[k] = int(dst.get(k) or 0) + max(0, int(src.get(k) or 0))
+    raw_ev = src.get("events")
+    if isinstance(raw_ev, dict):
+        ev_dst = dst.setdefault("events", {})
+        for ek in ("view_content", "add_to_cart", "checkout", "add_address", "add_shipping", "add_payment_info", "cashier", "orders"):
+            ev_dst[ek] = int(ev_dst.get(ek) or 0) + max(0, int(raw_ev.get(ek) or 0))
+
+
+def _aggregate_store_bridge_funnel_window(
+    con: Any,
+    site_ids: list[str],
+    start_pt: str,
+    end_pt: str,
+) -> dict[str, Any]:
+    """Aggregate 0.34.17 8-step funnel counts (`ad_total` & `store_total`) for `[start_pt, end_pt]`
+    from `sites.store_funnel_snapshot_json.daily_totals_by_day`, falling back to `creatives_vault.store_daily_truth_json`.
+    """
+    ad_total = _empty_bridge_funnel_bucket()
+    store_total = _empty_bridge_funnel_bucket()
+    applied_tzs: list[str] = []
+    has_data = False
+    if not site_ids:
+        return {"has_data": False, "applied_timezone": None, "ad_total": ad_total, "store_total": store_total}
+
+    ph = ",".join("?" * len(site_ids))
+    site_rows = con.execute(
+        f"SELECT site_id, store_timezone, store_funnel_snapshot_json FROM sites WHERE site_id IN ({ph})",
+        site_ids,
+    ).fetchall()
+    fallback_site_ids: list[str] = []
+    for sr in site_rows:
+        sid = sr["site_id"]
+        site_matched = False
+        if sr["store_funnel_snapshot_json"]:
+            try:
+                snap = json.loads(sr["store_funnel_snapshot_json"])
+            except ValueError:
+                snap = {}
+            if isinstance(snap, dict):
+                snap_tz = str(snap.get("applied_timezone") or snap.get("store_timezone") or sr["store_timezone"] or "").strip()
+                if snap_tz and snap_tz not in applied_tzs:
+                    applied_tzs.append(snap_tz)
+                eff_end = expand_store_daily_end_date(end_pt, snap_tz) or end_pt
+                d_by_day = snap.get("daily_totals_by_day")
+                if isinstance(d_by_day, dict):
+                    for dk, dv in d_by_day.items():
+                        if not isinstance(dv, dict):
+                            continue
+                        d_norm = str(dk)[:10]
+                        if d_norm < start_pt or d_norm > eff_end:
+                            continue
+                        site_matched = True
+                        has_data = True
+                        _add_funnel_dict(ad_total, dv.get("total") or {})
+                        _add_funnel_dict(store_total, dv.get("store_total") or dv.get("total") or {})
+        if not site_matched:
+            fallback_site_ids.append(sid)
+
+    if fallback_site_ids:
+        f_ph = ",".join("?" * len(fallback_site_ids))
+        cv_rows = con.execute(
+            f"""
+            SELECT cv.store_daily_truth_json, s.store_timezone
+            FROM creatives_vault cv
+            LEFT JOIN sites s ON s.site_id = cv.site_id
+            WHERE cv.site_id IN ({f_ph})
+              AND cv.store_daily_truth_json IS NOT NULL
+              AND cv.lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')
+            """,
+            fallback_site_ids,
+        ).fetchall()
+        for r in cv_rows:
+            try:
+                dmap = json.loads(r["store_daily_truth_json"])
+            except ValueError:
+                continue
+            if not isinstance(dmap, dict):
+                continue
+            meta_tz = str(dmap.get("_meta_tz") or "").strip()
+            if not meta_tz:
+                for dm_p in dmap.values():
+                    if isinstance(dm_p, dict) and dm_p.get("_tz"):
+                        meta_tz = str(dm_p.get("_tz")).strip()
+                        break
+            eff_end = expand_store_daily_end_date(end_pt, meta_tz or r["store_timezone"]) or end_pt
+            for dk, dm in dmap.items():
+                if not isinstance(dm, dict):
+                    continue
+                d_norm = str(dk)[:10]
+                if d_norm < start_pt or d_norm > eff_end:
+                    continue
+                has_data = True
+                _add_funnel_dict(ad_total, dm)
+                _add_funnel_dict(store_total, dm)
+
+    return {
+        "has_data": has_data,
+        "applied_timezone": applied_tzs[0] if applied_tzs else None,
+        "ad_total": ad_total,
+        "store_total": store_total,
+    }
+
+
+def _summarize_unpaid_failure_reasons(unpaid_orders: list[dict[str, Any]]) -> str:
+    if not unpaid_orders:
+        return ""
+    reason_labels = {
+        "gateway_reported_failure": "通道拒付/报错",
+        "order_marked_failed": "订单标为失败",
+        "payment_result_unknown": "待付结果未知",
+    }
+    status_labels = {
+        "CANCELLED": "用户取消",
+        "FAILED": "支付失败",
+        "UNPAID_CHECKOUT": "未付离开",
+    }
+    counts: dict[str, int] = {}
+    for o in unpaid_orders:
+        fr = str(o.get("failure_reason") or "").strip()
+        sn = str(o.get("payment_status_norm") or o.get("payment_status") or "").strip().upper()
+        lbl = reason_labels.get(fr) or status_labels.get(sn) or "未付款"
+        counts[lbl] = counts.get(lbl, 0) + 1
+    parts = [f"{k} {v}" for k, v in sorted(counts.items(), key=lambda x: -x[1])[:3]]
+    return f"未付 {len(unpaid_orders)} 单（{' · '.join(parts)}）"
+
+
 def _aggregate_14d_ad_metrics(
     ads_rows: list[dict[str, Any]],
     paid_orders: list[dict[str, Any]],
     *,
     warning_line_cpa: float,
+    bridge_funnel: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Aggregate canonical ad rows + storefront paid orders into the 14 standard ad metrics + drill-down rows.
     Strictly zero COGS / net profit fields so BUYER payloads remain 100% cost-confidential.
@@ -272,12 +447,46 @@ def _aggregate_14d_ad_metrics(
             f"页面加载率：{f'{lpv_load_pct:.1f}%' if lpv_load_pct is not None else '—'}",
             is_alert=bool(lpv_load_pct is not None and tot_out_clicks >= 15 and lpv_load_pct < 65.0),
         ),
-        _m("adds_to_cart", f"{tot_atc:,}", tot_atc, "新图文首单前核心早期信号"),
+        _m(
+            "adds_to_cart",
+            f"{tot_atc:,}",
+            tot_atc,
+            (
+                (
+                    f"独立站实测：{int((bridge_funnel or {}).get('ad_total', {}).get('add_to_cart') or 0)} 人加购"
+                    + (
+                        f"（{int(((bridge_funnel or {}).get('ad_total', {}).get('events') or {}).get('add_to_cart') or 0)} 次）"
+                        if int(((bridge_funnel or {}).get("ad_total", {}).get("events") or {}).get("add_to_cart") or 0)
+                        > int((bridge_funnel or {}).get("ad_total", {}).get("add_to_cart") or 0)
+                        else ""
+                    )
+                )
+                if (bridge_funnel and bridge_funnel.get("has_data") and int(bridge_funnel.get("ad_total", {}).get("add_to_cart") or 0) > 0)
+                else "新图文首单前核心早期信号"
+            ),
+        ),
         _m(
             "checkouts_initiated",
             f"{tot_ic:,}",
             tot_ic,
-            f"ATC→IC {f'{atc_to_ic_pct:.1f}%' if atc_to_ic_pct is not None else '—'} · IC→买单 {f'{ic_to_pur_pct:.1f}%' if ic_to_pur_pct is not None else '—'}",
+            (
+                (
+                    f"独立站进结账：{int((bridge_funnel or {}).get('ad_total', {}).get('checkout') or 0)} 人"
+                    + (
+                        f"（{int(((bridge_funnel or {}).get('ad_total', {}).get('events') or {}).get('checkout') or 0)} 次）"
+                        if int(((bridge_funnel or {}).get("ad_total", {}).get("events") or {}).get("checkout") or 0)
+                        > int((bridge_funnel or {}).get("ad_total", {}).get("checkout") or 0)
+                        else ""
+                    )
+                    + (
+                        " · 面板仅计入收银台"
+                        if tot_ic == 0
+                        else f" · IC→买单 {f'{ic_to_pur_pct:.1f}%' if ic_to_pur_pct is not None else '—'}"
+                    )
+                )
+                if (bridge_funnel and bridge_funnel.get("has_data") and int(bridge_funnel.get("ad_total", {}).get("checkout") or 0) > 0)
+                else f"ATC→IC {f'{atc_to_ic_pct:.1f}%' if atc_to_ic_pct is not None else '—'} · IC→买单 {f'{ic_to_pur_pct:.1f}%' if ic_to_pur_pct is not None else '—'}"
+            ),
         ),
         _m("outbound_clicks", f"{tot_out_clicks:,}", tot_out_clicks, "剔除站内互动水分的跳出点击"),
         _m(
@@ -477,10 +686,12 @@ def build_cockpit_period_board(
             ).fetchall()
         ]
 
+    pb_bridge_funnel = _aggregate_store_bridge_funnel_window(con, site_ids, start_pt, end_pt)
     metrics_14d, drill_rows, summary = _aggregate_14d_ad_metrics(
         ads_rows,
         paid_orders,
         warning_line_cpa=warning_line_cpa,
+        bridge_funnel=pb_bridge_funnel,
     )
     period_labels = {
         "daily": "每日看板",
@@ -563,7 +774,8 @@ def build_buyer_cockpit(
         o_rows = con.execute(
             f"""
             SELECT order_id, site_id, user_id_at_time, attributed_cr_id, customer_hash,
-                   country_code, payment_status, gross_paid_usd, settlement_date_pt, created_at_gmt
+                   country_code, payment_status, payment_status_norm, failure_reason, payment_attempts,
+                   gross_paid_usd, settlement_date_pt, created_at_gmt
             FROM unified_orders
             WHERE is_internal_test = 0
               AND (user_id_at_time = ? OR site_id IN ({ph}))
@@ -575,6 +787,7 @@ def build_buyer_cockpit(
         return [dict(r) for r in a_rows], [dict(r) for r in o_rows]
 
     ads_rows, ord_rows = _query_ads_orders(start_pt, end_pt)
+    bridge_funnel = _aggregate_store_bridge_funnel_window(con, site_ids, start_pt, end_pt)
 
     total_spend = round(sum(float(a["spend_usd"] or 0.0) for a in ads_rows), 2)
     total_impr = sum(int(a["impressions"] or 0) for a in ads_rows)
@@ -585,11 +798,16 @@ def build_buyer_cockpit(
 
     paid_orders = [o for o in ord_rows if o["payment_status"] == "PAID"]
     unpaid_checkouts = [o for o in ord_rows if o["payment_status"] != "PAID"]
+    unpaid_failure_summary_cn = _summarize_unpaid_failure_reasons(unpaid_checkouts)
     paid_n = len(paid_orders)
     gross_sales_usd = round(sum(float(o.get("gross_paid_usd") or 0.0) for o in paid_orders), 2)
     gross_roi = round(gross_sales_usd / total_spend, 2) if total_spend > 0.0 else None
     panel_roas = round(ad_attr_rev_usd / total_spend, 2) if (total_spend > 0.0 and ad_attr_rev_usd > 0.0) else None
-    uniq_checkout_users = len({o["customer_hash"] for o in ord_rows})
+    order_checkout_users = len({o["customer_hash"] for o in ord_rows})
+    bridge_ad_tot = bridge_funnel["ad_total"]
+    bridge_store_tot = bridge_funnel["store_total"]
+    bridge_chk_users = int(bridge_ad_tot.get("checkout") or 0)
+    uniq_checkout_users = max(order_checkout_users, bridge_chk_users)
     unpaid_uniq_users = len({o["customer_hash"] for o in unpaid_checkouts} - {o["customer_hash"] for o in paid_orders})
 
     wa_leads = 0
@@ -794,6 +1012,20 @@ def build_buyer_cockpit(
             chk_bar_pct = 0
             chk_tip = "当前区间尚无有效进站人数"
 
+    chk_detail_parts: list[str] = []
+    if bridge_funnel.get("has_data") and (
+        bridge_chk_users > 0
+        or int(bridge_ad_tot.get("add_address") or 0) > 0
+        or int(bridge_ad_tot.get("cashier") or 0) > 0
+    ):
+        chk_detail_parts.append(
+            f"站端细步：填地址 {int(bridge_ad_tot.get('add_address') or 0)} → 选物流 {int(bridge_ad_tot.get('add_shipping') or 0)} → 选支付 {int(bridge_ad_tot.get('add_payment_info') or 0)} → 收银台 {int(bridge_ad_tot.get('cashier') or 0)}"
+        )
+        store_chk_all = int(bridge_store_tot.get("checkout") or 0)
+        if store_chk_all > bridge_chk_users:
+            chk_detail_parts.append(f"全站含自然/直接共 {store_chk_all} 人进结账")
+    chk_detail_cn = " · ".join(chk_detail_parts)
+
     four_step_funnel = [
         {
             "step_key": "clicks",
@@ -808,6 +1040,7 @@ def build_buyer_cockpit(
                 if not has_traffic
                 else ("点广告的人偏少，建议换更吸睛的新图" if weakest_key == "clicks" else "图片吸引力正常")
             ),
+            "detail_cn": "",
         },
         {
             "step_key": "visits",
@@ -818,6 +1051,11 @@ def build_buyer_cockpit(
             "bar_pct": visits_bar_pct,
             "is_weakest": weakest_key == "visits",
             "tip_cn": visits_tip,
+            "detail_cn": (
+                f"独立站实测看品 {int(bridge_ad_tot.get('view_content') or 0)} 人 · 加购 {int(bridge_ad_tot.get('add_to_cart') or 0)} 人"
+                if (bridge_funnel.get("has_data") and (int(bridge_ad_tot.get("view_content") or 0) > 0 or int(bridge_ad_tot.get("add_to_cart") or 0) > 0))
+                else ""
+            ),
         },
         {
             "step_key": "checkouts",
@@ -828,6 +1066,7 @@ def build_buyer_cockpit(
             "bar_pct": chk_bar_pct,
             "is_weakest": weakest_key == "checkouts",
             "tip_cn": chk_tip,
+            "detail_cn": chk_detail_cn,
         },
         {
             "step_key": "paid",
@@ -842,6 +1081,7 @@ def build_buyer_cockpit(
                 if chk_denom == 0
                 else ("填单了但没付成，先排查网站收款是否正常" if weakest_key == "paid" else "收款付款正常")
             ),
+            "detail_cn": unpaid_failure_summary_cn,
         },
     ]
 
@@ -868,6 +1108,10 @@ def build_buyer_cockpit(
                 "reporting_tz": ad["reporting_tz"],
                 "is_legacy_plus8": ad["is_legacy_plus8_tz"],
                 "spend_usd": ad["spend_usd"],
+                "creative_spend_usd": ad.get("creative_spend_usd", ad["spend_usd"]),
+                "ad_row_spend_usd": ad.get("ad_row_spend_usd", ad["spend_usd"]),
+                "hours_elapsed": ad.get("hours_elapsed"),
+                "hours_left_48h": ad.get("hours_left_48h"),
                 "qualified_intent_cnt": ad["qualified_intent_cnt"],
                 "checkout_users": ad["qualified_intent_cnt"],
                 "paid_orders": ad["paid_orders_cnt"],
@@ -885,9 +1129,10 @@ def build_buyer_cockpit(
             }
         )
 
-    r_daily = list_periodic_reports(con, user_id=target_user_id, report_type="DAILY", viewer_role=viewer_role, limit=5)
-    r_weekly = list_periodic_reports(con, user_id=target_user_id, report_type="WEEKLY", viewer_role=viewer_role, limit=4)
-    r_monthly = list_periodic_reports(con, user_id=target_user_id, report_type="MONTHLY", viewer_role=viewer_role, limit=3)
+    r_daily = list_periodic_reports(con, user_id=target_user_id, report_type="DAILY", viewer_role=viewer_role, limit=30)
+    r_weekly = list_periodic_reports(con, user_id=target_user_id, report_type="WEEKLY", viewer_role=viewer_role, limit=16)
+    r_monthly = list_periodic_reports(con, user_id=target_user_id, report_type="MONTHLY", viewer_role=viewer_role, limit=12)
+    r_heatmap = build_report_generation_heatmap(con, user_id=target_user_id, days=112)
 
     # Hydrate current user's AI content feedback map (`target_type::target_ref_id` -> {rating, comment_text})
     fb_rows = con.execute(
@@ -907,6 +1152,7 @@ def build_buyer_cockpit(
         ads_rows,
         paid_orders,
         warning_line_cpa=be_cpa,
+        bridge_funnel=bridge_funnel,
     )
 
     return {
@@ -944,6 +1190,8 @@ def build_buyer_cockpit(
             "points": trend_series,
         },
         "four_step_funnel": four_step_funnel,
+        "store_funnel_bridge": bridge_funnel,
+        "unpaid_failure_summary_cn": unpaid_failure_summary_cn,
         "probe_funnel_averages": ueval["war_room"].get("probe_funnel_averages"),
         "country_market_watermarks": ueval["war_room"].get("country_market_watermarks"),
         "period_board": {
@@ -972,6 +1220,7 @@ def build_buyer_cockpit(
             "daily": r_daily,
             "weekly": r_weekly,
             "monthly": r_monthly,
+            "heatmap": r_heatmap,
         },
         "feedback_map": feedback_map,
     }
@@ -1221,6 +1470,14 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
         for it in lb["items"][:12]
     ]
 
+    admin_14d_board = build_admin_14d_board(
+        reg,
+        start_pt=start_pt,
+        end_pt=clock["pt_date"],
+        window_label_cn=f"近 {d_cnt} 天",
+        sites=sites,
+    )
+
     return {
         "days": d_cnt,
         "window_pt": f"{start_pt} ~ {clock['pt_date']}",
@@ -1230,9 +1487,258 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
         "dead_account_resurrections": ueval.get("dead_account_resurrections") or [],
         "breakeven_us_usd": be_us,
         "top3_must_do": top3_must_do,
+        "admin_14d_board": admin_14d_board,
         "chart1_daily_trend": chart1_daily_trend,
         "chart2_site_cpa": chart2_site_cpa,
         "chart3_funnel_waterfall": chart3_funnel,
         "chart4_sku_quadrant": chart4_sku_bubbles,
         "chart5_creative_concentration": chart5_creative_dist,
+    }
+
+
+def build_admin_14d_board(
+    reg: DynamicRegistry,
+    *,
+    start_pt: str | None = None,
+    end_pt: str | None = None,
+    range_key: str | None = None,
+    window_label_cn: str | None = None,
+    sites: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build the Admin Overview 14-dim standard ad metrics board:
+    - `per_site`: exact same 14-dim board each buyer sees on their personal cockpit, keyed by `site_id`.
+    - `all_aggregate`: team-wide sum across all active sites.
+    - `all_average`: volume metrics divided by `active_data_sites_cnt` (active sites with real ad delivery or paid
+      orders in the window), while rate/ratio metrics (CPA, ROAS, CTR, CPC, CPM, Frequency, LPV%) keep true weighted ratios.
+    """
+    con = reg.con
+    clock = get_dual_clock_status()
+    if not start_pt or not end_pt:
+        rk_in = str(range_key or "14d").strip().lower()
+        today_s = clock["pt_date"]
+        today_d = date.fromisoformat(today_s)
+        if rk_in in ("today", "today_pt", "1d", "daily"):
+            start_pt, end_pt = today_s, today_s
+            window_label_cn = window_label_cn or "今日（美西）"
+        elif rk_in in ("yesterday", "yesterday_pt", "yday"):
+            y_s = (today_d - timedelta(days=1)).isoformat()
+            start_pt, end_pt = y_s, y_s
+            window_label_cn = window_label_cn or "昨日（美西）"
+        elif rk_in in ("7d", "7d_pt"):
+            start_pt, end_pt = (today_d - timedelta(days=6)).isoformat(), today_s
+            window_label_cn = window_label_cn or "近 7 天"
+        elif rk_in in ("30d", "30d_pt"):
+            start_pt, end_pt = (today_d - timedelta(days=29)).isoformat(), today_s
+            window_label_cn = window_label_cn or "近 30 天"
+        else:
+            start_pt, end_pt = (today_d - timedelta(days=13)).isoformat(), today_s
+            window_label_cn = window_label_cn or "近 14 天"
+    window_label_cn = window_label_cn or f"{start_pt} ~ {end_pt}"
+
+    active_sites = sites if sites is not None else reg.list_sites(active_only=True)
+    site_ids = [s["site_id"] for s in active_sites]
+    be_us = float(dynamic_breakeven_cpa(reg, "US")["breakeven_cpa_usd"])
+
+    ads_by_site: dict[str, list[dict[str, Any]]] = {sid: [] for sid in site_ids}
+    ord_by_site: dict[str, list[dict[str, Any]]] = {sid: [] for sid in site_ids}
+    all_ads_rows: list[dict[str, Any]] = []
+    all_paid_orders: list[dict[str, Any]] = []
+
+    if site_ids:
+        ph = ",".join("?" * len(site_ids))
+        for r in con.execute(
+            f"""
+            SELECT v.*
+            FROM v_ad_canonical_latest v
+            WHERE v.site_id IN ({ph})
+              AND COALESCE(v.settlement_date_pt, v.report_end_date) BETWEEN ? AND ?
+            ORDER BY v.spend_usd DESC
+            """,
+            [*site_ids, start_pt, end_pt],
+        ).fetchall():
+            d = dict(r)
+            all_ads_rows.append(d)
+            if d.get("site_id") in ads_by_site:
+                ads_by_site[d["site_id"]].append(d)
+
+        for r in con.execute(
+            f"""
+            SELECT order_id, site_id, attributed_cr_id, country_code, payment_status,
+                   gross_paid_usd, settlement_date_pt, created_at_gmt
+            FROM unified_orders
+            WHERE is_internal_test = 0
+              AND payment_status = 'PAID'
+              AND site_id IN ({ph})
+              AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?
+            ORDER BY created_at_gmt DESC
+            """,
+            [*site_ids, start_pt, end_pt],
+        ).fetchall():
+            d = dict(r)
+            all_paid_orders.append(d)
+            if d.get("site_id") in ord_by_site:
+                ord_by_site[d["site_id"]].append(d)
+
+    per_site: dict[str, dict[str, Any]] = {}
+    active_data_site_ids: list[str] = []
+    for s in active_sites:
+        sid = s["site_id"]
+        s_ads = ads_by_site.get(sid) or []
+        s_ords = ord_by_site.get(sid) or []
+        s_warn_cpa = float(dynamic_breakeven_cpa(reg, "US", sid)["breakeven_cpa_usd"])
+        s_bridge = _aggregate_store_bridge_funnel_window(con, [sid], start_pt, end_pt)
+        m14, drills, summ = _aggregate_14d_ad_metrics(
+            s_ads,
+            s_ords,
+            warning_line_cpa=s_warn_cpa,
+            bridge_funnel=s_bridge,
+        )
+        s_impr_tot = sum(int(a.get("impressions") or 0) for a in s_ads)
+        has_act = bool(
+            float(summ.get("spend_usd") or 0.0) > 0.0
+            or s_impr_tot > 0
+            or int(summ.get("store_paid_orders") or 0) > 0
+            or int(summ.get("panel_purchases") or 0) > 0
+        )
+        if has_act:
+            active_data_site_ids.append(sid)
+        per_site[sid] = {
+            "site_id": sid,
+            "site_display_name": s.get("site_display_name") or sid,
+            "buyer_name": s.get("primary_buyer_name") or "未指派",
+            "buyer_code": s.get("primary_buyer_code") or "-",
+            "has_activity": has_act,
+            "warning_line_cpa_usd": s_warn_cpa,
+            "summary": summ,
+            "metrics_14d": m14,
+            "rows": drills,
+        }
+
+    all_bridge = _aggregate_store_bridge_funnel_window(con, site_ids, start_pt, end_pt)
+    agg_m14, agg_drills, agg_summ = _aggregate_14d_ad_metrics(
+        all_ads_rows,
+        all_paid_orders,
+        warning_line_cpa=be_us,
+        bridge_funnel=all_bridge,
+    )
+    active_cnt = len(active_data_site_ids)
+    div = max(1, active_cnt)
+
+    def _fmt_avg_num(val: float) -> str:
+        if abs(val - round(val)) < 0.05:
+            return f"{int(round(val)):,}"
+        return f"{val:,.1f}"
+
+    avg_m14: list[dict[str, Any]] = []
+    bridge_ad_tot = (all_bridge or {}).get("ad_total") or {}
+    has_bridge_all = bool(all_bridge and all_bridge.get("has_data"))
+    b_atc_u = int(bridge_ad_tot.get("add_to_cart") or 0)
+    b_chk_u = int(bridge_ad_tot.get("checkout") or 0)
+    tot_store_paid = len(all_paid_orders)
+    tot_lpv_all = sum(int(a.get("landing_page_views") or 0) for a in all_ads_rows)
+    tot_out_all = sum(int(a.get("outbound_clicks") or a.get("link_clicks") or 0) for a in all_ads_rows)
+    lpv_load_all = min(100.0, round(tot_lpv_all * 100.0 / tot_out_all, 1)) if tot_out_all > 0 else None
+
+    for item in agg_m14:
+        m = dict(item)
+        k = m["key"]
+        raw_v = m.get("raw_value")
+        if k == "amount_spent":
+            tot_v = float(raw_v or 0.0)
+            avg_v = round(tot_v / div, 2) if active_cnt > 0 else 0.0
+            m["display_value"] = f"${avg_v:,.2f}"
+            m["value"] = m["display_value"]
+            m["raw_value"] = avg_v
+            sub = f"按 {active_cnt} 个有数据站均摊 · 总花费 ${tot_v:,.2f}" if active_cnt > 0 else "本期暂无有消耗子站"
+            m["sub_note"] = sub
+            m["sub_text"] = sub
+        elif k == "purchases":
+            tot_v = float(raw_v or 0.0)
+            avg_v = round(tot_v / div, 1) if active_cnt > 0 else 0.0
+            avg_st = round(tot_store_paid / div, 1) if active_cnt > 0 else 0.0
+            m["display_value"] = f"{_fmt_avg_num(avg_v)} 单"
+            m["value"] = m["display_value"]
+            m["raw_value"] = avg_v
+            sub = f"独立站站均实付：{_fmt_avg_num(avg_st)} 单（共 {tot_store_paid} 单）"
+            m["sub_note"] = sub
+            m["sub_text"] = sub
+        elif k == "landing_page_views":
+            tot_v = float(raw_v or 0.0)
+            avg_v = round(tot_v / div, 1) if active_cnt > 0 else 0.0
+            m["display_value"] = _fmt_avg_num(avg_v)
+            m["value"] = m["display_value"]
+            m["raw_value"] = avg_v
+            sub = f"加权加载率：{f'{lpv_load_all:.1f}%' if lpv_load_all is not None else '—'} · 总 LPV {int(tot_v):,}"
+            m["sub_note"] = sub
+            m["sub_text"] = sub
+        elif k == "adds_to_cart":
+            tot_v = float(raw_v or 0.0)
+            avg_v = round(tot_v / div, 1) if active_cnt > 0 else 0.0
+            m["display_value"] = _fmt_avg_num(avg_v)
+            m["value"] = m["display_value"]
+            m["raw_value"] = avg_v
+            sub = (
+                f"独立站站均：{_fmt_avg_num(b_atc_u / div)} 人加购 · 总加购 {int(tot_v):,}"
+                if (has_bridge_all and b_atc_u > 0 and active_cnt > 0)
+                else f"按 {active_cnt} 个有数据站均摊 · 总加购 {int(tot_v):,}"
+            )
+            m["sub_note"] = sub
+            m["sub_text"] = sub
+        elif k == "checkouts_initiated":
+            tot_v = float(raw_v or 0.0)
+            avg_v = round(tot_v / div, 1) if active_cnt > 0 else 0.0
+            m["display_value"] = _fmt_avg_num(avg_v)
+            m["value"] = m["display_value"]
+            m["raw_value"] = avg_v
+            sub = (
+                f"独立站站均进结账：{_fmt_avg_num(b_chk_u / div)} 人 · 总 IC {int(tot_v):,}"
+                if (has_bridge_all and b_chk_u > 0 and active_cnt > 0)
+                else f"按 {active_cnt} 个有数据站均摊 · 总 IC {int(tot_v):,}"
+            )
+            m["sub_note"] = sub
+            m["sub_text"] = sub
+        elif k == "outbound_clicks":
+            tot_v = float(raw_v or 0.0)
+            avg_v = round(tot_v / div, 1) if active_cnt > 0 else 0.0
+            m["display_value"] = _fmt_avg_num(avg_v)
+            m["value"] = m["display_value"]
+            m["raw_value"] = avg_v
+            sub = f"按 {active_cnt} 个有数据站均摊 · 总出站点击 {int(tot_v):,}"
+            m["sub_note"] = sub
+            m["sub_text"] = sub
+        avg_m14.append(m)
+
+    avg_summ = dict(agg_summ)
+    avg_summ["total_spend_usd"] = agg_summ["spend_usd"]
+    avg_summ["total_gross_sales_usd"] = agg_summ["gross_sales_usd"]
+    avg_summ["spend_usd"] = round(float(agg_summ["spend_usd"] or 0.0) / div, 2) if active_cnt > 0 else 0.0
+    avg_summ["gross_sales_usd"] = round(float(agg_summ["gross_sales_usd"] or 0.0) / div, 2) if active_cnt > 0 else 0.0
+    avg_summ["active_data_sites_cnt"] = active_cnt
+    avg_summ["total_sites_cnt"] = len(active_sites)
+
+    agg_summ_out = dict(agg_summ)
+    agg_summ_out["active_data_sites_cnt"] = active_cnt
+    agg_summ_out["total_sites_cnt"] = len(active_sites)
+
+    return {
+        "ok": True,
+        "start_date_pt": start_pt,
+        "end_date_pt": end_pt,
+        "window_pt": f"{start_pt} ~ {end_pt}",
+        "window_label_cn": window_label_cn,
+        "warning_line_cpa_usd": be_us,
+        "total_sites_cnt": len(active_sites),
+        "active_data_sites_cnt": active_cnt,
+        "active_data_site_ids": active_data_site_ids,
+        "all_aggregate": {
+            "summary": agg_summ_out,
+            "metrics_14d": agg_m14,
+            "rows": agg_drills,
+        },
+        "all_average": {
+            "summary": avg_summ,
+            "metrics_14d": avg_m14,
+            "rows": agg_drills,
+        },
+        "per_site": per_site,
     }

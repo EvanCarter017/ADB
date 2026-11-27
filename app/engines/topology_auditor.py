@@ -68,6 +68,8 @@ CANONICAL_TOPOLOGY_ROLES: dict[str, dict[str, str]] = {
     "adlib_deep_cache": {"stage": "上游外部同行采集底座", "role_cn": "单条广告八维深度穿透与同行独立站共享缓存"},
     "ai_content_feedback": {"stage": "复盘报告与操盘铁律进化", "role_cn": "AI 分析建议、简报与对话内容的喜欢/不喜欢评价反馈账本"},
     "external_sync_cursors": {"stage": "外部平台桥接与增量游标", "role_cn": "统一账号管理系统与 SCRM 缓冲区增量拉取游标与状态记录"},
+    "spend_webhook_push_logs": {"stage": "外部平台桥接与增量游标", "role_cn": "总后台数据主动推送审计与重试记录表"},
+    "periodic_report_generation_logs": {"stage": "复盘报告与操盘铁律进化", "role_cn": "日周月报手动生成事件流水与日期热力图统计表"},
 }
 
 FORBIDDEN_TECH_TOKENS_RE = re.compile(r"(\$|spend|revenue|profit|cogs|gross_paid|roas|\broi\b)", re.IGNORECASE)

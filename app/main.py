@@ -5,8 +5,10 @@ Peptides Ad Brain V3.1 — Plain-Language UI · Pacific Time Settlement · Dual-
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import weakref
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,8 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Respon
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+
+_ASYNC_MEDIA_POOLS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 from .ai.battle_planner import generate_ai_site_battle_plan
 from .engines.ai_job_manager import AIJobManager
@@ -46,6 +50,7 @@ from .ai.memory_vault import (
 )
 from .ai.periodic_reporter import (
     add_or_upsert_daily_commitment,
+    build_report_generation_heatmap,
     check_report_action_commitment,
     exempt_dead_asset_commitments,
     generate_periodic_report,
@@ -165,10 +170,12 @@ from .engines.topology_auditor import audit_data_topology_health
 from .ingestors.adlib_monitor_engine import (
     AlreadyLearnedError,
     UA_DESKTOP,
+    _HTTP2_AVAILABLE,
     _get_active_media_proxy,
     _make_monitoring_scope_key,
     capture_landing_fullpage_screenshot,
     compare_collection_against_latest_baseline,
+    fetch_and_cache_ext_image,
     fetch_and_cache_fb_image,
     get_ad_detail_and_audience,
     get_ad_video_transcript,
@@ -176,8 +183,10 @@ from .ingestors.adlib_monitor_engine import (
     get_fb_page_profile,
     get_independent_site_recon,
     get_landing_page_info,
+    get_media_proxy_pool_epoch,
     get_uk_audience_reference,
     ingest_external_ad_into_adbrain_kb,
+    invalidate_media_proxy_cache,
     is_fb_cdn_url,
     is_safe_public_http_url,
     list_adlib_favorites,
@@ -193,6 +202,7 @@ from .ingestors.adlib_monitor_engine import (
     search_ad_library,
     search_companies,
     stage_external_ad_for_creative_lab,
+    test_media_proxy_fbcdn,
     toggle_favorite_learn_status,
 )
 from .ingestors.fb_csv_parser import ingest_meta_csv_bytes
@@ -250,6 +260,16 @@ from .integrations.scrm_bridge import (
     get_scrm_sync_status,
     pull_scrm_buffer,
     save_scrm_config,
+)
+from .integrations.spend_webhook_bridge import (
+    build_spend_webhook_records,
+    get_spend_webhook_public_config,
+    list_spend_webhook_logs,
+    ping_spend_webhook,
+    push_spend_backfill,
+    retry_spend_webhook_log,
+    save_spend_webhook_config,
+    trigger_spend_webhook_after_csv_upload_bg,
 )
 from .integrations.store_link_api import (
     StoreBridgeError,
@@ -745,7 +765,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             b = con.execute("SELECT user_id FROM users_and_buyers WHERE role = 'BUYER' AND is_active = 1 ORDER BY buyer_code LIMIT 1").fetchone()
             if b:
                 target_uid = b["user_id"]
-        ensure_buyer_reports_fast(app.state.settings, con, target_uid, viewer_role=user["role"])
         reg = DynamicRegistry(con)
         return build_buyer_cockpit(
             reg,
@@ -869,6 +888,24 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     def api_admin_overview_charts(days: int = 14, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN")
         return build_admin_overview_charts(DynamicRegistry(con), days=days)
+
+    @app.get("/api/admin/overview-14d-board")
+    def api_admin_overview_14d_board(
+        range_key: str = "14d",
+        start_date: str | None = None,
+        end_date: str | None = None,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
+        enforce_roles(user, "ADMIN")
+        from .engines.cockpit_builder import build_admin_14d_board
+
+        return build_admin_14d_board(
+            DynamicRegistry(con),
+            start_pt=start_date,
+            end_pt=end_date,
+            range_key=range_key,
+        )
 
     # ---- Unified Role-Scoped Workbench Snapshot (Clean V3.1 — Zero Rescue / Zero Stock Jargon) ----
     @app.get("/api/workbench")
@@ -1156,6 +1193,10 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                     """
                 )
             ]
+            out["spend_webhook"] = {
+                "config": get_spend_webhook_public_config(app.state.settings),
+                "recent_logs": list_spend_webhook_logs(con, limit=15),
+            }
         else:
             raw_roi = compute_dual_roi_ledger(reg, scoped_sites)
             out["site_roi_summary"] = (
@@ -1296,23 +1337,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                     bridge_sync_info = {"ok": False, "error": str(br_exc)[:180]}
             res["store_bridge_sync"] = bridge_sync_info
 
-            # Iron Law #3: Only DAILY_CANONICAL refreshes leaderboard, daily report, and growth evaluation!
+            # Iron Law #3: DAILY_CANONICAL refreshes leaderboard & posterior/memory distillation (periodic reports are manual-only!)
             if res["snapshot_kind"] == "DAILY_CANONICAL":
                 reg = DynamicRegistry(wcon)
                 build_unified_leaderboard_view(reg, [site_id], apply_state_transitions=True, viewer_role=user["role"])
                 owner_uid = reg.resolve_buyer_at_time(site_id) or (user["user_id"] if user["role"] == "BUYER" else None)
                 if owner_uid:
-                    latest_pt = res["settlement_dates_pt"][-1] if res.get("settlement_dates_pt") else None
-                    rpt = generate_periodic_report(
-                        app.state.settings,
-                        wcon,
-                        user_id=owner_uid,
-                        report_type="DAILY",
-                        period_key=latest_pt,
-                        viewer_role=user["role"],
-                        allow_llm=False,
-                    )
-                    res["generated_daily_report_id"] = rpt["report_id"]
                     app.state.auto_lifecycle.trigger_event(
                         target_user_id=owner_uid,
                         from_csv_dates=res.get("settlement_dates_pt") or [],
@@ -1345,14 +1375,24 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 joint_diagnosis=res["upload_joint_diagnosis"],
                 user_id=user.get("user_id"),
             )
+            res["bound_ad_account_id"] = bound_acc_id
             return res
 
         try:
-            return await _run_db_worker(_work)
+            out_res = await _run_db_worker(_work)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         except (TableParseError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        out_res["spend_webhook"] = trigger_spend_webhook_after_csv_upload_bg(
+            app.state.settings,
+            site_id=site_id,
+            ad_account_id=str(out_res.get("bound_ad_account_id") or ad_account_id or ""),
+            batch_id=out_res.get("batch_id"),
+            snapshot_kind=str(out_res.get("snapshot_kind") or snapshot_kind or "DAILY_CANONICAL"),
+            settlement_dates_pt=out_res.get("settlement_dates_pt") or [],
+        )
+        return out_res
 
     @app.post("/api/csv/upload-ai-diagnosis")
     async def api_upload_ai_diagnosis(request: Request, user=Depends(current_user)):
@@ -2002,8 +2042,10 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 report_type=rtype,
                 period_key=pkey,
                 viewer_role=user["role"],
+                trigger_mode="MANUAL",
             )
-            return {"ok": True, "report": rpt}
+            hm = build_report_generation_heatmap(wcon, user_id=target_uid, days=112)
+            return {"ok": True, "report": rpt, "heatmap": hm}
 
         if body.get("async_job"):
             return _submit_db_ai_job(
@@ -2033,6 +2075,19 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             target_uid = user_id or None
         items = list_periodic_reports(con, user_id=target_uid, report_type=report_type, viewer_role=user["role"], limit=limit)
         return {"ok": True, "reports": items}
+
+    @app.get("/api/reports/heatmap")
+    def api_reports_heatmap(
+        user_id: str | None = None,
+        days: int = 112,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
+        enforce_roles(user, "ADMIN", "BUYER")
+        target_uid = str(user_id or user["user_id"]).strip()
+        enforce_user_scope(user, target_uid)
+        hm = build_report_generation_heatmap(con, user_id=target_uid, days=days)
+        return {"ok": True, "user_id": target_uid, "heatmap": hm}
 
     @app.post("/api/reports/{report_id}/check-action")
     async def api_check_report_action(report_id: str, request: Request, user=Depends(current_user), con=Depends(get_db)):
@@ -3795,7 +3850,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         if body.get("site_id"):
             DynamicRegistry(con).assign_or_handover_site(str(body["site_id"]).strip(), uid, "PRIMARY_BUYER", assigned_by=user["user_id"])
         if role == "BUYER":
-            ensure_buyer_reports_fast(app.state.settings, con, uid, viewer_role="ADMIN")
             app.state.auto_lifecycle.trigger_event(target_user_id=uid)
         return {"ok": True, "user_id": uid, "buyer_code": bcode, "created": True}
 
@@ -4073,6 +4127,86 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         con.execute("DELETE FROM sku_catalog_margins WHERE sku_code = ?", (sku_code.strip().upper(),))
         con.commit()
         return {"ok": True, "deleted": sku_code.strip().upper()}
+
+    # ---- Outbound Spend Webhook Bridge (VialCove V3.4.0) ----
+    @app.get("/api/admin/spend-webhook/status")
+    def api_admin_spend_webhook_status(user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        cfg = get_spend_webhook_public_config(app.state.settings)
+        preview_recs = build_spend_webhook_records(
+            con,
+            skip_zero_spend=bool(cfg.get("skip_zero_spend", True)),
+            site_code_map=cfg.get("site_code_map"),
+            include_intraday_fallback=True,
+        )
+        return {
+            "ok": True,
+            "config": cfg,
+            "recent_logs": list_spend_webhook_logs(con, limit=25),
+            "ready_records_count": len(preview_recs),
+            "ready_total_spend_usd": round(sum(float(r.get("spend") or 0.0) for r in preview_recs), 2),
+        }
+
+    @app.post("/api/admin/spend-webhook/config")
+    async def api_admin_spend_webhook_save_config(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "TECH")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="无效配置请求")
+        return {"ok": True, "config": save_spend_webhook_config(app.state.settings, body)}
+
+    @app.post("/api/admin/spend-webhook/ping")
+    async def api_admin_spend_webhook_ping(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN", "TECH")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        if not isinstance(body, dict):
+            body = {}
+        return await run_in_threadpool(
+            ping_spend_webhook,
+            app.state.settings,
+            override_ping_url=(body.get("ping_url") or None),
+            override_token=(body.get("token") or None),
+        )
+
+    @app.post("/api/admin/spend-webhook/push")
+    async def api_admin_spend_webhook_push(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        if not isinstance(body, dict):
+            body = {}
+        dry_run = bool(body.get("dry_run", False))
+        allow_zero = bool(body.get("allow_zero_overwrite", False))
+        sid = str(body.get("site_id") or "").strip().lower() or None
+        d_from = str(body.get("date_from") or "").strip() or None
+        d_to = str(body.get("date_to") or "").strip() or None
+        return await _run_db_worker(
+            lambda wcon: push_spend_backfill(
+                app.state.settings,
+                wcon,
+                site_id=sid,
+                date_from=d_from,
+                date_to=d_to,
+                dry_run=dry_run,
+                allow_zero_overwrite=allow_zero,
+            )
+        )
+
+    @app.post("/api/admin/spend-webhook/retry/{log_id}")
+    async def api_admin_spend_webhook_retry(log_id: str, request: Request, user=Depends(current_user)):
+        enforce_roles(user, "ADMIN")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        dry_run = bool(body.get("dry_run", False)) if isinstance(body, dict) else False
+        try:
+            return await _run_db_worker(
+                lambda wcon: retry_spend_webhook_log(
+                    app.state.settings,
+                    wcon,
+                    log_id,
+                    dry_run=dry_run,
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
 
     # ---- TECH Exclusive Console: Scrapers, AI Keys, External Bridges & Sanitized Site Health (`TECH` ONLY; `ADMIN` & `BUYER` -> 403) ----
     @app.get("/api/tech/overview")
@@ -4578,7 +4712,16 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     async def api_tech_scrapers_config(request: Request, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "TECH")
         body = await request.json()
-        return {"ok": True, "scrapers": save_scrapers_config(app.state.settings, body, con=con)}
+        out_sc = save_scrapers_config(app.state.settings, body, con=con)
+        invalidate_media_proxy_cache()
+        return {"ok": True, "scrapers": out_sc}
+
+    @app.post("/api/tech/scrapers/test-proxy")
+    async def api_tech_scrapers_test_proxy(request: Request, user=Depends(current_user)):
+        enforce_roles(user, "TECH")
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        ov = body.get("media_proxy_url") if isinstance(body, dict) and "media_proxy_url" in body else None
+        return await run_in_threadpool(lambda: test_media_proxy_fbcdn(app.state.settings, override_proxy_url=ov))
 
     @app.post("/api/tech/scrapers/test")
     async def api_tech_scrapers_test(request: Request, user=Depends(current_user)):
@@ -5033,27 +5176,42 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         if range_hdr:
             req_headers["Range"] = range_hdr
 
+        loop = asyncio.get_running_loop()
+        loop_pools: dict[tuple[str, int], httpx.AsyncClient] = _ASYNC_MEDIA_POOLS.setdefault(loop, {})
+        pool_epoch = get_media_proxy_pool_epoch()
+        stale_keys = [k for k in loop_pools if k[1] != pool_epoch]
+        for sk in stale_keys:
+            old_cli = loop_pools.pop(sk, None)
+            if old_cli is not None and not old_cli.is_closed:
+                asyncio.create_task(old_cli.aclose())
+
+        def _get_pooled_stream_client(p_try: str | None) -> httpx.AsyncClient:
+            pkey = (p_try or "__DIRECT__", pool_epoch)
+            cli = loop_pools.get(pkey)
+            if cli is None or cli.is_closed:
+                cli = httpx.AsyncClient(
+                    proxy=p_try,
+                    http2=_HTTP2_AVAILABLE,
+                    timeout=httpx.Timeout(22.0, connect=4.5),
+                    follow_redirects=True,
+                    limits=httpx.Limits(max_connections=24, max_keepalive_connections=16, keepalive_expiry=120.0),
+                )
+                loop_pools[pkey] = cli
+            return cli
+
         upstream = None
-        client = None
         attempts = [proxy_u, proxy_u] if proxy_u else [None]
         for idx, p_try in enumerate(attempts):
-            client = httpx.AsyncClient(
-                proxy=p_try,
-                timeout=httpx.Timeout(22.0, connect=6.0),
-                follow_redirects=True,
-                headers=req_headers,
-            )
+            client = _get_pooled_stream_client(p_try)
             try:
-                upstream = await client.send(client.build_request("GET", u), stream=True)
+                upstream = await client.send(client.build_request("GET", u, headers=req_headers), stream=True)
                 break
             except httpx.HTTPError:
-                await client.aclose()
-                client = None
                 upstream = None
                 if idx == 0 and len(attempts) > 1:
-                    await asyncio.sleep(0.25)
+                    await asyncio.sleep(0.2)
                 continue
-        if upstream is None or client is None:
+        if upstream is None:
             raise HTTPException(status_code=502, detail="海外 CDN 媒体拉取超时，请确认本机代理可用")
 
         media_ct = upstream.headers.get("content-type") or "application/octet-stream"
@@ -5074,7 +5232,6 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 return
             finally:
                 await upstream.aclose()
-                await client.aclose()
 
         return StreamingResponse(_stream_chunks(), status_code=upstream.status_code, media_type=media_ct, headers=out_headers)
 
@@ -5083,16 +5240,14 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN", "BUYER")
         if not u or not is_safe_public_http_url(u):
             raise HTTPException(status_code=400, detail="无效的公开商品图地址")
-        proxy_u = await run_in_threadpool(_get_active_media_proxy, app.state.settings)
-        for p_try in ([proxy_u, None] if proxy_u else [None]):
-            try:
-                async with httpx.AsyncClient(proxy=p_try, timeout=15.0, follow_redirects=True, headers={"User-Agent": UA_DESKTOP}) as c:
-                    r = await c.get(u)
-                    ct = (r.headers.get("content-type") or "").lower()
-                    if r.is_success and ct.startswith("image/") and len(r.content) <= 12 * 1024 * 1024:
-                        return Response(content=r.content, media_type=ct, headers={**_safe_media_headers, "Cache-Control": "private, max-age=86400"})
-            except httpx.HTTPError:
-                continue
+        cached = await run_in_threadpool(fetch_and_cache_ext_image, app.state.settings, u)
+        if cached:
+            bin_p, ct = cached
+            return FileResponse(
+                str(bin_p),
+                media_type=ct,
+                headers={**_safe_media_headers, "Cache-Control": "private, max-age=86400"},
+            )
         raise HTTPException(status_code=502, detail="外部商品图加载失败")
 
     @app.post("/api/adlib/ingest-to-kb")

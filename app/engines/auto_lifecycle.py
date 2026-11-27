@@ -192,37 +192,8 @@ def auto_distill_sql_memories_and_rules(con: sqlite3.Connection) -> dict[str, in
 
 
 def ensure_buyer_reports_fast(settings: AppSettings, con: sqlite3.Connection, user_id: str, viewer_role: str = "BUYER") -> None:
-    """Fast `<15ms` synchronous ensure so any buyer cockpit ALWAYS has Daily, Weekly, and Monthly reports without manual clicks."""
-    u = con.execute("SELECT role, is_active FROM users_and_buyers WHERE user_id = ?", (user_id,)).fetchone()
-    if not u or u["role"] != "BUYER":
-        return
-    existing_types = {
-        r["report_type"]
-        for r in con.execute("SELECT DISTINCT report_type FROM buyer_periodic_reports WHERE user_id = ?", (user_id,)).fetchall()
-    }
-    today_pt = today_pt_str()
-    # Pick latest settlement_date_pt with activity if available, else yesterday/today PT
-    reg = DynamicRegistry(con)
-    sids = reg.get_user_active_site_ids(user_id, "BUYER")
-    latest_active_day = None
-    if sids:
-        ph = ",".join("?" * len(sids))
-        r_day = con.execute(
-            f"SELECT MAX(COALESCE(settlement_date_pt, report_end_date)) AS d FROM v_ad_canonical_latest WHERE COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' AND (user_id_at_time = ? OR site_id IN ({ph}))",
-            [user_id, *sids],
-        ).fetchone()
-        if r_day and r_day["d"]:
-            latest_active_day = str(r_day["d"])[:10]
-
-    ref_day = latest_active_day or today_pt
-    if "DAILY" not in existing_types:
-        generate_periodic_report(settings, con, user_id=user_id, report_type="DAILY", period_key=ref_day, viewer_role=viewer_role, allow_llm=False)
-    if "WEEKLY" not in existing_types:
-        wk_key, _, _ = pt_week_bounds(ref_day)
-        generate_periodic_report(settings, con, user_id=user_id, report_type="WEEKLY", period_key=wk_key, viewer_role=viewer_role, allow_llm=False)
-    if "MONTHLY" not in existing_types:
-        mo_key, _, _ = pt_month_bounds(ref_day)
-        generate_periodic_report(settings, con, user_id=user_id, report_type="MONTHLY", period_key=mo_key, viewer_role=viewer_role, allow_llm=False)
+    """Deprecated no-op: V4 periodic reports (`DAILY`/`WEEKLY`/`MONTHLY`) are 100% manual on-demand only."""
+    return None
 
 
 def _needs_report_refresh(
@@ -279,120 +250,9 @@ def run_auto_settlement_pass(
         try:
             reg = DynamicRegistry(con)
             today_pt = today_pt_str()
-            yesterday_pt = (date.fromisoformat(today_pt) - timedelta(days=1)).isoformat()
-            llm_active = allow_llm and LLMRouter(settings).public_status()["active"]
-
-            if target_user_id:
-                buyers = con.execute(
-                    "SELECT user_id FROM users_and_buyers WHERE user_id = ? AND role = 'BUYER' AND is_active = 1",
-                    (target_user_id,),
-                ).fetchall()
-            else:
-                buyers = con.execute(
-                    "SELECT user_id FROM users_and_buyers WHERE role = 'BUYER' AND is_active = 1 ORDER BY buyer_code"
-                ).fetchall()
-
+            # 1-4. Automatic DAILY / WEEKLY / MONTHLY periodic report generation & 5-dim buyer evaluation
+            #      are DISABLED per V4 on-demand paradigm (reports are strictly manually triggered via UI/API).
             reports_updated = 0
-
-            for b in buyers:
-                uid = b["user_id"]
-                sids = reg.get_user_active_site_ids(uid, "BUYER")
-                ph = ",".join("?" * len(sids)) if sids else ""
-
-                # 1. DAILY Reports:
-                # - Explicit CSV upload dates ALWAYS refresh.
-                # - Missing recent active ad dates (up to 5) & yesterday_pt auto-generate once settled.
-                # - Closed historical DAILY reports are NEVER overwritten by delayed orders so `delayed_backfill_orders` stays exact!
-                csv_day_set = {str(d)[:10] for d in (from_csv_dates or []) if d}
-                candidate_days: set[str] = set(csv_day_set)
-                if affected_date_pt and str(affected_date_pt)[:10] == today_pt:
-                    candidate_days.add(today_pt)
-
-                if sids:
-                    act_days = [
-                        str(r["d"])[:10]
-                        for r in con.execute(
-                            f"""
-                            SELECT DISTINCT COALESCE(settlement_date_pt, report_end_date) AS d
-                            FROM v_ad_canonical_latest
-                            WHERE COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
-                              AND (user_id_at_time = ? OR site_id IN ({ph}))
-                              AND COALESCE(settlement_date_pt, report_end_date) <= ?
-                            ORDER BY d DESC LIMIT 5
-                            """,
-                            [uid, *sids, today_pt],
-                        ).fetchall()
-                        if r["d"]
-                    ]
-                    for ad_d in act_days:
-                        exists = con.execute(
-                            "SELECT 1 FROM buyer_periodic_reports WHERE user_id = ? AND report_type = 'DAILY' AND period_key = ?",
-                            (uid, ad_d),
-                        ).fetchone()
-                        if not exists:
-                            candidate_days.add(ad_d)
-
-                has_any_daily = con.execute(
-                    "SELECT 1 FROM buyer_periodic_reports WHERE user_id = ? AND report_type = 'DAILY' LIMIT 1",
-                    (uid,),
-                ).fetchone()
-                if not has_any_daily:
-                    candidate_days.add(yesterday_pt)
-
-                for d_key in sorted(candidate_days):
-                    if d_key in csv_day_set or _needs_report_refresh(
-                        con, user_id=uid, site_ids=sids, report_type="DAILY", period_key=d_key, start_pt=d_key, end_pt=d_key, want_ai_polish=llm_active
-                    ):
-                        generate_periodic_report(settings, con, user_id=uid, report_type="DAILY", period_key=d_key, viewer_role="ADMIN", allow_llm=allow_llm)
-                        reports_updated += 1
-
-                # 2. WEEKLY Reports (current week + affected order/CSV week + recent active weeks)
-                ref_dates_for_agg = {today_pt}
-                if affected_date_pt:
-                    ref_dates_for_agg.add(str(affected_date_pt)[:10])
-                ref_dates_for_agg.update(csv_day_set)
-                if sids:
-                    recent_ord_days = [
-                        str(r["d"])[:10]
-                        for r in con.execute(
-                            f"""
-                            SELECT DISTINCT COALESCE(settlement_date_pt, substr(created_at_gmt,1,10)) AS d
-                            FROM unified_orders
-                            WHERE is_internal_test = 0 AND (user_id_at_time = ? OR site_id IN ({ph}))
-                            ORDER BY d DESC LIMIT 10
-                            """,
-                            [uid, *sids],
-                        ).fetchall()
-                        if r["d"]
-                    ]
-                    ref_dates_for_agg.update(recent_ord_days[:4])
-
-                seen_weeks: set[str] = set()
-                for rd in sorted(ref_dates_for_agg):
-                    wk_key, wk_s, wk_e = pt_week_bounds(rd)
-                    if wk_key in seen_weeks:
-                        continue
-                    seen_weeks.add(wk_key)
-                    if _needs_report_refresh(
-                        con, user_id=uid, site_ids=sids, report_type="WEEKLY", period_key=wk_key, start_pt=wk_s, end_pt=wk_e, want_ai_polish=llm_active
-                    ):
-                        generate_periodic_report(settings, con, user_id=uid, report_type="WEEKLY", period_key=wk_key, viewer_role="ADMIN", allow_llm=allow_llm)
-                        reports_updated += 1
-
-                # 3. MONTHLY Reports (current month + affected order/CSV month)
-                seen_months: set[str] = set()
-                for rd in sorted(ref_dates_for_agg):
-                    mo_key, mo_s, mo_e = pt_month_bounds(rd)
-                    if mo_key in seen_months:
-                        continue
-                    seen_months.add(mo_key)
-                    if _needs_report_refresh(
-                        con, user_id=uid, site_ids=sids, report_type="MONTHLY", period_key=mo_key, start_pt=mo_s, end_pt=mo_e, want_ai_polish=llm_active
-                    ):
-                        generate_periodic_report(settings, con, user_id=uid, report_type="MONTHLY", period_key=mo_key, viewer_role="ADMIN", allow_llm=allow_llm)
-                        reports_updated += 1
-
-                # 4. Daily 16:00 5-Dimension Buyer Evaluation Timer DISABLED per V4 paradigm (Section 2.7)
 
             # 5. Stage 1 — Auto-distill SQL Personal Memories & Global Domain Rules (zero passive external intel auto-learning)
             from ..engines.knowledge_calibrator import refresh_live_boosts_on_posteriors
@@ -404,7 +264,7 @@ def run_auto_settlement_pass(
 
             status_obj = {
                 "enabled": True,
-                "schedule_desc_cn": "每日 00:00 UTC-8（北京 16:00）自动切日归档日/周/月报；每日北京时间 09:00 异步学习已开启预备学习开关的收藏素材；定时拉取 SCRM 缓冲区（广告账户已改为纯站内手工维护）",
+                "schedule_desc_cn": "日/周/月报已改为纯手动按需生成（不再后台自动生成）；每日北京时间 09:00 异步学习已开启预备学习开关的收藏素材；定时拉取 SCRM 缓冲区（广告账户纯站内手工维护）",
                 "last_auto_sync_at": utc_now_iso(),
                 "current_settlement_date_pt": today_pt,
                 "next_favorites_learn_utc": next_0900_bjt_utc().strftime("%Y-%m-%dT%H:%M:%SZ"),

@@ -34,13 +34,19 @@ import subprocess
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as cf_wait
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
+
+try:
+    import h2 as _h2_mod  # noqa: F401
+    _HTTP2_AVAILABLE = True
+except ImportError:
+    _HTTP2_AVAILABLE = False
 
 import mimetypes
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
@@ -60,8 +66,18 @@ US_STORE_HEADERS = {
     "Cookie": "localization=US; cart_currency=USD",
 }
 
-# Persistent keep-alive HTTP client for ScrapeCreators SaaS API (avoids repeated TLS handshakes!)
-_SC_DIRECT_CLIENT = httpx.Client(timeout=25.0, follow_redirects=True)
+# Persistent keep-alive HTTP/2 clients (avoids repeated 3-RTT TLS handshakes over cross-border links!)
+_SC_DIRECT_CLIENT = httpx.Client(
+    http2=_HTTP2_AVAILABLE,
+    timeout=25.0,
+    follow_redirects=True,
+    limits=httpx.Limits(max_connections=24, max_keepalive_connections=16, keepalive_expiry=90.0),
+)
+_AUX_POOL_LOCK = threading.Lock()
+_SC_PROXY_CLIENTS: dict[str, httpx.Client] = {}
+_EXT_HTML_CLIENTS: dict[str, httpx.Client] = {}
+_EXT_IMG_CLIENTS: dict[str, httpx.Client] = {}
+_MEDIA_PROXY_POOL_EPOCH = 0
 _PROXY_CHECK_LOCK = threading.Lock()
 _PROXY_CHECK_STATE: dict[str, tuple[float, bool]] = {}
 _CHROME_SEM = threading.Semaphore(1)
@@ -144,13 +160,98 @@ def _resolve_sc_credentials(settings: AppSettings) -> tuple[str, str]:
     return key, SC_BASE
 
 
+def get_media_proxy_pool_epoch() -> int:
+    return _MEDIA_PROXY_POOL_EPOCH
+
+
+def _get_sc_proxy_client(proxy_u: str) -> httpx.Client:
+    with _AUX_POOL_LOCK:
+        cli = _SC_PROXY_CLIENTS.get(proxy_u)
+        if cli is None or cli.is_closed:
+            cli = httpx.Client(
+                proxy=proxy_u,
+                http2=_HTTP2_AVAILABLE,
+                timeout=28.0,
+                follow_redirects=True,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=10, keepalive_expiry=90.0),
+            )
+            _SC_PROXY_CLIENTS[proxy_u] = cli
+        return cli
+
+
+def _get_ext_html_client(proxy_u: str | None) -> httpx.Client:
+    key = proxy_u or "__DIRECT__"
+    with _AUX_POOL_LOCK:
+        cli = _EXT_HTML_CLIENTS.get(key)
+        if cli is None or cli.is_closed:
+            cli = httpx.Client(
+                proxy=proxy_u,
+                http2=_HTTP2_AVAILABLE,
+                timeout=httpx.Timeout(16.0, connect=5.0),
+                follow_redirects=True,
+                headers=US_STORE_HEADERS,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=10, keepalive_expiry=90.0),
+            )
+            _EXT_HTML_CLIENTS[key] = cli
+        return cli
+
+
+def _get_ext_img_client(proxy_u: str | None) -> httpx.Client:
+    key = proxy_u or "__DIRECT__"
+    with _AUX_POOL_LOCK:
+        cli = _EXT_IMG_CLIENTS.get(key)
+        if cli is None or cli.is_closed:
+            cli = httpx.Client(
+                proxy=proxy_u,
+                http2=_HTTP2_AVAILABLE,
+                timeout=httpx.Timeout(12.0, connect=4.0),
+                follow_redirects=True,
+                headers={"User-Agent": UA_DESKTOP, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"},
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=12, keepalive_expiry=120.0),
+            )
+            _EXT_IMG_CLIENTS[key] = cli
+        return cli
+
+
+def invalidate_media_proxy_cache() -> None:
+    """Clear cached proxy reachability and pooled httpx clients immediately after proxy settings change."""
+    global _MEDIA_PROXY_POOL_EPOCH
+    _MEDIA_PROXY_POOL_EPOCH += 1
+    with _PROXY_CHECK_LOCK:
+        _PROXY_CHECK_STATE.clear()
+    with _FB_MEDIA_POOL_LOCK:
+        for cli in list(_FB_MEDIA_CLIENTS.values()):
+            try:
+                cli.close()
+            except Exception:
+                pass
+        _FB_MEDIA_CLIENTS.clear()
+    with _AUX_POOL_LOCK:
+        for pool in (_SC_PROXY_CLIENTS, _EXT_HTML_CLIENTS, _EXT_IMG_CLIENTS):
+            for cli in list(pool.values()):
+                try:
+                    cli.close()
+                except Exception:
+                    pass
+            pool.clear()
+
+
+def _normalize_proxy_url(raw: str) -> str | None:
+    s = str(raw or "").strip()
+    if not s or s.lower() in ("none", "off", "direct"):
+        return None
+    if "://" not in s:
+        s = f"http://{s}"
+    return s
+
+
 def _get_active_media_proxy(settings: AppSettings) -> str | None:
     cfg = ensure_scrapers_config(settings)
-    raw = str(cfg.get("media_proxy_url") or os.environ.get("ADBRAIN_MEDIA_PROXY") or "http://127.0.0.1:8800").strip()
-    if not raw or raw.lower() in ("none", "off", "direct"):
+    cfg_raw = cfg.get("media_proxy_url")
+    raw_in = cfg_raw if cfg_raw is not None else os.environ.get("ADBRAIN_MEDIA_PROXY", "http://127.0.0.1:8800")
+    raw = _normalize_proxy_url(str(raw_in or ""))
+    if not raw:
         return None
-    if "://" not in raw:
-        raw = f"http://{raw}"
     now_m = time.monotonic()
     with _PROXY_CHECK_LOCK:
         cached = _PROXY_CHECK_STATE.get(raw)
@@ -160,8 +261,10 @@ def _get_active_media_proxy(settings: AppSettings) -> str | None:
     try:
         u = urlparse(raw)
         host = u.hostname or "127.0.0.1"
-        port = u.port or (443 if u.scheme == "https" else 80)
-        with socket.create_connection((host, port), timeout=0.35):
+        scheme = (u.scheme or "http").lower()
+        port = u.port or (1080 if scheme.startswith("socks") else (443 if scheme == "https" else 80))
+        tcp_timeout = 0.35 if host in ("127.0.0.1", "localhost", "::1") else 2.0
+        with socket.create_connection((host, port), timeout=tcp_timeout):
             ok = True
     except OSError:
         ok = False
@@ -170,8 +273,105 @@ def _get_active_media_proxy(settings: AppSettings) -> str | None:
     return raw if ok else None
 
 
+def test_media_proxy_fbcdn(
+    settings: AppSettings,
+    *,
+    override_proxy_url: str | None = None,
+) -> dict[str, Any]:
+    """Actively measure TCP + HTTPS reachability & latency to Meta CDN (`fbcdn.net`) through http/socks5 proxy or direct."""
+    from .intel_scraper import mask_proxy_url
+
+    cfg = ensure_scrapers_config(settings)
+    stored_raw = str(cfg.get("media_proxy_url") if cfg.get("media_proxy_url") is not None else "http://127.0.0.1:8800").strip()
+    if override_proxy_url is not None:
+        ov = str(override_proxy_url).strip()
+        if ov and "***:***@" in ov and stored_raw and ov == mask_proxy_url(stored_raw):
+            effective_raw = stored_raw
+        else:
+            effective_raw = ov
+    else:
+        effective_raw = stored_raw
+
+    proxy_u = _normalize_proxy_url(effective_raw)
+    masked = mask_proxy_url(proxy_u) if proxy_u else "直连（未启用代理）"
+    tcp_ms: int | None = None
+    if proxy_u:
+        u = urlparse(proxy_u)
+        host = u.hostname or "127.0.0.1"
+        scheme = (u.scheme or "http").lower()
+        port = u.port or (1080 if scheme.startswith("socks") else (443 if scheme == "https" else 80))
+        t_tcp = time.monotonic()
+        try:
+            with socket.create_connection((host, port), timeout=2.5):
+                tcp_ms = int((time.monotonic() - t_tcp) * 1000)
+        except OSError as exc:
+            return {
+                "ok": False,
+                "proxy_masked": masked,
+                "tcp_ms": None,
+                "total_ms": int((time.monotonic() - t_tcp) * 1000),
+                "http_status": None,
+                "error": f"代理端口不可达（{host}:{port}）：{exc}",
+            }
+
+    probe_urls = [
+        "https://static.xx.fbcdn.net/rsrc.php/yD/r/d4ZIVX-5C-b.ico",
+        "https://www.facebook.com/favicon.ico",
+    ]
+    t0 = time.monotonic()
+    last_err = ""
+    for probe in probe_urls:
+        try:
+            with httpx.Client(
+                proxy=proxy_u,
+                http2=_HTTP2_AVAILABLE,
+                timeout=httpx.Timeout(6.5, connect=4.0),
+                follow_redirects=True,
+                headers={"User-Agent": UA_DESKTOP},
+            ) as c:
+                t_cold = time.monotonic()
+                r = c.get(probe)
+                cold_ms = int((time.monotonic() - t_cold) * 1000)
+                if r.status_code < 500:
+                    warm_ms: int | None = None
+                    try:
+                        t_warm = time.monotonic()
+                        r_w = c.head(probe)
+                        if r_w.status_code < 500:
+                            warm_ms = int((time.monotonic() - t_warm) * 1000)
+                    except Exception:
+                        warm_ms = None
+                    http_ver = str(getattr(r, "http_version", "") or "").strip() or None
+                    return {
+                        "ok": True,
+                        "proxy_masked": masked,
+                        "tcp_ms": tcp_ms,
+                        "total_ms": cold_ms,
+                        "cold_ms": cold_ms,
+                        "warm_ms": warm_ms,
+                        "http_version": http_ver,
+                        "http_status": r.status_code,
+                        "probe_host": urlparse(probe).hostname,
+                        "error": None,
+                    }
+                last_err = f"HTTP {r.status_code}"
+        except Exception as exc:
+            last_err = f"{type(exc).__name__}: {str(exc)[:140]}"
+    return {
+        "ok": False,
+        "proxy_masked": masked,
+        "tcp_ms": tcp_ms,
+        "total_ms": int((time.monotonic() - t0) * 1000),
+        "cold_ms": None,
+        "warm_ms": None,
+        "http_version": None,
+        "http_status": None,
+        "error": f"代理已通但访问 Meta CDN（fbcdn.net）超时或失败：{last_err}",
+    }
+
+
 def _call_scrapecreators(settings: AppSettings, path: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Call ScrapeCreators over fast direct keep-alive pool first; fallback to local proxy only on connection error."""
+    """Call ScrapeCreators over fast direct keep-alive HTTP/2 pool first; fallback to pooled local proxy on connection error."""
     key, base_root = _resolve_sc_credentials(settings)
     url = f"{base_root}{path}"
     clean_params = {k: str(v) for k, v in params.items() if v is not None and str(v) != ""}
@@ -182,8 +382,7 @@ def _call_scrapecreators(settings: AppSettings, path: str, params: dict[str, Any
         proxy_u = _get_active_media_proxy(settings)
         if not proxy_u or base_root.startswith("http://127.0.0.1"):
             raise
-        with httpx.Client(proxy=proxy_u, timeout=28.0, follow_redirects=True) as pc:
-            r = pc.get(url, params=clean_params, headers=headers)
+        r = _get_sc_proxy_client(proxy_u).get(url, params=clean_params, headers=headers)
 
     if r.status_code == 404:
         raise LookupError("404_NOT_FOUND")
@@ -1614,12 +1813,10 @@ def get_ad_video_transcript(
 def _fetch_external_url(settings: AppSettings, url: str, *, timeout: float = 16.0) -> httpx.Response:
     proxy_u = _get_active_media_proxy(settings)
     try:
-        with httpx.Client(proxy=proxy_u, timeout=timeout, follow_redirects=True, headers=US_STORE_HEADERS) as c:
-            return c.get(url)
+        return _get_ext_html_client(proxy_u).get(url, timeout=timeout)
     except httpx.RequestError:
         if proxy_u:
-            with httpx.Client(timeout=timeout, follow_redirects=True, headers=US_STORE_HEADERS) as c2:
-                return c2.get(url)
+            return _get_ext_html_client(None).get(url, timeout=timeout)
         raise
 
 
@@ -2061,7 +2258,11 @@ _FB_MEDIA_POOL_LOCK = threading.Lock()
 _FB_MEDIA_CLIENTS: dict[str, httpx.Client] = {}
 _FB_INFLIGHT_LOCK = threading.Lock()
 _FB_INFLIGHT_EVENTS: dict[str, threading.Event] = {}
-_FB_PREFETCH_POOL = ThreadPoolExecutor(max_workers=12, thread_name_prefix="fb-media-pre")
+_EXT_INFLIGHT_LOCK = threading.Lock()
+_EXT_INFLIGHT_EVENTS: dict[str, threading.Event] = {}
+_FB_PREFETCH_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="fb-media-pre")
+_FB_HEDGE_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="fb-hedge")
+_FB_HEDGE_DELAY_SEC = 2.2
 
 
 def _get_fb_media_client(proxy_u: str | None) -> httpx.Client:
@@ -2071,10 +2272,11 @@ def _get_fb_media_client(proxy_u: str | None) -> httpx.Client:
         if cli is None or cli.is_closed:
             cli = httpx.Client(
                 proxy=proxy_u,
-                timeout=httpx.Timeout(18.0, connect=9.0),
+                http2=_HTTP2_AVAILABLE,
+                timeout=httpx.Timeout(8.0, connect=3.5),
                 follow_redirects=True,
                 headers={"User-Agent": UA_DESKTOP, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"},
-                limits=httpx.Limits(max_connections=32, max_keepalive_connections=20, keepalive_expiry=60.0),
+                limits=httpx.Limits(max_connections=24, max_keepalive_connections=16, keepalive_expiry=120.0),
             )
             _FB_MEDIA_CLIENTS[key] = cli
         return cli
@@ -2164,7 +2366,7 @@ def fetch_and_cache_fb_image(
             _FB_INFLIGHT_EVENTS[key] = own_ev
 
     if wait_ev is not None:
-        wait_ev.wait(timeout=22.0)
+        wait_ev.wait(timeout=10.0)
         return _read_cached()
 
     try:
@@ -2173,30 +2375,67 @@ def fetch_and_cache_fb_image(
             return hit
 
         proxy_u = _get_active_media_proxy(settings)
-        # Never hang 18s+ falling back to direct GFW-blocked `.fbcdn.net` when a local proxy is active;
-        # retry once over the pooled proxy instead!
-        attempts = [proxy_u, proxy_u] if proxy_u else [None]
-        for idx, p_try in enumerate(attempts):
+
+        def _fetch_once(p_try: str | None) -> tuple[bytes | None, str, bool]:
+            """Return `(image_bytes_or_None, content_type, is_terminal_4xx)`."""
             try:
                 cli = _get_fb_media_client(p_try)
                 r = cli.get(media_url)
                 ct = (r.headers.get("content-type") or "").lower().split(";")[0].strip()
                 if r.is_success and ct.startswith("image/") and 0 < len(r.content) <= 15 * 1024 * 1024:
-                    tmp_b = bin_p.with_suffix(".tmp")
-                    tmp_b.write_bytes(r.content)
-                    tmp_b.replace(bin_p)
-                    meta_p.write_text(json.dumps({"content_type": ct}), encoding="utf-8")
-                    if thumb_p:
-                        resized = _make_resized_fb_thumb(bin_p, thumb_p, eff_w)
-                        if resized:
-                            return resized
-                    return bin_p, ct
+                    return r.content, ct, False
                 if r.status_code in (403, 404, 410):
-                    break
+                    return None, "", True
             except Exception:
-                if idx == 0 and len(attempts) > 1:
-                    time.sleep(0.25)
-                continue
+                pass
+            return None, "", False
+
+        def _persist(raw_bytes: bytes, ct: str) -> tuple[Path, str]:
+            tmp_b = bin_p.with_suffix(".tmp")
+            tmp_b.write_bytes(raw_bytes)
+            tmp_b.replace(bin_p)
+            meta_p.write_text(json.dumps({"content_type": ct}), encoding="utf-8")
+            if thumb_p:
+                resized = _make_resized_fb_thumb(bin_p, thumb_p, eff_w)
+                if resized:
+                    return resized
+            return bin_p, ct
+
+        # Hedged fetch over persistent HTTP/2 pool:
+        # 95%+ of normal requests complete in ~200-900ms with 1 single request;
+        # only stragglers stalling >2.2s (e.g. cross-border TCP retransmit) fire 1 parallel racer!
+        f1 = _FB_HEDGE_POOL.submit(_fetch_once, proxy_u)
+        done1, _ = cf_wait([f1], timeout=_FB_HEDGE_DELAY_SEC)
+        if f1 in done1:
+            img_b, img_ct, is_term = f1.result()
+            if img_b is not None:
+                return _persist(img_b, img_ct)
+            if is_term:
+                return None
+            # Fast transient error -> 1 quick retry
+            img_b2, img_ct2, _ = _fetch_once(proxy_u)
+            if img_b2 is not None:
+                return _persist(img_b2, img_ct2)
+            return None
+
+        # Attempt 1 stalled >2.2s -> launch hedged racer concurrently & take whichever succeeds first
+        f2 = _FB_HEDGE_POOL.submit(_fetch_once, proxy_u)
+        pending = {f1, f2}
+        deadline = time.monotonic() + 7.5
+        while pending:
+            rem = max(0.1, deadline - time.monotonic())
+            done_set, pending = cf_wait(pending, timeout=rem, return_when=FIRST_COMPLETED)
+            if not done_set:
+                break
+            for fut in done_set:
+                try:
+                    img_b, img_ct, is_term = fut.result()
+                except Exception:
+                    continue
+                if img_b is not None:
+                    return _persist(img_b, img_ct)
+                if is_term:
+                    return None
         return None
     finally:
         if own_ev is not None:
@@ -2204,6 +2443,76 @@ def fetch_and_cache_fb_image(
             with _FB_INFLIGHT_LOCK:
                 if _FB_INFLIGHT_EVENTS.get(key) is own_ev:
                     _FB_INFLIGHT_EVENTS.pop(key, None)
+
+
+def fetch_and_cache_ext_image(
+    settings: AppSettings,
+    image_url: str,
+) -> tuple[Path, str] | None:
+    """Download & persist public external product image once to local SSD (`data/intel_media/ext_cache/`)
+    using persistent HTTP/2 keep-alive pool + singleflight dedup (repeat hits serve in ~2ms).
+    """
+    if not is_safe_public_http_url(image_url):
+        return None
+    cache_dir = settings.intel_media_dir / "ext_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha1(image_url.encode("utf-8")).hexdigest()
+    meta_p = cache_dir / f"{key}.json"
+    bin_p = cache_dir / f"{key}.bin"
+
+    def _read_cached() -> tuple[Path, str] | None:
+        if bin_p.exists() and meta_p.exists() and bin_p.stat().st_size > 0:
+            try:
+                ct = json.loads(meta_p.read_text(encoding="utf-8")).get("content_type") or "image/jpeg"
+                return bin_p, ct
+            except Exception:
+                pass
+        return None
+
+    hit = _read_cached()
+    if hit:
+        return hit
+
+    wait_ev: threading.Event | None = None
+    own_ev: threading.Event | None = None
+    with _EXT_INFLIGHT_LOCK:
+        existing_ev = _EXT_INFLIGHT_EVENTS.get(key)
+        if existing_ev is not None:
+            wait_ev = existing_ev
+        else:
+            own_ev = threading.Event()
+            _EXT_INFLIGHT_EVENTS[key] = own_ev
+
+    if wait_ev is not None:
+        wait_ev.wait(timeout=12.0)
+        return _read_cached()
+
+    try:
+        hit = _read_cached()
+        if hit:
+            return hit
+        proxy_u = _get_active_media_proxy(settings)
+        for p_try in ([proxy_u, None] if proxy_u else [None]):
+            try:
+                r = _get_ext_img_client(p_try).get(image_url)
+                ct = (r.headers.get("content-type") or "").lower().split(";")[0].strip()
+                if r.is_success and ct.startswith("image/") and 0 < len(r.content) <= 12 * 1024 * 1024:
+                    tmp_b = bin_p.with_suffix(".tmp")
+                    tmp_b.write_bytes(r.content)
+                    tmp_b.replace(bin_p)
+                    meta_p.write_text(json.dumps({"content_type": ct}), encoding="utf-8")
+                    return bin_p, ct
+                if r.status_code in (403, 404, 410):
+                    break
+            except Exception:
+                continue
+        return None
+    finally:
+        if own_ev is not None:
+            own_ev.set()
+            with _EXT_INFLIGHT_LOCK:
+                if _EXT_INFLIGHT_EVENTS.get(key) is own_ev:
+                    _EXT_INFLIGHT_EVENTS.pop(key, None)
 
 
 def prefetch_fb_media_urls_bg(
@@ -2225,7 +2534,7 @@ def prefetch_fb_media_urls_bg(
         clean_urls.append(u)
     if not clean_urls:
         return
-    for u in clean_urls[:28]:
+    for u in clean_urls[:8]:
         try:
             _FB_PREFETCH_POOL.submit(fetch_and_cache_fb_image, settings, u, max_width=max_width)
         except Exception:

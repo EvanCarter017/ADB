@@ -714,11 +714,13 @@ def test_v31_10_zero_touch_auto_reports_and_auto_memory_archiving(v31_env):
 
     ak = _login(app, "AK", "ak123")
     cp0 = ak.get("/api/me/cockpit").json()
-    assert len(cp0["periodic_reports"]["daily"]) >= 1
-    assert len(cp0["periodic_reports"]["weekly"]) >= 1
-    assert len(cp0["periodic_reports"]["monthly"]) >= 1
+    # V4 on-demand paradigm: brand-new buyer cockpit does NOT auto-generate empty periodic reports; exposes heatmap instead
+    assert cp0["periodic_reports"]["daily"] == []
+    assert cp0["periodic_reports"]["weekly"] == []
+    assert cp0["periodic_reports"]["monthly"] == []
+    assert cp0["periodic_reports"]["heatmap"]["summary"]["total_generations"] == 0
 
-    # 2. Upload canonical CSV for 2026-10-06 (2026-W41 / 2026-10) -> auto-generates DAILY, WEEKLY, MONTHLY without calling /api/reports/generate!
+    # 2. Upload canonical CSV for 2026-10-06 (2026-W41 / 2026-10) -> still 0 auto-generated reports; manual generation works cleanly!
     csv_ak = (
         "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Country,Amount spent (USD),Impressions,Link clicks,Landing page views,Purchases\n"
         "2026-10-06,2026-10-06,AK_US_CBO_1006,ad_ak_01,AK_US_LinkCard_1006,US,68.00,800,30,26,0\n"
@@ -726,12 +728,10 @@ def test_v31_10_zero_touch_auto_reports_and_auto_memory_archiving(v31_env):
     assert ak.post("/api/ad-accounts/AK_ACC_01/status", json={"site_id": s_new, "account_status": "ACTIVE"}).status_code == 200
     assert ak.post("/api/csv/upload", data={"site_id": s_new, "ad_account_id": "AK_ACC_01", "snapshot_kind": "DAILY_CANONICAL"}, files={"file": ("ak_1006.csv", csv_ak, "text/csv")}).status_code == 200
 
-    rpts_after_csv = ak.get("/api/reports/list").json()["reports"]
-    assert any(r["report_type"] == "DAILY" and r["period_key"] == "2026-10-06" for r in rpts_after_csv)
-    assert any(r["report_type"] == "WEEKLY" and r["period_key"] == "2026-W41" for r in rpts_after_csv)
-    assert any(r["report_type"] == "MONTHLY" and r["period_key"] == "2026-10" for r in rpts_after_csv)
+    assert ak.get("/api/reports/list").json()["reports"] == []
+    assert ak.post("/api/reports/generate", json={"report_type": "DAILY", "period_key": "2026-10-06"}).status_code == 200
 
-    # 3. Delayed order arrives via /api/orders/ingest for 2026-10-06 -> WEEKLY & MONTHLY auto-update (`delayed_backfill_orders == 1`) + AUTO_SQL memory!
+    # 3. Delayed order arrives via /api/orders/ingest for 2026-10-06 -> manual WEEKLY & MONTHLY pick up exact delayed_backfill_orders == 1 + AUTO_SQL memory!
     assert admin.post(
         "/api/orders/ingest",
         json={
@@ -750,9 +750,8 @@ def test_v31_10_zero_touch_auto_reports_and_auto_memory_archiving(v31_env):
         },
     ).status_code == 200
 
-    rpts_after_ord = ak.get("/api/reports/list").json()["reports"]
-    wk_41 = next(r for r in rpts_after_ord if r["report_type"] == "WEEKLY" and r["period_key"] == "2026-W41")
-    mo_10 = next(r for r in rpts_after_ord if r["report_type"] == "MONTHLY" and r["period_key"] == "2026-10")
+    wk_41 = ak.post("/api/reports/generate", json={"report_type": "WEEKLY", "period_key": "2026-W41"}).json()["report"]
+    mo_10 = ak.post("/api/reports/generate", json={"report_type": "MONTHLY", "period_key": "2026-10"}).json()["report"]
     assert wk_41["sql_truth"]["paid_orders_cnt"] == 1
     assert wk_41["sql_truth"]["delayed_backfill_orders"] == 1
     assert mo_10["sql_truth"]["paid_orders_cnt"] == 1

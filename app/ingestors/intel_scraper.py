@@ -302,6 +302,24 @@ def sync_tech_user_to_db(settings: AppSettings, con: sqlite3.Connection) -> None
     con.commit()
 
 
+def mask_proxy_url(raw_url: str) -> str:
+    """Mask embedded username:password inside http(s)/socks5 proxy URLs before returning to UI."""
+    s = str(raw_url or "").strip()
+    if not s or "@" not in s:
+        return s
+    try:
+        u = urlparse(s)
+        if u.username or u.password:
+            hostport = u.hostname or ""
+            if u.port:
+                hostport = f"{hostport}:{u.port}"
+            scheme = u.scheme or "http"
+            return f"{scheme}://***:***@{hostport}{u.path or ''}"
+    except Exception:
+        pass
+    return re.sub(r"://[^/@]+@", "://***:***@", s)
+
+
 def get_masked_scrapers_config(settings: AppSettings) -> dict[str, Any]:
     """Return `scrapers.local.json` with all secrets masked (strictly for `TECH` console only)."""
     cfg = ensure_scrapers_config(settings)
@@ -310,10 +328,12 @@ def get_masked_scrapers_config(settings: AppSettings) -> dict[str, Any]:
     sa = provs.get("searchapi") or {}
     ap = provs.get("apify") or {}
     ta = cfg.get("tech_account") or {}
+    raw_proxy = str(cfg.get("media_proxy_url") if cfg.get("media_proxy_url") is not None else "http://127.0.0.1:8800").strip()
     return {
         "default_provider": cfg.get("default_provider", "scrapecreators"),
         "auto_fallback": bool(cfg.get("auto_fallback", False)),
-        "media_proxy_url": str(cfg.get("media_proxy_url") or "http://127.0.0.1:8800"),
+        "media_proxy_url": mask_proxy_url(raw_proxy),
+        "media_proxy_has_auth": bool("@" in raw_proxy),
         "providers": {
             "scrapecreators": {
                 "enabled": bool(sc.get("enabled", True)),
@@ -350,7 +370,13 @@ def save_scrapers_config(settings: AppSettings, updates: dict[str, Any], con: sq
     if updates.get("default_provider") in ("scrapecreators", "apify", "searchapi"):
         cur["default_provider"] = str(updates["default_provider"])
     if "media_proxy_url" in updates and updates["media_proxy_url"] is not None:
-        cur["media_proxy_url"] = str(updates["media_proxy_url"]).strip()
+        new_p = str(updates["media_proxy_url"]).strip()
+        cur_p = str(cur.get("media_proxy_url") or "").strip()
+        # Preserve stored credentials when UI submits unchanged masked placeholder (`scheme://***:***@host:port`)
+        if new_p and "***:***@" in new_p and cur_p and new_p == mask_proxy_url(cur_p):
+            pass
+        else:
+            cur["media_proxy_url"] = new_p
     if "auto_fallback" in updates:
         cur["auto_fallback"] = bool(updates["auto_fallback"])
 

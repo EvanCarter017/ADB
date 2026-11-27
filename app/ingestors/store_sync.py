@@ -353,14 +353,30 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
     settlement_pt = str(payload.get("settlement_date_pt") or to_settlement_date_pt(raw_created_at or created_at))
     order_source = str(payload.get("order_source") or "STORE_1ST").strip().upper()
     payment_status_raw = str(payload.get("payment_status") or payload.get("status") or "PAID").strip().upper()
-    if payment_status_raw in ("COMPLETED", "PROCESSING", "PAID", "SUCCEEDED"):
+    raw_norm = str(payload.get("payment_status_norm") or "").strip().upper()
+    if payment_status_raw in ("COMPLETED", "PROCESSING", "PAID", "SUCCEEDED") or raw_norm == "PAID":
         payment_status = "PAID"
-    elif payment_status_raw in ("REFUNDED", "CHARGEBACK"):
+        payment_status_norm = raw_norm or "PAID"
+    elif payment_status_raw in ("REFUNDED", "CHARGEBACK") or raw_norm == "REFUNDED":
         payment_status = "REFUNDED"
-    elif payment_status_raw in ("UNPAID_CHECKOUT", "PENDING", "FAILED", "CANCELLED", "ON-HOLD", "ON_HOLD"):
+        payment_status_norm = raw_norm or "REFUNDED"
+    elif payment_status_raw in ("UNPAID_CHECKOUT", "PENDING", "FAILED", "CANCELLED", "ON-HOLD", "ON_HOLD") or raw_norm in ("UNPAID_CHECKOUT", "FAILED", "CANCELLED"):
         payment_status = "UNPAID_CHECKOUT"
+        if raw_norm:
+            payment_status_norm = raw_norm
+        elif payment_status_raw in ("FAILED", "CANCELLED"):
+            payment_status_norm = payment_status_raw
+        else:
+            payment_status_norm = "UNPAID_CHECKOUT"
     else:
         payment_status = payment_status_raw or "PAID"
+        payment_status_norm = raw_norm or (payment_status if payment_status in ("PAID", "REFUNDED", "UNPAID_CHECKOUT") else "OTHER")
+    failure_reason = str(payload.get("failure_reason") or "").strip() or None
+    gateway_error_code = str(payload.get("gateway_error_code") or "").strip() or None
+    raw_attempts = payload.get("payment_attempts")
+    payment_attempts = max(0, int(round(parse_float(raw_attempts, default=0.0)))) if (raw_attempts is not None and str(raw_attempts).strip() != "") else None
+    last_attempt_state = str(payload.get("last_attempt_state") or "").strip() or None
+    day_applied_tz = str(payload.get("day_applied_tz") or "").strip()[:10] or None
     raw_pm = str(
         payload.get("payment_channel") or payload.get("payment_method") or payload.get("gateway") or "REPAY_CARD"
     ).strip().upper()
@@ -551,6 +567,7 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
     )
     if refund_usd > 0 and gross_before_refund > 0 and refund_usd >= gross_before_refund:
         payment_status = "REFUNDED"
+        payment_status_norm = "REFUNDED"
     gross_paid = round(max(0.0, gross_before_refund - refund_usd), 2) if (refund_usd > 0 and payment_status != "REFUNDED") else gross_before_refund
 
     # Iron Law #4: Preserve frozen FX, COGS basis key, COGS USD, shipping cost, LEGACY_UNBOUND baseline & manual test flag for existing historical orders!
@@ -607,14 +624,18 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
             browser_lang, prob_fingerprint, avs_conflict_flag, is_internal_test, payment_status, payment_channel,
             items_json, subtotal_usd, discount_usd, shipping_paid_usd, gross_paid_usd,
             snapshot_fx_rate, cogs_100box_usd, cogs_basis_key_used, snapshot_cogs_usd, shipping_cost_usd,
-            acct_net_profit_usd, cash_net_profit_usd, rescue_status, rescue_note, settlement_date_pt, created_at_gmt
+            acct_net_profit_usd, cash_net_profit_usd, rescue_status, rescue_note,
+            payment_status_norm, failure_reason, gateway_error_code, payment_attempts, last_attempt_state, day_applied_tz,
+            settlement_date_pt, created_at_gmt
         ) VALUES (
             ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
-            ?, ?, 'NONE', ?, ?, ?
+            ?, ?, 'NONE', ?,
+            ?, ?, ?, ?, ?, ?,
+            ?, ?
         )
         """,
         (
@@ -652,6 +673,12 @@ def ingest_unified_order(reg: DynamicRegistry, payload: dict[str, Any], *, run_r
             fin["acct_net_profit_usd"] if payment_status == "PAID" else 0.0,
             fin["cash_net_profit_usd"] if payment_status == "PAID" else 0.0,
             payload.get("note") or payload.get("rescue_note"),
+            payment_status_norm,
+            failure_reason,
+            gateway_error_code,
+            payment_attempts,
+            last_attempt_state,
+            day_applied_tz,
             settlement_pt,
             created_at,
         ),
@@ -1580,12 +1607,23 @@ def _parse_bridge_board_row(raw: dict[str, Any], *, cr_hint: str = "") -> dict[s
     if visitors == 0 and valid_visitors > 0:
         visitors = valid_visitors + intent_invalid
 
+    view_content = _int_any("view_content", "vc", "product_views")
     add_to_cart = _int_any("add_to_cart", "atc", "cart", "adds_to_cart")
     checkout = _int_any("checkout", "checkouts", "ic", "initiate_checkout", "checkouts_initiated")
+    add_address = _int_any("add_address", "address", "shipping_address")
+    add_shipping = _int_any("add_shipping", "shipping", "shipping_method")
+    add_payment_info = _int_any("add_payment_info", "payment_info", "add_payment")
     cashier = _int_any("cashier", "cashier_count", "stage4", "stage_4", "entered_cashier")
     orders = _int_any("orders", "paid_orders", "purchases", "orders_count")
     clicks = _int_any("clicks", "link_clicks", "outbound_clicks")
     impressions = _int_any("impressions", "impr")
+
+    raw_events = raw.get("events") if isinstance(raw.get("events"), dict) else {}
+    events: dict[str, int] = {}
+    if raw_events:
+        for ek in ("view_content", "add_to_cart", "checkout", "add_address", "add_shipping", "add_payment_info", "cashier", "orders"):
+            if ek in raw_events and raw_events[ek] is not None and str(raw_events[ek]).strip() != "":
+                events[ek] = max(0, int(round(parse_float(raw_events[ek], default=0.0))))
 
     spend_usd = _cents_or_usd(raw, ("spend_cents", "ad_spend_cents"), ("spend_usd", "spend"), default=0.0)
     sales_usd = _cents_or_usd(raw, ("sales_cents", "revenue_cents", "subtotal_cents", "net_sales_cents"), ("sales_usd", "sales", "revenue_usd"), default=0.0)
@@ -1612,10 +1650,15 @@ def _parse_bridge_board_row(raw: dict[str, Any], *, cr_hint: str = "") -> dict[s
         "intent_mid": intent_mid,
         "intent_low": intent_low,
         "intent_invalid": intent_invalid,
+        "view_content": view_content,
         "add_to_cart": add_to_cart,
         "checkout": checkout,
+        "add_address": add_address,
+        "add_shipping": add_shipping,
+        "add_payment_info": add_payment_info,
         "cashier": cashier,
         "orders": orders,
+        "events": events,
         "clicks": clicks,
         "impressions": impressions,
         "spend_usd": spend_usd,
@@ -2086,6 +2129,8 @@ def ingest_store_bridge_payload(
     norm_payload = _unwrap_checkpoint_payload(payload if isinstance(payload, dict) else {})
     eff_bridge_attr = normalize_attribution_mode(attribution_mode or norm_payload.get("attribution_mode"), default="BOUND_VERIFIED")
     store_tz = str(norm_payload.get("store_timezone") or "").strip()
+    applied_tz = str(norm_payload.get("applied_timezone") or "").strip()
+    eff_daily_tz = applied_tz or store_tz or ""
     if store_tz:
         try:
             reg.con.execute(
@@ -2225,25 +2270,39 @@ def ingest_store_bridge_payload(
             if is_unregistered_cr_code(rec["cr_code"]) or is_aggregate_total_token(rec["cr_code"]):
                 continue
             d_key = rec["date"] or today_pt_str()
-            daily_by_cr.setdefault(rec["cr_code"], {})[d_key] = {
+            d_entry: dict[str, Any] = {
                 "visitors": rec["visitors"],
                 "valid_visitors": rec["valid_visitors"],
                 "intent_high": rec["intent_high"],
                 "intent_mid": rec["intent_mid"],
                 "intent_low": rec["intent_low"],
                 "intent_invalid": rec["intent_invalid"],
+                "view_content": rec["view_content"],
                 "add_to_cart": rec["add_to_cart"],
                 "checkout": rec["checkout"],
+                "add_address": rec["add_address"],
+                "add_shipping": rec["add_shipping"],
+                "add_payment_info": rec["add_payment_info"],
                 "cashier": rec["cashier"],
                 "orders": rec["orders"],
                 "clicks": rec["clicks"],
                 "spend_usd": rec["spend_usd"],
                 "sales_usd": rec["sales_usd"],
             }
+            if rec.get("events"):
+                d_entry["events"] = rec["events"]
+            if eff_daily_tz:
+                d_entry["_tz"] = eff_daily_tz
+            daily_by_cr.setdefault(rec["cr_code"], {})[d_key] = d_entry
 
     # Derive range aggregates from `daily_rows` if a creative appeared only in `daily_rows`
     for c_code, day_map in daily_by_cr.items():
         if c_code not in parsed_board:
+            ev_sum: dict[str, int] = {}
+            for x in day_map.values():
+                if isinstance(x.get("events"), dict):
+                    for ek, ev_v in x["events"].items():
+                        ev_sum[ek] = ev_sum.get(ek, 0) + max(0, int(ev_v or 0))
             agg = {
                 "cr_code": c_code,
                 "date": "",
@@ -2254,10 +2313,15 @@ def ingest_store_bridge_payload(
                 "intent_mid": sum(x["intent_mid"] for x in day_map.values()),
                 "intent_low": sum(x["intent_low"] for x in day_map.values()),
                 "intent_invalid": sum(x["intent_invalid"] for x in day_map.values()),
+                "view_content": sum(x.get("view_content", 0) for x in day_map.values()),
                 "add_to_cart": sum(x["add_to_cart"] for x in day_map.values()),
                 "checkout": sum(x["checkout"] for x in day_map.values()),
+                "add_address": sum(x.get("add_address", 0) for x in day_map.values()),
+                "add_shipping": sum(x.get("add_shipping", 0) for x in day_map.values()),
+                "add_payment_info": sum(x.get("add_payment_info", 0) for x in day_map.values()),
                 "cashier": sum(x["cashier"] for x in day_map.values()),
                 "orders": sum(x["orders"] for x in day_map.values()),
+                "events": ev_sum,
                 "clicks": sum(x["clicks"] for x in day_map.values()),
                 "impressions": 0,
                 "spend_usd": round(sum(x["spend_usd"] for x in day_map.values()), 2),
@@ -2305,7 +2369,7 @@ def ingest_store_bridge_payload(
         new_days = daily_by_cr.get(c_code) or {}
 
         existing_row = reg.con.execute(
-            "SELECT store_daily_truth_json, store_profiles_json, lifecycle_state FROM creatives_vault WHERE global_cr_id = ?",
+            "SELECT store_daily_truth_json, store_profiles_json, store_events_json, lifecycle_state FROM creatives_vault WHERE global_cr_id = ?",
             (gid,),
         ).fetchone()
         if existing_row and str(existing_row["lifecycle_state"] or "").upper() == "LEGACY_ARCHIVED":
@@ -2315,14 +2379,27 @@ def ingest_store_bridge_payload(
             try:
                 old_d = json.loads(existing_row["store_daily_truth_json"])
                 if isinstance(old_d, dict):
-                    merged_days.update(old_d)
+                    old_meta_tz = str(old_d.get("_meta_tz") or "")
+                    for ok_d, ov_d in old_d.items():
+                        if ok_d == "_meta_tz":
+                            continue
+                        if not isinstance(ov_d, dict):
+                            continue
+                        row_tz = str(ov_d.get("_tz") or old_meta_tz or "")
+                        # When migrating to explicit `applied_timezone` (e.g. `UTC-08:00`), prune stale keys >= `range_from` from a different timezone
+                        if applied_tz and row_tz != applied_tz and range_from and str(ok_d)[:10] >= range_from:
+                            continue
+                        merged_days[ok_d] = ov_d
             except ValueError:
                 pass
         merged_days.update(new_days)
+        if eff_daily_tz and merged_days:
+            merged_days["_meta_tz"] = eff_daily_tz
         days_json = json.dumps(merged_days, ensure_ascii=False) if merged_days else (existing_row["store_daily_truth_json"] if existing_row else None)
         prof_json = json.dumps(p_rec, ensure_ascii=False) if p_rec else (existing_row["store_profiles_json"] if existing_row else None)
 
         if b_rec is not None:
+            events_json = json.dumps(b_rec["events"], ensure_ascii=False) if b_rec.get("events") else (existing_row["store_events_json"] if existing_row else None)
             reg.con.execute(
                 """
                 UPDATE creatives_vault
@@ -2337,12 +2414,17 @@ def ingest_store_bridge_payload(
                     store_intent_mid = ?,
                     store_intent_low = ?,
                     store_intent_invalid = ?,
+                    store_view_content_cnt = ?,
                     store_add_to_cart_cnt = ?,
                     store_checkout_cnt = ?,
+                    store_add_address_cnt = ?,
+                    store_add_shipping_cnt = ?,
+                    store_add_payment_info_cnt = ?,
                     store_cashier_cnt = ?,
                     store_orders_cnt = ?,
                     store_sales_usd = ?,
                     store_spend_usd = ?,
+                    store_events_json = ?,
                     store_profiles_json = ?,
                     store_daily_truth_json = ?
                 WHERE global_cr_id = ?
@@ -2359,12 +2441,17 @@ def ingest_store_bridge_payload(
                     b_rec["intent_mid"],
                     b_rec["intent_low"],
                     b_rec["intent_invalid"],
+                    b_rec.get("view_content", 0),
                     b_rec["add_to_cart"],
                     b_rec["checkout"],
+                    b_rec.get("add_address", 0),
+                    b_rec.get("add_shipping", 0),
+                    b_rec.get("add_payment_info", 0),
                     b_rec["cashier"],
                     b_rec["orders"],
                     b_rec["sales_usd"],
                     b_rec["spend_usd"],
+                    events_json,
                     prof_json,
                     days_json,
                     gid,
@@ -2483,6 +2570,7 @@ def ingest_store_bridge_payload(
         {
             "synced_at": now,
             "store_timezone": store_tz or None,
+            "applied_timezone": applied_tz or store_tz or None,
             "range_from": range_from,
             "range_to": range_to,
             "mode": str(norm_payload.get("mode") or "last"),
@@ -2503,6 +2591,76 @@ def ingest_store_bridge_payload(
         reg.con.execute(
             "UPDATE sites SET bridge_alerts_json = ? WHERE site_id = ?",
             (json.dumps(bridge_alerts_obj, ensure_ascii=False), sid),
+        )
+
+    # 4.5) Site-level 0.34.17 8-step funnel snapshot (`total`, `unattributed`, `store_total`, `dashboard_funnel`, `daily_totals`)
+    raw_daily_totals = norm_payload.get("daily_totals")
+    has_site_funnel_snap = bool(
+        isinstance(rb_envelope.get("total"), dict)
+        or isinstance(rb_envelope.get("unattributed"), dict)
+        or isinstance(rb_envelope.get("store_total"), dict)
+        or isinstance(rb_envelope.get("dashboard_funnel"), dict)
+        or (isinstance(raw_daily_totals, list) and len(raw_daily_totals) > 0)
+    )
+    if has_site_funnel_snap:
+        prev_snap_row = reg.con.execute(
+            "SELECT store_funnel_snapshot_json FROM sites WHERE site_id = ?",
+            (sid,),
+        ).fetchone()
+        prev_daily_totals: dict[str, Any] = {}
+        prev_snap_tz = ""
+        if prev_snap_row and prev_snap_row["store_funnel_snapshot_json"]:
+            try:
+                prev_obj = json.loads(prev_snap_row["store_funnel_snapshot_json"])
+                if isinstance(prev_obj, dict):
+                    prev_snap_tz = str(prev_obj.get("applied_timezone") or prev_obj.get("store_timezone") or "")
+                    if isinstance(prev_obj.get("daily_totals_by_day"), dict):
+                        for dk_p, dv_p in prev_obj["daily_totals_by_day"].items():
+                            if not isinstance(dv_p, dict):
+                                continue
+                            row_tz_p = str(dv_p.get("_tz") or prev_snap_tz or "")
+                            if applied_tz and row_tz_p != applied_tz and range_from and str(dk_p)[:10] >= range_from:
+                                continue
+                            prev_daily_totals[str(dk_p)[:10]] = dv_p
+            except ValueError:
+                pass
+        if isinstance(raw_daily_totals, list):
+            for dt_item in raw_daily_totals:
+                if not isinstance(dt_item, dict):
+                    continue
+                d_k = str(dt_item.get("day") or dt_item.get("date") or "").strip()[:10]
+                if not d_k:
+                    continue
+                dt_clean = {
+                    "day": d_k,
+                    "total": dt_item.get("total") if isinstance(dt_item.get("total"), dict) else {},
+                    "unattributed": dt_item.get("unattributed") if isinstance(dt_item.get("unattributed"), dict) else {},
+                    "store_total": dt_item.get("store_total") if isinstance(dt_item.get("store_total"), dict) else {},
+                }
+                if eff_daily_tz:
+                    dt_clean["_tz"] = eff_daily_tz
+                prev_daily_totals[d_k] = dt_clean
+        # Keep most recent 90 days in `daily_totals_by_day` to keep JSON compact
+        if len(prev_daily_totals) > 90:
+            keep_days = sorted(prev_daily_totals.keys())[-90:]
+            prev_daily_totals = {k: prev_daily_totals[k] for k in keep_days}
+
+        site_funnel_snap = {
+            "synced_at": now,
+            "range_from": range_from,
+            "range_to": range_to,
+            "mode": str(norm_payload.get("mode") or "last"),
+            "store_timezone": store_tz or None,
+            "applied_timezone": applied_tz or store_tz or None,
+            "total": rb_envelope.get("total") if isinstance(rb_envelope.get("total"), dict) else None,
+            "unattributed": rb_envelope.get("unattributed") if isinstance(rb_envelope.get("unattributed"), dict) else None,
+            "store_total": rb_envelope.get("store_total") if isinstance(rb_envelope.get("store_total"), dict) else None,
+            "dashboard_funnel": rb_envelope.get("dashboard_funnel") if isinstance(rb_envelope.get("dashboard_funnel"), dict) else None,
+            "daily_totals_by_day": prev_daily_totals,
+        }
+        reg.con.execute(
+            "UPDATE sites SET store_funnel_snapshot_json = ? WHERE site_id = ?",
+            (json.dumps(site_funnel_snap, ensure_ascii=False), sid),
         )
 
     # 5) Legacy session-level `visitors` / list `profiles` / `valid_visitors` (100% backward compatible!)
@@ -2606,6 +2764,7 @@ def ingest_store_bridge_payload(
         "ok": True,
         "site_id": sid,
         "store_timezone": store_tz or None,
+        "applied_timezone": applied_tz or store_tz or None,
         "range_from": range_from,
         "range_to": range_to,
         "partial": is_partial,

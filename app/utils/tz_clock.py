@@ -20,10 +20,23 @@ UTC_TZ = timezone.utc
 def safe_zoneinfo(tz_name: str | None, fallback: str = PT_TZ_NAME) -> tzinfo:
     name = (tz_name or "").strip() or fallback
     low = name.lower()
-    if low in {"utc-8", "gmt-8", "us-west-fixed", "america/los_angeles", "pst", "pt"}:
+    if low in {"utc-8", "utc-08", "utc-08:00", "gmt-8", "gmt-08", "gmt-08:00", "-08:00", "us-west-fixed", "america/los_angeles", "pst", "pt"}:
         return PT_TZ
-    if low in {"asia/shanghai", "asia/hong_kong", "asia/taipei", "utc+8", "gmt+8"}:
+    if low in {"asia/shanghai", "asia/hong_kong", "asia/taipei", "utc+8", "utc+08", "utc+08:00", "gmt+8", "gmt+08", "gmt+08:00", "+08:00"}:
         return BJT_TZ
+    if low in {"utc", "gmt", "z", "utc+0", "utc+00:00", "+00:00"}:
+        return UTC_TZ
+    # Generic fixed offset parsing like `UTC-05:00`, `UTC+09:00`, `-07:00`, `+05:30`
+    cleaned = low.replace("utc", "").replace("gmt", "").strip()
+    if len(cleaned) >= 2 and cleaned[0] in ("+", "-"):
+        sign = 1 if cleaned[0] == "+" else -1
+        rest = cleaned[1:]
+        parts = rest.split(":")
+        if len(parts) in (1, 2) and all(p.isdigit() for p in parts):
+            hrs = int(parts[0])
+            mins = int(parts[1]) if len(parts) == 2 else 0
+            if hrs <= 14 and mins < 60:
+                return timezone(timedelta(hours=sign * hrs, minutes=sign * mins))
     try:
         return ZoneInfo(name)
     except Exception:

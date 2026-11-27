@@ -285,10 +285,10 @@ def test_adlib_team_wide_rbac_credit_masking_and_8d_penetration(adlib_env):
     h_buyer = _auth_headers(client, "GH", "buyer123")
     h_tech = _auth_headers(client, "tech", "tech888")
 
-    # 1. Topology closure remains 100% healthy with 40 active tables (including site_adlib_favorites per-site isolation table)
+    # 1. Topology closure remains 100% healthy with 42 active tables (including periodic_report_generation_logs)
     topo = client.get("/api/admin/topology-audit", headers=h_admin).json()
     assert topo["healthy"] is True
-    assert topo["active_tables_count"] == 40
+    assert topo["active_tables_count"] == 42
 
     # 2. TECH is strictly blocked (403) from business/creative External Ad Library endpoints
     assert client.post("/api/adlib/search", headers=h_tech, json={"query": "Peptides"}).status_code == 403

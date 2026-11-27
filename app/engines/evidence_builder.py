@@ -479,8 +479,10 @@ def build_cited_visitors(
         f"""
         SELECT cv.global_cr_id, cv.store_visitors_cnt, cv.store_valid_visitors_cnt,
                cv.store_intent_high, cv.store_intent_mid, cv.store_intent_low, cv.store_intent_invalid,
-               cv.store_add_to_cart_cnt, cv.store_checkout_cnt, cv.store_cashier_cnt, cv.store_orders_cnt,
-               cv.store_profiles_json, cv.store_daily_truth_json, s.store_timezone
+               cv.store_view_content_cnt, cv.store_add_to_cart_cnt, cv.store_checkout_cnt,
+               cv.store_add_address_cnt, cv.store_add_shipping_cnt, cv.store_add_payment_info_cnt,
+               cv.store_cashier_cnt, cv.store_orders_cnt,
+               cv.store_events_json, cv.store_profiles_json, cv.store_daily_truth_json, s.store_timezone
         FROM creatives_vault cv
         LEFT JOIN sites s ON s.site_id = cv.site_id
         WHERE {' AND '.join(cv_clauses)}
@@ -497,10 +499,15 @@ def build_cited_visitors(
     tot_im = 0
     tot_il = 0
     tot_iinv = 0
+    tot_vc = 0
     tot_atc = 0
     tot_chk = 0
+    tot_addr = 0
+    tot_ship = 0
+    tot_pay = 0
     tot_cash = 0
     tot_ord = 0
+    tot_events: dict[str, int] = {}
 
     flag_pos = 0.0
     flag_tot = 0.0
@@ -513,12 +520,19 @@ def build_cited_visitors(
     for r in cv_rows:
         # Optional date slice via store_daily_truth_json when date bounds are requested
         used_daily = False
-        d_vis = d_val = d_ih = d_im = d_il = d_iinv = d_atc = d_chk = d_cash = d_ord = 0
+        d_vis = d_val = d_ih = d_im = d_il = d_iinv = d_vc = d_atc = d_chk = d_addr = d_ship = d_pay = d_cash = d_ord = 0
+        d_ev: dict[str, int] = {}
         if (start_date_pt or end_date_pt) and r["store_daily_truth_json"]:
-            eff_end_store = expand_store_daily_end_date(end_date_pt, r["store_timezone"])
             try:
                 dmap = json.loads(r["store_daily_truth_json"])
                 if isinstance(dmap, dict):
+                    meta_tz = str(dmap.get("_meta_tz") or "").strip()
+                    if not meta_tz:
+                        for dm_probe in dmap.values():
+                            if isinstance(dm_probe, dict) and dm_probe.get("_tz"):
+                                meta_tz = str(dm_probe.get("_tz")).strip()
+                                break
+                    eff_end_store = expand_store_daily_end_date(end_date_pt, meta_tz or r["store_timezone"])
                     for d_str, dm in dmap.items():
                         if not isinstance(dm, dict):
                             continue
@@ -533,15 +547,24 @@ def build_cited_visitors(
                         d_im += int(dm.get("intent_mid") or 0)
                         d_il += int(dm.get("intent_low") or 0)
                         d_iinv += int(dm.get("intent_invalid") or 0)
+                        d_vc += int(dm.get("view_content") or 0)
                         d_atc += int(dm.get("add_to_cart") or 0)
                         d_chk += int(dm.get("checkout") or 0)
+                        d_addr += int(dm.get("add_address") or 0)
+                        d_ship += int(dm.get("add_shipping") or 0)
+                        d_pay += int(dm.get("add_payment_info") or 0)
                         d_cash += int(dm.get("cashier") or 0)
                         d_ord += int(dm.get("orders") or 0)
+                        if isinstance(dm.get("events"), dict):
+                            for ek, ev_v in dm["events"].items():
+                                d_ev[ek] = d_ev.get(ek, 0) + max(0, int(ev_v or 0))
             except ValueError:
                 used_daily = False
 
         if used_daily:
-            vis, val, ih, im, il, iinv, atc, chk, cash, ords = d_vis, d_val, d_ih, d_im, d_il, d_iinv, d_atc, d_chk, d_cash, d_ord
+            vis, val, ih, im, il, iinv = d_vis, d_val, d_ih, d_im, d_il, d_iinv
+            vc, atc, chk, addr, ship, pay, cash, ords = d_vc, d_atc, d_chk, d_addr, d_ship, d_pay, d_cash, d_ord
+            ev_cur = d_ev
         else:
             vis = int(r["store_visitors_cnt"] or 0)
             val = int(r["store_valid_visitors_cnt"] or 0)
@@ -549,10 +572,22 @@ def build_cited_visitors(
             im = int(r["store_intent_mid"] or 0)
             il = int(r["store_intent_low"] or 0)
             iinv = int(r["store_intent_invalid"] or 0)
+            vc = int(r["store_view_content_cnt"] or 0)
             atc = int(r["store_add_to_cart_cnt"] or 0)
             chk = int(r["store_checkout_cnt"] or 0)
+            addr = int(r["store_add_address_cnt"] or 0)
+            ship = int(r["store_add_shipping_cnt"] or 0)
+            pay = int(r["store_add_payment_info_cnt"] or 0)
             cash = int(r["store_cashier_cnt"] or 0)
             ords = int(r["store_orders_cnt"] or 0)
+            ev_cur = {}
+            if r["store_events_json"]:
+                try:
+                    raw_ev = json.loads(r["store_events_json"])
+                    if isinstance(raw_ev, dict):
+                        ev_cur = {str(k): max(0, int(v or 0)) for k, v in raw_ev.items()}
+                except ValueError:
+                    ev_cur = {}
 
         tot_vis += max(0, vis)
         tot_valid += max(0, val if val > 0 else max(0, vis - iinv))
@@ -560,10 +595,16 @@ def build_cited_visitors(
         tot_im += max(0, im)
         tot_il += max(0, il)
         tot_iinv += max(0, iinv)
+        tot_vc += max(0, vc)
         tot_atc += max(0, atc)
         tot_chk += max(0, chk)
+        tot_addr += max(0, addr)
+        tot_ship += max(0, ship)
+        tot_pay += max(0, pay)
         tot_cash += max(0, cash)
         tot_ord += max(0, ords)
+        for ek, ev_v in ev_cur.items():
+            tot_events[ek] = tot_events.get(ek, 0) + max(0, int(ev_v or 0))
 
         if r["store_profiles_json"]:
             try:
@@ -631,15 +672,21 @@ def build_cited_visitors(
         "store_funnel": {
             "visitors": tot_vis,
             "valid_visitors": tot_valid,
+            "view_content": tot_vc,
             "add_to_cart": tot_atc,
             "checkout": tot_chk,
+            "add_address": tot_addr,
+            "add_shipping": tot_ship,
+            "add_payment_info": tot_pay,
             "cashier": tot_cash,
             "orders": tot_ord,
+            "events": tot_events,
         },
         "selection_bias_note_cn": "口径提示：独立站 15 维访客画像仅观测点击进站用户（Click=1），用于判断素材引流客群质量与前端兼容，不直接等同于 Meta 全量曝光人群。",
         "note_cn": (
             f"独立站双桥实测 {eff_n} 次进站（有效访客 {tot_valid}，洁净度 {clean_ratio}%）："
-            f"高端旗舰设备占 {flag_pct}%，中高意向/深度浏览占 {deep_pct}%（加购 {tot_atc} / 结账 {tot_chk} / 收银台 {tot_cash} / 实付 {tot_ord}）"
+            f"高端旗舰设备占 {flag_pct}%，中高意向/深度浏览占 {deep_pct}%"
+            f"（看品 {tot_vc} / 加购 {tot_atc} / 结账 {tot_chk} / 填地址 {tot_addr} / 选支付 {tot_pay} / 收银台 {tot_cash} / 实付 {tot_ord}）"
         ),
     }
 

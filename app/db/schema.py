@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS sites (
     bridge_last_latency_ms   INTEGER,
     bridge_last_error        TEXT,
     bridge_alerts_json       TEXT,
+    store_funnel_snapshot_json TEXT,
     is_active                INTEGER NOT NULL DEFAULT 1,
     updated_at               TEXT NOT NULL
 );
@@ -222,10 +223,15 @@ CREATE TABLE IF NOT EXISTS creatives_vault (
     store_intent_invalid     INTEGER,
     store_add_to_cart_cnt    INTEGER,
     store_checkout_cnt       INTEGER,
+    store_view_content_cnt   INTEGER,
+    store_add_address_cnt    INTEGER,
+    store_add_shipping_cnt   INTEGER,
+    store_add_payment_info_cnt INTEGER,
     store_cashier_cnt        INTEGER,
     store_orders_cnt         INTEGER,
     store_sales_usd          REAL,
     store_spend_usd          REAL,
+    store_events_json        TEXT,
     store_profiles_json      TEXT,
     store_daily_truth_json   TEXT,
     visual_motif             TEXT,
@@ -416,6 +422,12 @@ CREATE TABLE IF NOT EXISTS unified_orders (
     cash_net_profit_usd      REAL,
     rescue_status            TEXT DEFAULT 'NONE',
     rescue_note              TEXT,
+    payment_status_norm      TEXT,
+    failure_reason           TEXT,
+    gateway_error_code       TEXT,
+    payment_attempts         INTEGER,
+    last_attempt_state       TEXT,
+    day_applied_tz           TEXT,
     settlement_date_pt       TEXT,
     created_at_gmt           TEXT NOT NULL
 );
@@ -878,6 +890,7 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
     _ensure_column(con, "sites", "bridge_last_latency_ms", "INTEGER")
     _ensure_column(con, "sites", "bridge_last_error", "TEXT")
     _ensure_column(con, "sites", "bridge_alerts_json", "TEXT")
+    _ensure_column(con, "sites", "store_funnel_snapshot_json", "TEXT")
     _ensure_column(con, "creatives_vault", "lp_ver", "TEXT")
     _ensure_column(con, "creatives_vault", "thumb_url", "TEXT")
     _ensure_column(con, "creatives_vault", "store_truth_updated_at", "TEXT")
@@ -890,14 +903,25 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
     _ensure_column(con, "creatives_vault", "store_intent_mid", "INTEGER")
     _ensure_column(con, "creatives_vault", "store_intent_low", "INTEGER")
     _ensure_column(con, "creatives_vault", "store_intent_invalid", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_view_content_cnt", "INTEGER")
     _ensure_column(con, "creatives_vault", "store_add_to_cart_cnt", "INTEGER")
     _ensure_column(con, "creatives_vault", "store_checkout_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_add_address_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_add_shipping_cnt", "INTEGER")
+    _ensure_column(con, "creatives_vault", "store_add_payment_info_cnt", "INTEGER")
     _ensure_column(con, "creatives_vault", "store_cashier_cnt", "INTEGER")
     _ensure_column(con, "creatives_vault", "store_orders_cnt", "INTEGER")
     _ensure_column(con, "creatives_vault", "store_sales_usd", "REAL")
     _ensure_column(con, "creatives_vault", "store_spend_usd", "REAL")
+    _ensure_column(con, "creatives_vault", "store_events_json", "TEXT")
     _ensure_column(con, "creatives_vault", "store_profiles_json", "TEXT")
     _ensure_column(con, "creatives_vault", "store_daily_truth_json", "TEXT")
+    _ensure_column(con, "unified_orders", "payment_status_norm", "TEXT")
+    _ensure_column(con, "unified_orders", "failure_reason", "TEXT")
+    _ensure_column(con, "unified_orders", "gateway_error_code", "TEXT")
+    _ensure_column(con, "unified_orders", "payment_attempts", "INTEGER")
+    _ensure_column(con, "unified_orders", "last_attempt_state", "TEXT")
+    _ensure_column(con, "unified_orders", "day_applied_tz", "TEXT")
 
     # Safe idempotent backfill of operability & attribution defaults
     con.execute(
@@ -1335,6 +1359,54 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
             last_status_json         TEXT,
             PRIMARY KEY (bridge_name, scope_key)
         );
+
+        -- 8b. Outbound Spend Webhook Push Audit Log (VialCove V3.4.0)
+        CREATE TABLE IF NOT EXISTS spend_webhook_push_logs (
+            log_id                   TEXT PRIMARY KEY,
+            trigger_source           TEXT NOT NULL,
+            site_id                  TEXT,
+            batch_id                 TEXT,
+            snapshot_kind            TEXT,
+            dry_run                  INTEGER NOT NULL DEFAULT 0,
+            endpoint_url             TEXT NOT NULL,
+            records_count            INTEGER NOT NULL DEFAULT 0,
+            total_spend_usd          REAL NOT NULL DEFAULT 0.0,
+            http_status              INTEGER,
+            remote_status            TEXT,
+            remote_request_id        TEXT,
+            inserted_count           INTEGER NOT NULL DEFAULT 0,
+            updated_count            INTEGER NOT NULL DEFAULT 0,
+            unchanged_skipped        INTEGER NOT NULL DEFAULT 0,
+            matched_rows             INTEGER NOT NULL DEFAULT 0,
+            unmatched_accounts       INTEGER NOT NULL DEFAULT 0,
+            unmatched_buyers         INTEGER NOT NULL DEFAULT 0,
+            warnings_json            TEXT,
+            payload_preview_json     TEXT,
+            response_preview_json    TEXT,
+            error_message            TEXT,
+            latency_ms               INTEGER,
+            created_at               TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_swpl_created
+        ON spend_webhook_push_logs(created_at DESC);
+
+        -- 8c. Periodic Report Generation Event Log (Heatmap Truth Source)
+        CREATE TABLE IF NOT EXISTS periodic_report_generation_logs (
+            gen_id                   TEXT PRIMARY KEY,
+            report_id                TEXT NOT NULL,
+            user_id                  TEXT NOT NULL REFERENCES users_and_buyers(user_id),
+            report_type              TEXT NOT NULL,
+            period_key               TEXT NOT NULL,
+            generated_date_pt        TEXT NOT NULL,
+            generated_date_bjt       TEXT NOT NULL,
+            trigger_mode             TEXT NOT NULL DEFAULT 'MANUAL',
+            ai_polished              INTEGER NOT NULL DEFAULT 0,
+            created_at               TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_prgl_user_date
+        ON periodic_report_generation_logs(user_id, generated_date_pt DESC, created_at DESC);
         """
     )
 

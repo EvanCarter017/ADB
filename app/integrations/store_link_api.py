@@ -40,9 +40,31 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+try:
+    import h2 as _h2_mod  # noqa: F401
+    _HTTP2_AVAILABLE = True
+except ImportError:
+    _HTTP2_AVAILABLE = False
+
 from ..config.dynamic_registry import DynamicRegistry, utc_now_iso
 from ..settings import AppSettings
 from ..utils.tz_clock import today_pt_str
+
+_ORIG_HTTPX_REQUEST = httpx.request
+_BRIDGE_HTTP_LOCK = threading.Lock()
+_BRIDGE_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _get_bridge_http_client() -> httpx.Client:
+    global _BRIDGE_HTTP_CLIENT
+    with _BRIDGE_HTTP_LOCK:
+        if _BRIDGE_HTTP_CLIENT is None or _BRIDGE_HTTP_CLIENT.is_closed:
+            _BRIDGE_HTTP_CLIENT = httpx.Client(
+                http2=_HTTP2_AVAILABLE,
+                follow_redirects=False,
+                limits=httpx.Limits(max_connections=24, max_keepalive_connections=16, keepalive_expiry=90.0),
+            )
+        return _BRIDGE_HTTP_CLIENT
 
 ADBRAIN_ROUTE_PREFIX = "/peptide/v1/adbrain/"
 ROUTE_OPTIONS = "/peptide/v1/adbrain/options"
@@ -511,13 +533,22 @@ class StoreLinkAPIClient:
             hdrs["Accept"] = "application/json"
             hdrs["User-Agent"] = "AdBrain-Bridge/1.0"
             t_start = time.perf_counter()
-            r = httpx.request(
-                method.upper(),
-                target_url,
-                content=raw_body if json_payload is not None else None,
-                headers=hdrs,
-                timeout=req_timeout,
-            )
+            if httpx.request is not _ORIG_HTTPX_REQUEST:
+                r = httpx.request(
+                    method.upper(),
+                    target_url,
+                    content=raw_body if json_payload is not None else None,
+                    headers=hdrs,
+                    timeout=req_timeout,
+                )
+            else:
+                r = _get_bridge_http_client().request(
+                    method.upper(),
+                    target_url,
+                    content=raw_body if json_payload is not None else None,
+                    headers=hdrs,
+                    timeout=req_timeout,
+                )
             elapsed = max(1, int(round((time.perf_counter() - t_start) * 1000)))
             return r, elapsed
 
@@ -1526,6 +1557,51 @@ class StoreLinkAPIClient:
         real_code = str(row["store_cr_code"] or code_up) if row else code_up
 
         if not self._is_mock_for_site(site):
+            # Local financial ledger guard: never let a live WP delete void/wipe a creative that already has
+            # real local Meta CSV spend, non-test orders, or WhatsApp wholesale inquiries in Ad Brain!
+            has_local_ledger = bool(
+                row
+                and (
+                    self.con.execute(
+                        "SELECT 1 FROM ad_insights_snapshots WHERE global_cr_id = ? AND COALESCE(spend_usd, 0) > 0 LIMIT 1",
+                        (gid,),
+                    ).fetchone()
+                    or self.con.execute(
+                        "SELECT 1 FROM unified_orders WHERE attributed_cr_id = ? AND COALESCE(is_internal_test, 0) = 0 LIMIT 1",
+                        (gid,),
+                    ).fetchone()
+                    or self.con.execute(
+                        "SELECT 1 FROM whatsapp_inquiries_ledger WHERE global_cr_id = ? LIMIT 1",
+                        (gid,),
+                    ).fetchone()
+                )
+            )
+            if has_local_ledger:
+                if mode_in_use == "fail":
+                    raise StoreBridgeError(
+                        f"本地账本拦截删除（{ROUTE_DELETE}，[creative_in_use] 该素材在 Ad Brain 已有真实花费、订单或询盘记录，禁止硬删）",
+                        status_code=409,
+                        route_path=ROUTE_DELETE,
+                        error_code="creative_in_use",
+                        reason="has_local_ledger_data",
+                    )
+                self._apply_local_creative_archived(gid)
+                return {
+                    "ok": True,
+                    "mode": "LOCAL_LEDGER_GUARD",
+                    "remote_supported": True,
+                    "site_id": site_id,
+                    "store_cr_code": real_code,
+                    "global_cr_id": gid,
+                    "result": "archived",
+                    "reason": "has_local_ledger_data",
+                    "links_vault_archived": True,
+                    "note_cn": (
+                        f"{real_code} 在 Ad Brain 已有本地真实广告花费、实付订单或询盘记录，不能硬删，"
+                        "已拦截远端硬删并改为本地无损「归档」（历史账目与原图完整保留）"
+                    ),
+                }
+
             wp_payload: dict[str, Any] = {"code": real_code, "if_in_use": mode_in_use}
             try:
                 data, latency_ms = self._request_live_bridge(
@@ -1691,7 +1767,7 @@ class StoreLinkAPIClient:
             "note_cn": self._delete_result_note_cn(real_code, "deleted", ""),
         }
 
-    # 6. GET /peptide/v1/adbrain/pull?from=...&to=...&mode=last
+    # 6. GET /peptide/v1/adbrain/pull?from=...&to=...&mode=last&tz=UTC-8
     def pull_adbrain_bridge(
         self,
         site_id: str,
@@ -1701,10 +1777,11 @@ class StoreLinkAPIClient:
         date_from: str | None = None,
         date_to: str | None = None,
         mode: str = "last",
+        tz: str | None = "UTC-8",
     ) -> dict[str, Any]:
         """Pull live `AdBrain_Bridge` truth (`creatives_catalog`, `ads_map`, `range_board`, `daily_rows`,
-        `orders_ledger`, `unregistered_ads`) from WordPress `peptide-core >= 0.34.13` (`120s` timeout,
-        auto-chunked to `<= 62` days per request in `store_timezone`).
+        `daily_totals`, `orders_ledger`, `unregistered_ads`) from WordPress `peptide-core >= 0.34.13`
+        (`0.34.17+` supports `tz=UTC-8` native US-West bucketing; `120s` timeout, auto-chunked to `<= 62` days).
         """
         from ..ingestors.store_sync import ingest_store_bridge_payload
 
@@ -1712,7 +1789,13 @@ class StoreLinkAPIClient:
         if not site:
             raise ValueError(f"未知站点: {site_id}")
 
-        default_today = _today_in_store_tz(site.get("store_timezone"))
+        tz_req = str(tz or "").strip() or None
+        if tz_req and tz_req.upper() in ("UTC-8", "UTC-08", "UTC-08:00", "AMERICA/LOS_ANGELES", "PT"):
+            default_today = today_pt_str()
+        elif tz_req:
+            default_today = _today_in_store_tz(tz_req)
+        else:
+            default_today = _today_in_store_tz(site.get("store_timezone"))
         to_str = str(date_to or "").strip() or default_today
         if str(date_from or "").strip():
             from_str = str(date_from).strip()
@@ -1764,14 +1847,32 @@ class StoreLinkAPIClient:
             any_truncated = False
 
             for w_from, w_to in windows:
-                data, latency_ms = self._request_live_bridge(
-                    site,
-                    "GET",
-                    ROUTE_PULL,
-                    query_params={"from": w_from, "to": w_to, "mode": mode_norm},
-                    record_telemetry=True,
-                    timeout_override=pull_timeout,
-                )
+                q_params: dict[str, Any] = {"from": w_from, "to": w_to, "mode": mode_norm}
+                if tz_req:
+                    q_params["tz"] = tz_req
+                try:
+                    data, latency_ms = self._request_live_bridge(
+                        site,
+                        "GET",
+                        ROUTE_PULL,
+                        query_params=q_params,
+                        record_telemetry=True,
+                        timeout_override=pull_timeout,
+                    )
+                except RuntimeError as exc:
+                    if tz_req and ("bad_timezone" in str(exc).lower() or "400" in str(exc)):
+                        q_params.pop("tz", None)
+                        tz_req = None
+                        data, latency_ms = self._request_live_bridge(
+                            site,
+                            "GET",
+                            ROUTE_PULL,
+                            query_params=q_params,
+                            record_telemetry=True,
+                            timeout_override=pull_timeout,
+                        )
+                    else:
+                        raise
                 total_latency_ms += latency_ms
                 last_res = ingest_store_bridge_payload(self.reg, site_id, data)
                 agg_orders += int(last_res.get("orders_ingested") or 0)
@@ -1795,6 +1896,7 @@ class StoreLinkAPIClient:
             last_res["range_from"] = from_str
             last_res["range_to"] = to_str
             last_res["mode"] = mode_norm
+            last_res["requested_tz"] = tz_req
             last_res["windows_pulled"] = len(windows)
             last_res["orders_ingested"] = agg_orders
             last_res["catalog_creatives_synced"] = agg_catalog

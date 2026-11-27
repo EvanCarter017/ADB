@@ -512,11 +512,16 @@ def _extract_store_bridge_truth_for_creative(
         for col in (
             "store_valid_visitors_cnt",
             "store_visitors_cnt",
+            "store_view_content_cnt",
             "store_checkout_cnt",
+            "store_add_address_cnt",
+            "store_add_shipping_cnt",
+            "store_add_payment_info_cnt",
             "store_cashier_cnt",
             "store_orders_cnt",
             "store_sales_usd",
             "store_spend_usd",
+            "store_events_json",
             "store_profiles_json",
             "store_daily_truth_json",
         )
@@ -541,19 +546,30 @@ def _extract_store_bridge_truth_for_creative(
         "intent_mid": 0,
         "intent_low": 0,
         "intent_invalid": 0,
+        "view_content": 0,
         "add_to_cart": 0,
         "checkout": 0,
+        "add_address": 0,
+        "add_shipping": 0,
+        "add_payment_info": 0,
         "cashier": 0,
         "orders": 0,
         "clicks": 0,
         "spend_usd": 0.0,
         "sales_usd": 0.0,
     }
+    daily_events: dict[str, int] = {}
     if cv.get("store_daily_truth_json") and (start_date_pt or end_date_pt):
-        eff_end_store = expand_store_daily_end_date(end_date_pt, cv.get("store_timezone"))
         try:
             d_map = json.loads(cv["store_daily_truth_json"])
             if isinstance(d_map, dict) and d_map:
+                meta_tz = str(d_map.get("_meta_tz") or "").strip()
+                if not meta_tz:
+                    for dv_probe in d_map.values():
+                        if isinstance(dv_probe, dict) and dv_probe.get("_tz"):
+                            meta_tz = str(dv_probe.get("_tz")).strip()
+                            break
+                eff_end_store = expand_store_daily_end_date(end_date_pt, meta_tz or cv.get("store_timezone"))
                 matched_days = []
                 for dk, dv in d_map.items():
                     if not isinstance(dv, dict):
@@ -567,10 +583,29 @@ def _extract_store_bridge_truth_for_creative(
                 if matched_days:
                     used_daily = True
                     for dv in matched_days:
-                        for ik in ("visitors", "valid_visitors", "intent_high", "intent_mid", "intent_low", "intent_invalid", "add_to_cart", "checkout", "cashier", "orders", "clicks"):
+                        for ik in (
+                            "visitors",
+                            "valid_visitors",
+                            "intent_high",
+                            "intent_mid",
+                            "intent_low",
+                            "intent_invalid",
+                            "view_content",
+                            "add_to_cart",
+                            "checkout",
+                            "add_address",
+                            "add_shipping",
+                            "add_payment_info",
+                            "cashier",
+                            "orders",
+                            "clicks",
+                        ):
                             daily_acc[ik] += max(0, int(dv.get(ik) or 0))
                         daily_acc["spend_usd"] = round(daily_acc["spend_usd"] + float(dv.get("spend_usd") or 0.0), 2)
                         daily_acc["sales_usd"] = round(daily_acc["sales_usd"] + float(dv.get("sales_usd") or 0.0), 2)
+                        if isinstance(dv.get("events"), dict):
+                            for ek, ev_v in dv["events"].items():
+                                daily_events[ek] = daily_events.get(ek, 0) + max(0, int(ev_v or 0))
         except ValueError:
             pass
 
@@ -581,13 +616,18 @@ def _extract_store_bridge_truth_for_creative(
         intent_mid = daily_acc["intent_mid"]
         intent_low = daily_acc["intent_low"]
         intent_invalid = daily_acc["intent_invalid"]
+        view_content = daily_acc["view_content"]
         add_to_cart = daily_acc["add_to_cart"]
         checkout = daily_acc["checkout"]
+        add_address = daily_acc["add_address"]
+        add_shipping = daily_acc["add_shipping"]
+        add_payment_info = daily_acc["add_payment_info"]
         cashier = daily_acc["cashier"]
         orders = daily_acc["orders"]
         clicks = daily_acc["clicks"]
         spend_usd = daily_acc["spend_usd"]
         sales_usd = daily_acc["sales_usd"]
+        events_map = daily_events
     else:
         visitors = max(0, int(cv.get("store_visitors_cnt") or 0))
         valid_visitors = max(0, int(cv.get("store_valid_visitors_cnt") or 0))
@@ -595,13 +635,25 @@ def _extract_store_bridge_truth_for_creative(
         intent_mid = max(0, int(cv.get("store_intent_mid") or 0))
         intent_low = max(0, int(cv.get("store_intent_low") or 0))
         intent_invalid = max(0, int(cv.get("store_intent_invalid") or 0))
+        view_content = max(0, int(cv.get("store_view_content_cnt") or 0))
         add_to_cart = max(0, int(cv.get("store_add_to_cart_cnt") or 0))
         checkout = max(0, int(cv.get("store_checkout_cnt") or 0))
+        add_address = max(0, int(cv.get("store_add_address_cnt") or 0))
+        add_shipping = max(0, int(cv.get("store_add_shipping_cnt") or 0))
+        add_payment_info = max(0, int(cv.get("store_add_payment_info_cnt") or 0))
         cashier = max(0, int(cv.get("store_cashier_cnt") or 0))
         orders = max(0, int(cv.get("store_orders_cnt") or 0))
         clicks = max(0, int(cv.get("store_clicks_cnt") or 0))
         spend_usd = round(float(cv.get("store_spend_usd") or 0.0), 2)
         sales_usd = round(float(cv.get("store_sales_usd") or 0.0), 2)
+        events_map = {}
+        if cv.get("store_events_json"):
+            try:
+                raw_ev = json.loads(cv["store_events_json"])
+                if isinstance(raw_ev, dict):
+                    events_map = {str(k): max(0, int(v or 0)) for k, v in raw_ev.items()}
+            except ValueError:
+                events_map = {}
 
     return {
         "has_store_truth": True,
@@ -613,10 +665,15 @@ def _extract_store_bridge_truth_for_creative(
             "low": intent_low,
             "invalid": intent_invalid,
         },
+        "view_content": view_content,
         "add_to_cart": add_to_cart,
         "checkout": checkout,
+        "add_address": add_address,
+        "add_shipping": add_shipping,
+        "add_payment_info": add_payment_info,
         "cashier": cashier,
         "orders": orders,
+        "events": events_map,
         "clicks": clicks,
         "spend_usd": spend_usd,
         "sales_usd": sales_usd,
@@ -2037,16 +2094,17 @@ def build_horse_race_war_room(
             falsified_tag = "几乎没人点"
             action_guide_cn = f"点击率仅 {ctr_pct:.1f}%，建议直接关掉换新图"
         elif is_pure_messaging:
-            if (hours_elapsed >= 72.0 or (spend >= 25.0 and msg_conv_cnt >= 2)) and msg_cpr_beaten:
-                verdict_code = "CHAMPION_PROMOTE"
-                verdict_badge_cn = f"🏆 咨询达标 (${msg_cpr_usd:.0f}/人)"
-                verdict_style = "ok"
-                action_guide_cn = "咨询成本划算，保持单独广告继续跑"
-            elif hours_elapsed < 48.0 and spend < 25.0:
+            if hours_elapsed < 48.0 and (spend < 25.0 or msg_conv_cnt > 0):
                 verdict_code = "PROTECTED_48H"
                 verdict_badge_cn = f"🛡️ 刚上新·先别动 ({int(hours_elapsed)}h)"
                 verdict_style = "tag"
                 verdict_sub_tag = "⏳ 跑满 2 天再看"
+                action_guide_cn = "刚上新未满 48 小时，先稳住观察别急着调预算"
+            elif (hours_elapsed >= 72.0 or (hours_elapsed >= 48.0 and spend >= 25.0 and msg_conv_cnt >= 2)) and msg_cpr_beaten:
+                verdict_code = "CHAMPION_PROMOTE"
+                verdict_badge_cn = f"🏆 咨询达标 (${msg_cpr_usd:.0f}/人)"
+                verdict_style = "ok"
+                action_guide_cn = "咨询成本划算，保持单独广告继续跑"
             elif hours_elapsed >= 72.0 and spend >= 20.0 and not msg_cpr_beaten:
                 if msg_conv_cnt >= 1:
                     verdict_code = "COST_OVER_CAP_TRIM"
@@ -2070,16 +2128,19 @@ def build_horse_race_war_room(
                 verdict_badge_cn = "⏳ 跑满 2 天·再观察 1 天"
                 verdict_style = "tag"
                 action_guide_cn = "等客户延迟回传后再决定去留"
-        elif ((hours_elapsed >= 72.0 or (spend >= s2_spend and intent_cnt >= 2) or profitable_paid) and (cpqi_beaten or profitable_paid)):
+        elif profitable_paid:
             verdict_code = "CHAMPION_PROMOTE"
             verdict_badge_cn = "🏆 跑出来了·可加预算"
             verdict_style = "ok"
-            action_guide_cn = "成本达标，可升为主力广告或翻拍新图"
-        elif hours_elapsed < 48.0 and spend < 50.0:
+            action_guide_cn = "已出盈利实付单且成本达标，可升为主力广告或翻拍新图"
+        elif hours_elapsed < 48.0 and (spend < 50.0 or intent_cnt > 0 or has_vip_signal):
             verdict_code = "PROTECTED_48H"
             verdict_badge_cn = f"🛡️ 刚上新·先别动 ({int(hours_elapsed)}h)"
             verdict_style = "tag"
-            if b2b_persona >= 65.0 and v_sa and v_sa["has_probe_data"]:
+            if intent_cnt >= 1 and cpqi_beaten:
+                verdict_sub_tag = f"🟢 已有 {intent_cnt} 次结账/询盘意向·满 48h 再定去留"
+                action_guide_cn = f"刚跑 {hours_elapsed:.0f}h（未满 48h 保护期），已有结账/询盘信号但暂未出单，先别乱动预算"
+            elif b2b_persona >= 65.0 and v_sa and v_sa["has_probe_data"]:
                 verdict_sub_tag = "🟢 访客质量好·放心跑满 2 天"
                 action_guide_cn = "进站访客质量不错，跑满 2 天前别动预算"
             elif b2b_persona < 40.0 and ctr_pct > 2.5 and v_sa and v_sa["has_probe_data"]:
@@ -2088,6 +2149,16 @@ def build_horse_race_war_room(
             else:
                 verdict_sub_tag = "⏳ 刚跑不久，满 2 天再判断"
                 action_guide_cn = "刚上新不久，跑满 2 天前先别动预算"
+        elif (
+            hours_elapsed >= 48.0
+            and (hours_elapsed >= 72.0 or (spend >= s2_spend and intent_cnt >= 2))
+            and cpqi_beaten
+            and (paid_cnt >= 1 or qual_wa >= 1 or has_vip_signal)
+        ):
+            verdict_code = "CHAMPION_PROMOTE"
+            verdict_badge_cn = "🏆 跑出来了·可加预算"
+            verdict_style = "ok"
+            action_guide_cn = "跑满保护期且转化成本达标，可升为主力广告或翻拍新图"
         elif hours_elapsed >= 72.0 and spend >= s2_spend and not cpqi_beaten and not profitable_paid:
             if paid_cnt >= 1 or (has_vip_signal and hours_elapsed < 120.0):
                 verdict_code = "COST_OVER_CAP_TRIM"
@@ -2117,9 +2188,14 @@ def build_horse_race_war_room(
             action_guide_cn = f"已花 ${spend:.0f} 没出单，建议关掉省预算"
         else:
             verdict_code = "SETTLING_72H"
-            verdict_badge_cn = "⏳ 跑满 2 天·再观察 1 天"
-            verdict_style = "tag"
-            action_guide_cn = "等客户延迟付款回传后再决定去留"
+            if cpqi_beaten and paid_cnt == 0 and qual_wa == 0 and dedup_ic > 0:
+                verdict_badge_cn = "⏳ 有进结账·待出单验证"
+                verdict_style = "tag"
+                action_guide_cn = f"站端已有 {dedup_ic} 人进结账页（单次意向 ${cpqi_usd:.0f}），但暂未付款出单，继续观察别急着升主力"
+            else:
+                verdict_badge_cn = "⏳ 跑满 2 天·再观察 1 天"
+                verdict_style = "tag"
+                action_guide_cn = "等客户延迟付款回传后再决定去留"
 
         # Two-stage Cashier & Card-Step Bottleneck Shield: NEVER blacklist a creative with high cashier/payment-info drop-off below 2.0x Target CPA!
         if cashier_diagnosis:
@@ -2359,10 +2435,15 @@ def build_horse_race_war_room(
             "store_visitors": int(st["visitors"]) if st else None,
             "store_valid_visitors": int(st["valid_visitors"]) if st else None,
             "store_intent": st["intent"] if st else None,
+            "store_view_content": int(st.get("view_content") or 0) if st else None,
             "store_add_to_cart": store_atc if st else None,
             "store_checkout": store_checkout if st else None,
+            "store_add_address": int(st.get("add_address") or 0) if st else None,
+            "store_add_shipping": int(st.get("add_shipping") or 0) if st else None,
+            "store_add_payment_info": int(st.get("add_payment_info") or 0) if st else None,
             "store_cashier": store_cashier if st else None,
             "store_orders": store_orders_bridge if st else None,
+            "store_events": st.get("events") if st else None,
             "store_sales_usd": round(store_sales_bridge, 2) if st else None,
             "cashier_rate_pct": cashier_rate_pct,
             "cashier_diagnosis": cashier_diagnosis,
@@ -2462,13 +2543,33 @@ def build_horse_race_war_room(
         ):
             tab2_candidates.append(card)
 
-    # Sort all tabs strictly by Real Spend -> Live Traffic -> CSV-Imported $0 Cold Start -> Newly Issued Pending Links
+    # Sort Tab 1 strictly by real business output first (Paid Orders -> Paid Revenue -> Cashier/Checkout Intent -> Funnel Activity -> Spend),
+    # never letting a $0.12 zero-order CSV row outrank a creative that already generated real paid orders on the storefront!
+    def _hr_has_signal(item: dict[str, Any]) -> bool:
+        return bool(
+            int(item.get("paid_orders_cnt") or 0) > 0
+            or float(item.get("paid_revenue_usd") or 0.0) > 0.0
+            or int(item.get("qualified_intent_cnt") or 0) > 0
+            or int(item.get("store_cashier") or 0) > 0
+            or int(item.get("store_checkout") or 0) > 0
+            or int(item.get("store_add_to_cart") or 0) > 0
+            or int(item.get("store_valid_visitors") or 0) > 0
+            or float(item.get("spend_usd") or 0.0) > 0.0
+        )
+
     tab1_personal.sort(
         key=lambda x: (
-            0 if x["spend_usd"] > 0 else (1 if x["verdict_code"] != "PENDING_LAUNCH" else (2 if x.get("has_csv_snapshot") else 3)),
-            -x["paid_orders_cnt"],
-            -x["score_personal"],
-            -(x["qualified_intent_cnt"] * 10 + (x["store_valid_visitors"] or 0)),
+            0
+            if int(x.get("paid_orders_cnt") or 0) > 0
+            else (1 if _hr_has_signal(x) else (2 if x.get("has_csv_snapshot") else 3)),
+            -int(x.get("paid_orders_cnt") or 0),
+            -float(x.get("paid_revenue_usd") or 0.0),
+            -int(x.get("store_cashier") or 0),
+            -int(x.get("qualified_intent_cnt") or 0),
+            -int(x.get("store_add_to_cart") or 0),
+            -int(x.get("store_valid_visitors") or 0),
+            -float(x.get("score_personal") or 0.0),
+            -float(x.get("spend_usd") or 0.0),
         )
     )
     tab2_candidates.sort(key=lambda x: (-x["score_global"], -x["lift_vs_site"], -x["paid_orders_cnt"]))
@@ -3552,7 +3653,10 @@ def evaluate_running_ads_unified(
             clean_visit_pct = cr["clean_visit_rate_pct"]
             eff_load_pct_ad = cr.get("effective_load_rate_pct", clean_visit_pct)
             ctr_pct = float(cr["ctr_pct"])
-            spend_display = ad_sp if ad_sp > 0 else float(cr["spend_usd"])
+            cr_cum_spend = float(cr["spend_usd"] or 0.0)
+            spend_display = cr_cum_spend if cr_cum_spend > 0 else ad_sp
+            hours_elapsed_ad = cr.get("hours_elapsed")
+            hours_left_48_ad = cr.get("hours_left_48h")
             intent_cnt = int(cr["qualified_intent_cnt"])
             paid_cnt = int(cr["paid_orders_cnt"])
             realized_cpa = cr["realized_cpa_usd"]
@@ -3565,7 +3669,10 @@ def evaluate_running_ads_unified(
             clean_visit_pct = ad_visit_pct
             eff_load_pct_ad = ad_visit_pct
             ctr_pct = ad_ctr
+            cr_cum_spend = ad_sp
             spend_display = ad_sp
+            hours_elapsed_ad = None
+            hours_left_48_ad = None
             eff_target = 15.0 if is_msg_ad else cpqi_target
 
             if attr_mode == "LEGACY_UNBOUND":
@@ -3763,7 +3870,10 @@ def evaluate_running_ads_unified(
                 "budget_type": str(r["budget_type"] or "ABO").upper(),
                 "daily_budget_usd": float(r["daily_budget_usd"] or 25.0),
                 "spend_usd": round(spend_display, 2),
+                "creative_spend_usd": round(cr_cum_spend, 2),
                 "ad_row_spend_usd": round(ad_sp, 2),
+                "hours_elapsed": hours_elapsed_ad,
+                "hours_left_48h": hours_left_48_ad,
                 "ctr_pct": ctr_pct,
                 "clean_visit_rate_pct": clean_visit_pct,
                 "effective_load_rate_pct": eff_load_pct_ad,

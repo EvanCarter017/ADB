@@ -1629,3 +1629,473 @@ def test_8_reupload_same_image_after_degraded_delete_with_new_country_reactivate
 
 
 
+
+
+def test_9_live_delete_local_ledger_guard_protects_spend_and_orders(bridge_env, monkeypatch):
+    """When a creative has real local Meta CSV spend or non-test orders in Ad Brain, live `creatives/delete`
+    MUST NEVER let WP hard-delete it (0 remote delete calls):
+      - `if_in_use=fail` -> 409 `creative_in_use` (`reason=has_local_ledger_data`);
+      - `if_in_use=archive` -> 200 `LOCAL_LEDGER_GUARD` lossless local archive preserving hashes/file/spend!
+    """
+    app, _ = bridge_env
+    tech = _login(app, "tech", "tech888")
+    gh = _login(app, "GH", "buyer123")
+    assert tech.post(
+        "/api/tech/sites/s0008/bridge-config",
+        json={
+            "store_api_base_url": "https://vialcove.example.com/wp-json/peptide/v1/adbrain/",
+            "store_api_hmac_secret": "guard_test_secret_20261127",
+        },
+    ).status_code == 200
+
+    con = connect_db(app.state.settings.db_path)
+    try:
+        con.execute(
+            """
+            INSERT OR REPLACE INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, image_phash,
+                primary_text, hook_tag, format_tag, selling_point_tag, lang_tag,
+                landing_type, landing_value, lifecycle_state, links_vault_archived, created_at
+            ) VALUES (
+                's0008_C0950', 's0008', 'u_gh', 'C0950', 'US',
+                'STATIC_IMAGE', 'uploads/c0950.png', 'md5_c0950_guard_test', 'abcdef0123456789',
+                'Research purity COA verified', 'LAB_COA', 'SINGLE_IMG', 'PURITY', 'EN',
+                'PRODUCT_SLUG', 'rt40', 'TESTING_ABO', 0, '2026-11-26T00:00:00Z'
+            )
+            """
+        )
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ad_accounts_ledger (
+                ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                account_timezone, account_status, updated_at
+            ) VALUES ('ACC_s0008_GUARD', 's0008', 'MANUAL', 'GuardAcc', 0.05, 'UTC-8', 'ACTIVE', '2026-11-26T00:00:00Z')
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
+                campaign_name_raw, base_series_name, ad_id, ad_name, country_code,
+                spend_usd, impressions, link_clicks, fb_purchases, fb_purchase_value_usd
+            ) VALUES (
+                'b_guard_1', 'DAILY_CANONICAL', 'ACC_s0008_GUARD', 's0008', 'u_gh', 's0008_C0950',
+                'UTC-8', '2026-11-26', '2026-11-26T01:00:00Z', '2026-11-26', '2026-11-26',
+                'Camp', 'Camp', 'ad_g1', 'GH_US_ABO_C0950', 'US', 48.50, 1200, 22, 1, 180.0
+            )
+            """
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    remote_delete_calls: list[str] = []
+
+    def _mock_wp(method, url, **kwargs):
+        req = httpx.Request(method, url)
+        if "creatives/delete" in url:
+            remote_delete_calls.append(url)
+            return httpx.Response(200, request=req, json={"ok": True, "code": "C0950", "result": "deleted"})
+        return httpx.Response(200, request=req, json={"ok": True})
+
+    monkeypatch.setattr(httpx, "request", _mock_wp)
+
+    # 1) Strict fail -> 409 creative_in_use, 0 remote WP delete calls
+    r_fail = gh.delete("/api/creatives/s0008/C0950?if_in_use=fail")
+    assert r_fail.status_code == 409, r_fail.text
+    assert r_fail.json()["detail"]["code"] == "creative_in_use"
+    assert r_fail.json()["detail"]["reason"] == "has_local_ledger_data"
+    assert len(remote_delete_calls) == 0
+
+    # 2) Default archive -> lossless LOCAL_LEDGER_GUARD archive, 0 remote WP delete calls, file & hash preserved
+    r_arc = gh.delete("/api/creatives/s0008/C0950")
+    assert r_arc.status_code == 200, r_arc.text
+    j = r_arc.json()
+    assert j["mode"] == "LOCAL_LEDGER_GUARD"
+    assert j["result"] == "archived"
+    assert j["reason"] == "has_local_ledger_data"
+    assert len(remote_delete_calls) == 0
+
+    with connect_db(app.state.settings.db_path) as con:
+        cv = con.execute(
+            "SELECT lifecycle_state, links_vault_archived, file_path, image_phash FROM creatives_vault WHERE global_cr_id = 's0008_C0950'"
+        ).fetchone()
+        assert cv["lifecycle_state"] == "TESTING_ABO"
+        assert int(cv["links_vault_archived"]) == 1
+        assert cv["file_path"] == "uploads/c0950.png"
+        assert cv["image_phash"] == "abcdef0123456789"
+
+
+def test_14_bridge_03417_utc8_8step_funnel_full_status_orders_and_test_order_preserve(bridge_env, monkeypatch):
+    """Verify peptide-core 0.34.17 upgrade:
+    - `pull_adbrain_bridge` requests `tz=UTC-8` on the wire.
+    - 8-step funnel + `events` + `daily_totals` + `store_total` + `dashboard_funnel` persist cleanly.
+    - Stale pre-migration Asia/Shanghai future-day key in `store_daily_truth_json` is pruned on UTC-8 sync.
+    - Full-status `orders_ledger` stores `payment_status_norm`/`failure_reason`/`payment_attempts`/`day_applied_tz`
+      while strictly preserving existing local `is_internal_test = 1`.
+    - Buyer Cockpit Step 3 & 14-dim `IC`/`ATC` cards surface live bridge checkout/mid-funnel & failure reasons.
+    """
+    from datetime import date, timedelta
+    from app.utils.tz_clock import today_pt_str
+
+    app, _ = bridge_env
+    tech = _login(app, "tech", "tech888")
+    gh = _login(app, "GH", "buyer123")
+    today_pt = today_pt_str()
+    tomorrow_pt = (date.fromisoformat(today_pt) + timedelta(days=1)).isoformat()
+
+    cfg = tech.post(
+        "/api/tech/sites/s0008/bridge-config",
+        json={"store_api_base_url": "https://vialcove.example.com", "store_api_hmac_secret": "sec_03417"},
+    )
+    assert cfg.status_code == 200, cfg.text
+
+    # Seed pre-existing creative with stale Asia/Shanghai tomorrow key + pre-marked test order `99102`
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute("UPDATE sites SET store_timezone = 'Asia/Shanghai' WHERE site_id = 's0008'")
+        con.execute(
+            """
+            INSERT INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, primary_text, hook_tag, format_tag,
+                selling_point_tag, lang_tag, post_format, landing_type, landing_value,
+                lifecycle_state, store_daily_truth_json, created_at
+            ) VALUES (
+                's0008_C0960', 's0008', 'u_gh', 'C0960', 'US',
+                'STATIC_IMAGE', 'uploads/c0960.png', 'md5_c0960', 'COA verified RT40', 'LAB_COA', 'SINGLE_IMG',
+                'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40',
+                'TESTING_ABO', ?, ?
+            )
+            """,
+            (
+                json.dumps({tomorrow_pt: {"visitors": 99, "checkout": 9}}),
+                f"{today_pt}T08:00:00Z",
+            ),
+        )
+        con.execute(
+            """
+            INSERT INTO unified_orders (
+                order_id, order_source, site_id, user_id_at_time, customer_hash, country_code,
+                is_internal_test, payment_status, items_json, subtotal_usd, discount_usd,
+                shipping_paid_usd, gross_paid_usd, snapshot_fx_rate, cogs_100box_usd,
+                shipping_cost_usd, settlement_date_pt, created_at_gmt
+            ) VALUES (
+                '99102', 'STORE_1ST', 's0008', 'u_gh', 'hash_test_order', 'US',
+                1, 'UNPAID_CHECKOUT', '[]', 140.0, 0.0, 0.0, 140.0, 7.2, 20.0, 15.0, ?, ?
+            )
+            """,
+            (today_pt, f"{today_pt}T18:00:00Z"),
+        )
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ad_accounts_ledger (
+                ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                account_timezone, account_status, updated_at
+            ) VALUES ('ACC_s0008_03417', 's0008', 'MANUAL', 'Acc', 0.05, 'UTC-8', 'ACTIVE', ?)
+            """,
+            (f"{today_pt}T08:00:00Z",),
+        )
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
+                campaign_name_raw, base_series_name, ad_id, ad_name, country_code,
+                spend_usd, impressions, link_clicks, landing_page_views, adds_to_cart, checkouts_initiated, fb_purchases
+            ) VALUES (
+                'b_03417', 'DAILY_CANONICAL', 'ACC_s0008_03417', 's0008', 'u_gh', 's0008_C0960',
+                'UTC-8', ?, ?, ?, ?, 'Camp_03417', 'Camp_03417', 'ad_03417', 'GH_US_ABO_C0960', 'US',
+                28.5, 900, 35, 30, 8, 0, 0
+            )
+            """,
+            (today_pt, f"{today_pt}T19:00:00Z", today_pt, today_pt),
+        )
+        con.commit()
+
+    captured_urls: list[str] = []
+
+    def _mock_pull(method, url, **kwargs):
+        captured_urls.append(url)
+        req = httpx.Request(method, url)
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "ok": True,
+                "version": "0.34.17",
+                "store_timezone": "Asia/Shanghai",
+                "applied_timezone": "UTC-08:00",
+                "from": today_pt,
+                "to": today_pt,
+                "mode": "last",
+                "range_board": {
+                    "rows": [
+                        {
+                            "code": "C0960",
+                            "visitors": 30,
+                            "valid_visitors": 28,
+                            "intent": {"high": 6, "mid": 10, "low": 12, "invalid": 2},
+                            "view_content": 18,
+                            "add_to_cart": 11,
+                            "checkout": 6,
+                            "add_address": 3,
+                            "add_shipping": 2,
+                            "add_payment_info": 2,
+                            "cashier": 1,
+                            "orders": 0,
+                            "events": {"view_content": 25, "add_to_cart": 19, "checkout": 10, "add_address": 4, "add_shipping": 2, "add_payment_info": 2, "cashier": 1, "orders": 0},
+                        }
+                    ],
+                    "total": {
+                        "code": "*",
+                        "visitors": 30,
+                        "valid_visitors": 28,
+                        "view_content": 18,
+                        "add_to_cart": 11,
+                        "checkout": 6,
+                        "add_address": 3,
+                        "add_shipping": 2,
+                        "add_payment_info": 2,
+                        "cashier": 1,
+                        "orders": 0,
+                        "events": {"add_to_cart": 19, "checkout": 10},
+                    },
+                    "unattributed": {"code": "UNATTRIBUTED", "visitors": 5, "valid_visitors": 5, "checkout": 2, "returning_from_ad": 1},
+                    "store_total": {"code": "ALL", "visitors": 35, "valid_visitors": 33, "view_content": 20, "add_to_cart": 13, "checkout": 8, "add_address": 4, "add_shipping": 3, "add_payment_info": 2, "cashier": 1, "orders": 0},
+                    "dashboard_funnel": {"visitors": 36, "view_content": 21, "add_to_cart": 13, "checkout": 8, "add_address": 4, "add_shipping": 3, "add_payment_info": 2, "paid": 0},
+                },
+                "daily_rows": [
+                    {
+                        "day": today_pt,
+                        "code": "C0960",
+                        "visitors": 30,
+                        "valid_visitors": 28,
+                        "view_content": 18,
+                        "add_to_cart": 11,
+                        "checkout": 6,
+                        "add_address": 3,
+                        "add_shipping": 2,
+                        "add_payment_info": 2,
+                        "cashier": 1,
+                        "orders": 0,
+                        "events": {"add_to_cart": 19, "checkout": 10},
+                    }
+                ],
+                "daily_totals": [
+                    {
+                        "day": today_pt,
+                        "total": {
+                            "visitors": 30,
+                            "valid_visitors": 28,
+                            "view_content": 18,
+                            "add_to_cart": 11,
+                            "checkout": 6,
+                            "add_address": 3,
+                            "add_shipping": 2,
+                            "add_payment_info": 2,
+                            "cashier": 1,
+                            "orders": 0,
+                            "events": {"add_to_cart": 19, "checkout": 10},
+                        },
+                        "unattributed": {"visitors": 5, "checkout": 2},
+                        "store_total": {"visitors": 35, "checkout": 8, "add_to_cart": 13},
+                    }
+                ],
+                "orders_ledger": [
+                    {
+                        "order_id": 99101,
+                        "created_at_gmt": f"{today_pt}T18:30:00Z",
+                        "day_store_tz": tomorrow_pt,
+                        "day_applied_tz": today_pt,
+                        "status": "failed",
+                        "payment_status_norm": "FAILED",
+                        "failure_reason": "gateway_reported_failure",
+                        "gateway_error_code": None,
+                        "payment_attempts": 2,
+                        "last_attempt_state": "failed",
+                        "subtotal_cents": 19800,
+                        "total_cents": 19800,
+                        "country_code": "US",
+                        "customer_hash": "hash_fail_99101",
+                        "is_test_hint": False,
+                        "attributed_cr_code": "C0960",
+                        "items": [{"sku": "RT40", "qty": 1, "line_total_cents": 19800}],
+                    },
+                    {
+                        "order_id": 99102,
+                        "created_at_gmt": f"{today_pt}T18:00:00Z",
+                        "day_store_tz": tomorrow_pt,
+                        "day_applied_tz": today_pt,
+                        "status": "cancelled",
+                        "payment_status_norm": "CANCELLED",
+                        "failure_reason": None,
+                        "payment_attempts": 0,
+                        "last_attempt_state": None,
+                        "subtotal_cents": 14000,
+                        "total_cents": 14000,
+                        "country_code": "US",
+                        "customer_hash": "hash_test_order",
+                        "is_test_hint": False,
+                        "attributed_cr_code": "C0960",
+                        "items": [{"sku": "RT40", "qty": 1, "line_total_cents": 14000}],
+                    },
+                ],
+            },
+        )
+
+    monkeypatch.setattr(httpx, "request", _mock_pull)
+    res = gh.post("/api/store/s0008/pull-bridge", json={"date_from": today_pt, "date_to": today_pt})
+    assert res.status_code == 200, res.text
+    rj = res.json()
+    assert rj["applied_timezone"] == "UTC-08:00"
+    assert any("tz=UTC-8" in u for u in captured_urls), captured_urls
+
+    with connect_db(app.state.settings.db_path) as con:
+        cv = con.execute(
+            "SELECT store_view_content_cnt, store_add_address_cnt, store_add_shipping_cnt, store_add_payment_info_cnt, store_checkout_cnt, store_events_json, store_daily_truth_json FROM creatives_vault WHERE global_cr_id = 's0008_C0960'"
+        ).fetchone()
+        assert int(cv["store_view_content_cnt"]) == 18
+        assert int(cv["store_add_address_cnt"]) == 3
+        assert int(cv["store_add_shipping_cnt"]) == 2
+        assert int(cv["store_add_payment_info_cnt"]) == 2
+        assert int(cv["store_checkout_cnt"]) == 6
+        assert json.loads(cv["store_events_json"])["checkout"] == 10
+        dmap = json.loads(cv["store_daily_truth_json"])
+        assert dmap["_meta_tz"] == "UTC-08:00"
+        assert today_pt in dmap
+        assert tomorrow_pt not in dmap, "Stale Asia/Shanghai tomorrow key must be pruned after UTC-8 sync!"
+
+        o_fail = con.execute(
+            "SELECT payment_status, payment_status_norm, failure_reason, payment_attempts, last_attempt_state, day_applied_tz, attributed_cr_id, is_internal_test FROM unified_orders WHERE order_id = '99101'"
+        ).fetchone()
+        assert o_fail["payment_status"] == "UNPAID_CHECKOUT"
+        assert o_fail["payment_status_norm"] == "FAILED"
+        assert o_fail["failure_reason"] == "gateway_reported_failure"
+        assert int(o_fail["payment_attempts"]) == 2
+        assert o_fail["day_applied_tz"] == today_pt
+        assert o_fail["attributed_cr_id"] == "s0008_C0960"
+        assert int(o_fail["is_internal_test"]) == 0
+
+        o_test = con.execute("SELECT is_internal_test, payment_status_norm FROM unified_orders WHERE order_id = '99102'").fetchone()
+        assert int(o_test["is_internal_test"]) == 1, "Pre-marked local test order flag MUST be preserved!"
+        assert o_test["payment_status_norm"] == "CANCELLED"
+
+    # Verify Buyer Cockpit surfaces bridge checkout, mid-funnel detail, failure summary & 14d IC subtext
+    cp = gh.get("/api/me/cockpit?range=today_pt").json()
+    f3 = cp["four_step_funnel"][2]
+    f4 = cp["four_step_funnel"][3]
+    assert f3["count"] == 6
+    assert "填地址 3 → 选物流 2 → 选支付 2 → 收银台 1" in f3["detail_cn"]
+    assert "通道拒付/报错 1" in f4["detail_cn"]
+    ic_card = next(m for m in cp["period_board"]["metrics_14d"] if m["key"] == "checkouts_initiated")
+    assert "独立站进结账：6 人（10 次）" in ic_card["sub_text"]
+
+
+def test_15_48h_lock_blocks_premature_promote_and_aligns_cumulative_spend(bridge_env):
+    """Regression test for the <48h premature CHAMPION_PROMOTE bug (s0010_C0004 scenario):
+    - At 29h elapsed, cumulative spend $45.47 ($33.59 + $11.88), store_checkout=2, 0 paid orders, 0 WA leads:
+      MUST stay `PROTECTED_48H`, and `active_campaign_actions` MUST display cumulative `spend_usd = 45.47`
+      alongside `ad_row_spend_usd = 11.88` and `hours_elapsed ~ 29`.
+    - At 75h elapsed with 2 checkouts, 0 paid orders, 0 WA leads: MUST land in `SETTLING_72H`, NOT `CHAMPION_PROMOTE`.
+    - Once 1 profitable paid order lands: MUST promote to `CHAMPION_PROMOTE`.
+    """
+    from datetime import date, datetime, timedelta, timezone
+    from app.utils.tz_clock import today_pt_str
+
+    app, _ = bridge_env
+    gh = _login(app, "GH", "buyer123")
+    today_pt = today_pt_str()
+    yday_pt = (date.fromisoformat(today_pt) - timedelta(days=1)).isoformat()
+    created_29h_ago = (datetime.now(timezone.utc) - timedelta(hours=29)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute(
+            """
+            INSERT INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, primary_text, hook_tag, format_tag,
+                selling_point_tag, lang_tag, post_format, landing_type, landing_value,
+                lifecycle_state, store_visitors_cnt, store_valid_visitors_cnt,
+                store_checkout_cnt, store_cashier_cnt, store_orders_cnt, created_at
+            ) VALUES (
+                's0008_C0970', 's0008', 'u_gh', 'C0970', 'US',
+                'STATIC_IMAGE', 'uploads/c0970.png', 'md5_c0970', 'COA verified RT40', 'LAB_COA', 'SINGLE_IMG',
+                'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40',
+                'TESTING_ABO', 22, 20, 2, 0, 0, ?
+            )
+            """,
+            (created_29h_ago,),
+        )
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ad_accounts_ledger (
+                ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                account_timezone, account_status, updated_at
+            ) VALUES ('ACC_s0008_48H', 's0008', 'MANUAL', 'Acc48h', 0.05, 'UTC-8', 'ACTIVE', ?)
+            """,
+            (created_29h_ago,),
+        )
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
+                campaign_name_raw, base_series_name, ad_id, ad_name, country_code,
+                spend_usd, impressions, link_clicks, landing_page_views, adds_to_cart, checkouts_initiated, fb_purchases
+            ) VALUES
+            ('b_48h_1', 'DAILY_CANONICAL', 'ACC_s0008_48H', 's0008', 'u_gh', 's0008_C0970',
+             'UTC-8', ?, ?, ?, ?, 'Camp_48h', 'Camp_48h', 'ad_48h_1', 'GH_US_ABO_C0970_A', 'US',
+             33.59, 900, 25, 22, 5, 0, 0),
+            ('b_48h_2', 'DAILY_CANONICAL', 'ACC_s0008_48H', 's0008', 'u_gh', 's0008_C0970',
+             'UTC-8', ?, ?, ?, ?, 'Camp_48h', 'Camp_48h', 'ad_48h_2', 'GH_US_ABO_C0970_B', 'US',
+             11.88, 400, 12, 10, 2, 0, 0)
+            """,
+            (yday_pt, f"{yday_pt}T20:00:00Z", yday_pt, yday_pt, today_pt, f"{today_pt}T19:00:00Z", today_pt, today_pt),
+        )
+        con.commit()
+
+    # 1) At 29h elapsed -> strictly PROTECTED_48H with aligned cumulative spend
+    cp1 = gh.get("/api/me/cockpit?range=7d_pt").json()
+    act1 = next(a for a in cp1["active_campaign_actions"] if a["ad_id"] == "ad_48h_2")
+    assert act1["verdict_code"] == "PROTECTED_48H", act1
+    assert abs(float(act1["spend_usd"]) - 45.47) < 0.02
+    assert abs(float(act1["ad_row_spend_usd"]) - 11.88) < 0.02
+    assert 28.0 <= float(act1["hours_elapsed"]) <= 30.0
+
+    # 2) Shift created_at to 75h ago, still 0 paid & 0 WA -> SETTLING_72H (NOT CHAMPION_PROMOTE!)
+    created_75h_ago = (datetime.now(timezone.utc) - timedelta(hours=75)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute("UPDATE creatives_vault SET created_at = ? WHERE global_cr_id = 's0008_C0970'", (created_75h_ago,))
+        con.commit()
+
+    war2 = gh.get("/api/horse-race/war-room").json()
+    card2 = next(x for x in war2["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0970")
+    assert card2["verdict_code"] == "SETTLING_72H", card2
+    assert "待出单验证" in card2["verdict_badge_cn"]
+
+    # 3) Add 1 profitable paid order -> CHAMPION_PROMOTE (even if back at 29h!)
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute("UPDATE creatives_vault SET created_at = ? WHERE global_cr_id = 's0008_C0970'", (created_29h_ago,))
+        con.execute(
+            """
+            INSERT INTO unified_orders (
+                order_id, order_source, site_id, user_id_at_time, attributed_cr_id, attribution_method,
+                customer_hash, country_code, is_internal_test, payment_status, items_json,
+                subtotal_usd, discount_usd, shipping_paid_usd, gross_paid_usd, snapshot_fx_rate,
+                cogs_100box_usd, shipping_cost_usd, acct_net_profit_usd, cash_net_profit_usd,
+                settlement_date_pt, created_at_gmt
+            ) VALUES (
+                'ORD_48H_PAID_1', 'STORE_1ST', 's0008', 'u_gh', 's0008_C0970', 'EXACT_PROBE',
+                'hash_paid_48h', 'US', 0, 'PAID', '[{"sku":"RT40","qty":1,"price":240}]',
+                240.0, 0.0, 0.0, 240.0, 7.2, 40.0, 15.0, 140.0, 130.0, ?, ?
+            )
+            """,
+            (today_pt, f"{today_pt}T19:30:00Z"),
+        )
+        con.commit()
+
+    war3 = gh.get("/api/horse-race/war-room").json()
+    card3 = next(x for x in war3["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0970")
+    assert card3["verdict_code"] == "CHAMPION_PROMOTE", card3

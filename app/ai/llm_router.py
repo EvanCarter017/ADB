@@ -10,16 +10,25 @@ Implements V3.1 Module 9:
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
 import re
+import threading
 import time
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+try:
+    import h2 as _h2_mod  # noqa: F401
+    _HTTP2_AVAILABLE = True
+except ImportError:
+    _HTTP2_AVAILABLE = False
 
 from ..settings import AppSettings
 
@@ -31,6 +40,58 @@ VALID_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 # Short-lived in-process cooldown for stalled primary models (avoids repeated 20-60s timeout waits)
 _UNHEALTHY_MODEL_UNTIL: dict[str, float] = {}
 _TRANSIENT_MODEL_COOLDOWN_SEC = 180.0
+
+# Persistent HTTP/2 keep-alive pools for LLM gateways (eliminates repeated 3-RTT TLS handshakes per AI turn)
+_ORIG_HTTPX_POST = httpx.post
+_ORIG_HTTPX_STREAM = httpx.stream
+_LLM_SYNC_LOCK = threading.Lock()
+_LLM_SYNC_CLIENT: httpx.Client | None = None
+_LLM_ASYNC_POOLS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _get_llm_sync_client() -> httpx.Client:
+    global _LLM_SYNC_CLIENT
+    with _LLM_SYNC_LOCK:
+        if _LLM_SYNC_CLIENT is None or _LLM_SYNC_CLIENT.is_closed:
+            _LLM_SYNC_CLIENT = httpx.Client(
+                http2=_HTTP2_AVAILABLE,
+                follow_redirects=True,
+                limits=httpx.Limits(max_connections=24, max_keepalive_connections=16, keepalive_expiry=120.0),
+            )
+        return _LLM_SYNC_CLIENT
+
+
+def _get_llm_async_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    cli = _LLM_ASYNC_POOLS.get(loop)
+    if cli is None or cli.is_closed:
+        cli = httpx.AsyncClient(
+            http2=_HTTP2_AVAILABLE,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=24, max_keepalive_connections=16, keepalive_expiry=120.0),
+        )
+        _LLM_ASYNC_POOLS[loop] = cli
+    return cli
+
+
+def _llm_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float) -> httpx.Response:
+    if httpx.post is not _ORIG_HTTPX_POST:
+        return httpx.post(url, headers=headers, json=json, timeout=timeout)
+    return _get_llm_sync_client().post(url, headers=headers, json=json, timeout=timeout)
+
+
+def _llm_stream(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str],
+    json: dict[str, Any],
+    timeout: float,
+    params: dict[str, str] | None = None,
+):
+    if httpx.stream is not _ORIG_HTTPX_STREAM:
+        return httpx.stream(method, url, headers=headers, params=params, json=json, timeout=timeout)
+    return _get_llm_sync_client().stream(method, url, headers=headers, params=params, json=json, timeout=timeout)
 
 
 def is_openai_reasoning_model(model_name: str) -> bool:
@@ -384,7 +445,7 @@ class LLMRouter:
         headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}
         timeout = float(cfg.get("timeout_sec") or 75.0)
         try:
-            r = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+            r = _llm_post(url, headers=headers, json=payload, timeout=timeout)
             if r.status_code == 400:
                 # Self-healing fallback for third-party gateways or hybrid models
                 err_txt = r.text[:600]
@@ -397,7 +458,7 @@ class LLMRouter:
                     fallback_payload["max_completion_tokens"] = max_toks
                 if "reasoning_effort" not in err_txt and is_reasoning:
                     fallback_payload["reasoning_effort"] = "medium"
-                r = httpx.post(url, headers=headers, json=fallback_payload, timeout=timeout)
+                r = _llm_post(url, headers=headers, json=fallback_payload, timeout=timeout)
             r.raise_for_status()
             data = r.json()
             self.last_error = ""
@@ -520,11 +581,11 @@ class LLMRouter:
                 payload["systemInstruction"] = {"parts": [{"text": scrub_pii_text(system_prompt)}]}
             req_timeout = base_timeout if attempt_idx == 0 else max(30.0, base_timeout)
             try:
-                r = httpx.post(url, headers=headers, json=payload, timeout=req_timeout)
+                r = _llm_post(url, headers=headers, json=payload, timeout=req_timeout)
                 if r.status_code == 400 and "thinkingConfig" in gen_cfg:
                     fallback_gen = {k: v for k, v in gen_cfg.items() if k != "thinkingConfig"}
                     fallback_payload = {**payload, "generationConfig": fallback_gen}
-                    r = httpx.post(url, headers=headers, json=fallback_payload, timeout=req_timeout)
+                    r = _llm_post(url, headers=headers, json=fallback_payload, timeout=req_timeout)
                 r.raise_for_status()
                 data = r.json()
                 self.last_error = ""
@@ -694,7 +755,7 @@ class LLMRouter:
             yielded = False
             gem_headers = {"x-goog-api-key": cfg["api_key"], "Content-Type": "application/json"}
             try:
-                with httpx.stream(
+                with _llm_stream(
                     "POST",
                     url,
                     headers=gem_headers,
@@ -707,7 +768,7 @@ class LLMRouter:
                             **payload,
                             "generationConfig": {k: v for k, v in payload["generationConfig"].items() if k != "thinkingConfig"},
                         }
-                        with httpx.stream(
+                        with _llm_stream(
                             "POST",
                             url,
                             headers=gem_headers,
@@ -788,7 +849,7 @@ class LLMRouter:
         url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}
         try:
-            with httpx.stream("POST", url, headers=headers, json=payload, timeout=float(cfg.get("timeout_sec") or 75.0)) as r:
+            with _llm_stream("POST", url, headers=headers, json=payload, timeout=float(cfg.get("timeout_sec") or 75.0)) as r:
                 if r.status_code != 200:
                     return
                 for line in r.iter_lines():
@@ -842,47 +903,48 @@ class LLMRouter:
             )
             gem_headers = {"x-goog-api-key": cfg["api_key"], "Content-Type": "application/json"}
             try:
-                async with httpx.AsyncClient(timeout=float(cfg.get("timeout_sec") or 75.0)) as client:
-                    async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=payload) as r:
-                        if r.status_code != 200 and "thinkingConfig" in payload.get("generationConfig", {}):
-                            fb_payload = {
-                                **payload,
-                                "generationConfig": {k: v for k, v in payload["generationConfig"].items() if k != "thinkingConfig"},
-                            }
-                            async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=fb_payload) as r2:
-                                if r2.status_code != 200:
-                                    return
-                                async for line in r2.aiter_lines():
-                                    if not line or not line.startswith("data: "):
-                                        continue
-                                    data_str = line[6:].strip()
-                                    if not data_str or data_str == "[DONE]":
-                                        continue
-                                    try:
-                                        chunk = json.loads(data_str)
-                                        parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-                                        for part in parts:
-                                            if isinstance(part, dict) and part.get("text") and not part.get("thought"):
-                                                yield str(part["text"])
-                                    except ValueError:
-                                        continue
-                            return
-                        if r.status_code != 200:
-                            return
-                        async for line in r.aiter_lines():
-                            if not line or not line.startswith("data: "):
-                                continue
-                            data_str = line[6:].strip()
-                            if not data_str or data_str == "[DONE]":
-                                continue
-                            try:
-                                chunk = json.loads(data_str)
-                                parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-                                for part in parts:
-                                    if isinstance(part, dict) and part.get("text") and not part.get("thought"):
-                                        yield str(part["text"])
-                            except ValueError:
-                                continue
+                client = _get_llm_async_client()
+                req_timeout = float(cfg.get("timeout_sec") or 75.0)
+                async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=payload, timeout=req_timeout) as r:
+                    if r.status_code != 200 and "thinkingConfig" in payload.get("generationConfig", {}):
+                        fb_payload = {
+                            **payload,
+                            "generationConfig": {k: v for k, v in payload["generationConfig"].items() if k != "thinkingConfig"},
+                        }
+                        async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=fb_payload, timeout=req_timeout) as r2:
+                            if r2.status_code != 200:
+                                return
+                            async for line in r2.aiter_lines():
+                                if not line or not line.startswith("data: "):
+                                    continue
+                                data_str = line[6:].strip()
+                                if not data_str or data_str == "[DONE]":
+                                    continue
+                                try:
+                                    chunk = json.loads(data_str)
+                                    parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                                    for part in parts:
+                                        if isinstance(part, dict) and part.get("text") and not part.get("thought"):
+                                            yield str(part["text"])
+                                except ValueError:
+                                    continue
+                        return
+                    if r.status_code != 200:
+                        return
+                    async for line in r.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
+                        data_str = line[6:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(data_str)
+                            parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                            for part in parts:
+                                if isinstance(part, dict) and part.get("text") and not part.get("thought"):
+                                    yield str(part["text"])
+                        except ValueError:
+                            continue
             except Exception as exc:
                 self.last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
             return
@@ -914,25 +976,25 @@ class LLMRouter:
         url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}
         try:
-            async with httpx.AsyncClient(timeout=float(cfg.get("timeout_sec") or 75.0)) as client:
-                async with client.stream("POST", url, headers=headers, json=payload) as r:
-                    if r.status_code != 200:
-                        return
-                    async for line in r.aiter_lines():
-                        if not line or not line.startswith("data: "):
-                            continue
-                        data_str = line[6:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                            choices = chunk.get("choices") or []
-                            if choices:
-                                delta = (choices[0].get("delta") or {}).get("content")
-                                if delta:
-                                    yield str(delta)
-                        except ValueError:
-                            continue
+            client = _get_llm_async_client()
+            async with client.stream("POST", url, headers=headers, json=payload, timeout=float(cfg.get("timeout_sec") or 75.0)) as r:
+                if r.status_code != 200:
+                    return
+                async for line in r.aiter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+                    data_str = line[6:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                        choices = chunk.get("choices") or []
+                        if choices:
+                            delta = (choices[0].get("delta") or {}).get("content")
+                            if delta:
+                                yield str(delta)
+                    except ValueError:
+                        continue
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
             return

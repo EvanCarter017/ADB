@@ -39,6 +39,11 @@ class AppSettings:
     scrm_api_key: str = ""
     scrm_hmac_secret: str = ""
     scrm_auto_pull_minutes: int = 30
+    spend_webhook_url: str = "https://vialcoveresearch.com/index.php?rest_route=/ad-asset-brain/v1/webhook/spend"
+    spend_webhook_ping_url: str = "https://vialcoveresearch.com/index.php?rest_route=/ad-asset-brain/v1/webhook/ping"
+    spend_webhook_token: str = ""
+    spend_webhook_enabled: bool = False
+    spend_webhook_enforce_hmac: bool = False
 
     @property
     def ai_runtime_path(self) -> Path:
@@ -120,4 +125,19 @@ def load_settings(root_override: str | Path | None = None) -> AppSettings:
         scrm_api_key=os.environ.get("SCRM_API_KEY", "").strip(),
         scrm_hmac_secret=os.environ.get("SCRM_HMAC_SECRET", "").strip(),
         scrm_auto_pull_minutes=max(5, int(os.environ.get("SCRM_AUTO_PULL_MINUTES", "30"))),
+        spend_webhook_url=(
+            os.environ.get(
+                "SPEND_WEBHOOK_URL",
+                "https://vialcoveresearch.com/index.php?rest_route=/ad-asset-brain/v1/webhook/spend",
+            ).strip()
+        ),
+        spend_webhook_ping_url=(
+            os.environ.get(
+                "SPEND_WEBHOOK_PING_URL",
+                "https://vialcoveresearch.com/index.php?rest_route=/ad-asset-brain/v1/webhook/ping",
+            ).strip()
+        ),
+        spend_webhook_token=os.environ.get("SPEND_WEBHOOK_TOKEN", "").strip(),
+        spend_webhook_enabled=os.environ.get("SPEND_WEBHOOK_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on"),
+        spend_webhook_enforce_hmac=os.environ.get("SPEND_WEBHOOK_ENFORCE_HMAC", "0").strip().lower() in ("1", "true", "yes", "on"),
     )
