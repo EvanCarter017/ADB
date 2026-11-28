@@ -180,7 +180,13 @@ def import_legacy_folder(
         for cfp in sorted(csv_sub.rglob("*")):
             if cfp.is_file() and cfp.suffix.lower() in {".csv", ".xlsx", ".tsv"}:
                 sid = _infer_site(str(cfp.relative_to(legacy_dir)))
-                rec = ingest_meta_csv_bytes(con, cfp.read_bytes(), site_id=sid, filename=cfp.name)
+                rec = ingest_meta_csv_bytes(
+                    con,
+                    cfp.read_bytes(),
+                    site_id=sid,
+                    filename=cfp.name,
+                    allow_incomplete_columns=True,
+                )
                 csv_receipts.append(rec)
 
                 # Match unbound wild rows whose stripped campaign/ad name matches a creative filename stem!

@@ -192,7 +192,6 @@
     { key: "creatives_sku", icon: "🏆", label: "全队素材与选品", group: "盯盘与赛马" },
     { key: "adlib", icon: "📚", label: "外部素材库", group: "找图与审改" },
     { key: "creative_lab", icon: "🔍", label: "素材解析与改优", group: "找图与审改" },
-    { key: "knowledge_vault", icon: "🧠", label: "知识库进化中心", group: "进化与配置" },
     { key: "review_rules", icon: "📝", label: "全盘复盘与规则", group: "进化与配置" },
     { key: "config", icon: "⚙️", label: "系统与货盘配置", group: "进化与配置" },
     { key: "task_queue", icon: "📋", label: "任务队列", group: "后台任务" },
@@ -386,6 +385,7 @@
     }
 
     if (runningList.length > 0) {
+      if (document.hidden) return;
       const topJob = runningList[0];
       const started = topJob._localStartedAt || performance.now();
       const baseSec = topJob._baseElapsedSec || 0;
@@ -1228,6 +1228,11 @@
       return `$${k >= 10 ? Math.round(k) : Number(k.toFixed(1))}k`;
     }
     return `$${Math.round(n)}`;
+  }
+
+  function fmtUsd(v) {
+    const n = Number(v || 0);
+    return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
   function buildSparklineSvg(values, colorCss, gradId) {
@@ -2143,13 +2148,19 @@
       STATE.lastStoreSyncSeq = nextSeq;
       if (prevSeq > 0 && !ss.is_syncing && STATE.user && STATE.user.role !== "TECH") {
         // Silently refresh ledger state when a new 30s background pull finishes without interrupting form inputs
-        refreshWorkbenchData().catch(() => {});
+        if (document.hidden) {
+          STATE._pendingWorkbenchRefresh = true;
+        } else {
+          STATE._pendingWorkbenchRefresh = false;
+          refreshWorkbenchData().catch(() => {});
+        }
       }
     }
     _renderLogoSyncProgress();
   }
 
   function _renderLogoSyncProgress() {
+    if (document.hidden) return;
     const ringEl = document.getElementById("logo-sync-ring");
     const barEl = document.getElementById("logo-sync-progress");
     const popEl = document.getElementById("logo-sync-pop");
@@ -2238,7 +2249,8 @@
   }
 
   // ---- Dual Clock Refresh ----
-  async function refreshClock() {
+  async function refreshClock(force = false) {
+    if (!force && document.hidden) return;
     try {
       const c = await api("/api/clock");
       _renderClockCapsules(c);
@@ -2425,18 +2437,32 @@
     const syncTruthBtn = document.getElementById("btn-sync-site-truth");
     if (syncTruthBtn) syncTruthBtn.classList.toggle("is-hidden", STATE.user.role === "TECH");
 
-    // 0ms immediate multi-timezone clock + 1s live tick + 250ms smooth AB logo 30s sync ring + 10s server calibration
+    // 0ms immediate multi-timezone clock + visibility-aware timers (paused in hidden tabs; single 30s poll)
     _renderLocalClockImmediate();
     _renderLogoSyncProgress();
-    refreshClock();
+    refreshClock(true);
     clearInterval(STATE.clockTimer);
     clearInterval(STATE.clockTickTimer);
     clearInterval(STATE.storeSyncTimer);
     clearInterval(STATE.storeSyncPollTimer);
-    STATE.clockTickTimer = setInterval(_renderLocalClockImmediate, 1000);
-    STATE.storeSyncTimer = setInterval(_renderLogoSyncProgress, 250);
-    STATE.storeSyncPollTimer = setInterval(refreshClock, 10000);
-    STATE.clockTimer = setInterval(refreshClock, 60000);
+    STATE.clockTickTimer = setInterval(() => { if (!document.hidden) _renderLocalClockImmediate(); }, 1000);
+    STATE.storeSyncTimer = setInterval(() => { if (!document.hidden) _renderLogoSyncProgress(); }, 250);
+    STATE.storeSyncPollTimer = setInterval(() => { if (!document.hidden) refreshClock(); }, 30000);
+    STATE.clockTimer = null;
+    if (!STATE._visBound) {
+      STATE._visBound = true;
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) return;
+        _renderLocalClockImmediate();
+        _renderLogoSyncProgress();
+        _syncFloatingAiPill();
+        refreshClock(true);
+        if (STATE._pendingWorkbenchRefresh && STATE.user && STATE.user.role !== "TECH") {
+          STATE._pendingWorkbenchRefresh = false;
+          refreshWorkbenchData().catch(() => {});
+        }
+      });
+    }
 
     const bootDefaultTab = STATE.user.role === "TECH"
       ? (STATE.activeTab && STATE.activeTab.startsWith("tech_") ? STATE.activeTab : "tech_scrapers")
@@ -2613,8 +2639,6 @@
       } else if (tabKey === "adlib") {
         STATE.adlibFavShowAllVault = false;
         await loadIntelGalleryData();
-      } else if (tabKey === "knowledge_vault") {
-        STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(STATE.kvCountry || "US")}`);
       } else if (tabKey === "today_tasks") {
         const defaultSid = (STATE.linkPrefill && STATE.linkPrefill.site_id) || STATE.wb?.selected_site_id || (STATE.wb?.sites?.[0]?.site_id) || "";
         const [rxRes, vocRes, acctRes, scrmRes] = await Promise.all([
@@ -2635,8 +2659,13 @@
         // Section 2.6 图 8 红框 1: Zero auto-loaded AI prescriptions on issue_link page!
       } else if (tabKey === "campaigns_creatives" || tabKey === "creatives_sku") {
         const ptToday = STATE.wb?.clock?.pt_date || "";
-        if (!STATE.hrStartDate && ptToday) STATE.hrStartDate = ptToday;
-        if (!STATE.hrEndDate && ptToday) STATE.hrEndDate = ptToday;
+        const settledPt = STATE.wb?.clock?.settled_pt_date || (ptToday ? (() => { const d = new Date(ptToday + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); })() : "");
+        if (!STATE.hrStartDate && settledPt) {
+          const d7 = new Date(settledPt + "T12:00:00Z");
+          d7.setUTCDate(d7.getUTCDate() - 6);
+          STATE.hrStartDate = d7.toISOString().slice(0, 10);
+        }
+        if (!STATE.hrEndDate && settledPt) STATE.hrEndDate = settledPt;
         const qsHr = new URLSearchParams();
         if (STATE.hrStartDate) qsHr.set("start_date", STATE.hrStartDate);
         if (STATE.hrEndDate) qsHr.set("end_date", STATE.hrEndDate);
@@ -2713,7 +2742,6 @@
     if (t === "overview") return renderAdminOverview();
     if (t === "creatives_sku") return renderAdminCreativesAndSku();
     if (t === "adlib") return renderAdminAdLibrary();
-    if (t === "knowledge_vault") return renderAdminKnowledgeVault();
     if (t === "review_rules") return renderReviewAndMemoryHub(true);
     if (t === "config") return renderAdminConfig();
     if (t === "my_cockpit") return renderBuyerCockpit();
@@ -2798,46 +2826,92 @@
     const revSparkSvg = buildSparklineSvg(pts.map(p => p.revenue_usd), "var(--signal-ok)", "admSparkRev");
     const spendSparkSvg = buildSparklineSvg(pts.map(p => p.spend_usd), "var(--signal-brand)", "admSparkSpend");
 
-    // Chart 2 SVG: Horizontal Bullet Bars — Site / Buyer CPA vs 预警线
-    const sitesCpa = c.chart2_site_cpa || [];
-    const rawMaxCpa = Math.max(Number(c.breakeven_us_usd || 100) * 1.35, ...sitesCpa.map(s => Number(s.actual_cpa_usd || 0)), 140);
+    // Chart 2: Site / Buyer Paid Orders & Blended CPA vs 预警线 (ordered by paid_orders desc)
+    const sitesCpa = [...(c.chart2_site_cpa || [])].sort(
+      (a, b) =>
+        (Number(b.paid_orders || 0) - Number(a.paid_orders || 0)) ||
+        (Number(b.revenue_usd || 0) - Number(a.revenue_usd || 0)) ||
+        (Number(b.spend_usd || 0) - Number(a.spend_usd || 0))
+    );
+    const totalOrders2 = sitesCpa.reduce((acc, s) => acc + Number(s.paid_orders || 0), 0);
+    const totalRev2 = sitesCpa.reduce((acc, s) => acc + Number(s.revenue_usd || 0), 0);
+    const beVal2 = Number(c.breakeven_us_usd || 117);
+    const rawMaxCpa = Math.max(
+      beVal2 * 1.35,
+      ...sitesCpa.map(s => Math.max(Number(s.actual_cpa_usd || 0), Number(s.paid_orders || 0) === 0 ? Number(s.spend_usd || 0) : 0)),
+      140
+    );
     const cpaScale = niceTicks(rawMaxCpa, 4);
-    const maxCpa = cpaScale.max;
-    const rowH = 32, h2 = Math.max(152, sitesCpa.length * rowH + 42), w2 = 540, lblW = 144, barMaxW = w2 - lblW - 82;
-    const beX = lblW + (Number(c.breakeven_us_usd || 0) / maxCpa) * barMaxW;
-    const grid2 = cpaScale.ticks.map(tk => {
-      const gx = (lblW + (tk / maxCpa) * barMaxW).toFixed(1);
-      return `
-        <line x1="${gx}" y1="22" x2="${gx}" y2="${h2 - 20}" stroke="var(--chart-grid)" stroke-dasharray="${tk === 0 ? "" : "2 3"}"/>
-        <text x="${gx}" y="${h2 - 6}" text-anchor="middle" font-size="10" fill="var(--chart-axis)" class="mono">${esc(fmtCompactUsd(tk))}</text>
-      `;
-    }).join("");
+    const maxCpa = Math.max(1, cpaScale.max);
+    const bePct2 = Math.max(4, Math.min(96, (beVal2 / maxCpa) * 100));
     const formatCompactSiteLbl = rawLbl => {
       const s = String(rawLbl || "").trim();
       const mBuyer = s.match(/\(([^()]+)\)\s*$/);
-      const buyerTag = mBuyer ? ` (${mBuyer[1]})` : "";
+      const buyerTag = mBuyer ? mBuyer[1] : "";
       const base = s.replace(/\s*\([^()]*\)/g, "").replace(/\s*·\s*VialCove/i, "").trim();
-      const out = `${base}${buyerTag}`.trim();
-      return out.length > 15 ? out.slice(0, 14) + "…" : out;
+      return { base: base || s, buyerTag };
     };
-    const bars2 = sitesCpa.map((s, idx) => {
-      const y = 26 + idx * rowH;
-      const val = Number(s.actual_cpa_usd || 0);
-      const bw = val > 0 ? Math.max(6, (val / maxCpa) * barMaxW) : 4;
-      const col = val === 0 ? "var(--text-faint)" : (s.beat_breakeven ? "var(--signal-ok)" : "var(--signal-err)");
+    const chart2RowsHtml = sitesCpa.map(s => {
+      const ord = Number(s.paid_orders || 0);
+      const sp = Number(s.spend_usd || 0);
+      const rev = Number(s.revenue_usd || 0);
+      const cpa = s.actual_cpa_usd != null ? Number(s.actual_cpa_usd) : null;
+      const isOver = ord > 0 && cpa != null && !s.beat_breakeven;
+      const isOk = ord > 0 && cpa != null && s.beat_breakeven;
+      const { base, buyerTag } = formatCompactSiteLbl(s.label);
+
+      let fillPct = 0;
+      let fillCls = "";
+      if (ord > 0 && cpa != null) {
+        fillPct = Math.max(5, Math.min(100, (cpa / maxCpa) * 100));
+        fillCls = isOk ? "is-ok" : "is-err";
+      } else if (ord > 0 && cpa == null) {
+        fillPct = 28;
+        fillCls = "is-pending";
+      } else if (sp > 0) {
+        fillPct = Math.max(4, Math.min(100, (sp / maxCpa) * 100));
+        fillCls = "is-burn";
+      }
+
+      let mainRightTxt = "—";
+      let mainRightCls = "is-muted";
+      if (ord > 0 && cpa != null) {
+        mainRightTxt = `$${fmtUsd(cpa)} / 单`;
+        mainRightCls = isOk ? "is-ok" : "is-err";
+      } else if (ord > 0 && cpa == null) {
+        mainRightTxt = "单均待传 CSV";
+        mainRightCls = "is-warn";
+      } else if (sp > 0) {
+        mainRightTxt = "暂未出单";
+        mainRightCls = "is-muted";
+      }
+      const subRightTxt = ord > 0
+        ? `营收 $${fmtUsd(rev)} · 花 $${fmtUsd(sp)}`
+        : (sp > 0 ? `已花 $${fmtUsd(sp)}` : "花费 $0.00");
+
+      const roiVal = s.roi != null ? Number(s.roi) : (sp > 0 ? rev / sp : null);
       const tipHtml = `
         <div class="chart-tip-head"><span>${esc(s.label)}</span></div>
-        <div class="chart-tip-row"><span class="chart-tip-k">单均成本</span><span class="chart-tip-v">${val ? "$" + val.toFixed(2) : "暂无实付"}</span></div>
-        <div class="chart-tip-row"><span class="chart-tip-k">预警线参考</span><span class="chart-tip-v">$${Number(c.breakeven_us_usd || 0).toFixed(0)}</span></div>
-        <div class="chart-tip-row"><span class="chart-tip-k">花费 / 实付</span><span class="chart-tip-v">$${Number(s.spend_usd || 0).toLocaleString()} · ${s.paid_orders || 0} 单</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">实付成单</span><span class="chart-tip-v">${ord} 单</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">实付销售额</span><span class="chart-tip-v">$${fmtUsd(rev)}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">广告花费</span><span class="chart-tip-v">$${fmtUsd(sp)}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">单均成本 / 预警线</span><span class="chart-tip-v">${cpa != null ? "$" + fmtUsd(cpa) : (ord > 0 ? "待传 CSV" : "暂无实付")} / $${fmtUsd(beVal2)}</span></div>
+        ${roiVal != null ? `<div class="chart-tip-row"><span class="chart-tip-k">Gross ROI</span><span class="chart-tip-v">${roiVal.toFixed(2)}x</span></div>` : ""}
       `;
+      const rowCls = `c2-site-row${ord > 0 ? " has-orders" : ""}${isOver ? " is-over-cpa" : ""}`;
       return `
-        <g class="chart-node" data-chart-tip="${esc(tipHtml)}">
-          <text x="${lblW - 10}" y="${y + 14}" text-anchor="end" font-size="11.5" fill="var(--text-secondary)">${esc(formatCompactSiteLbl(s.label))}</text>
-          <rect x="${lblW}" y="${y + 4}" width="${barMaxW.toFixed(1)}" height="12" rx="3" fill="var(--chart-bar-track)"/>
-          <rect x="${lblW}" y="${y + 4}" width="${bw.toFixed(1)}" height="12" rx="3" fill="${col}"/>
-          <text x="${(lblW + barMaxW + 8).toFixed(1)}" y="${y + 14}" font-size="11" font-weight="600" fill="${val > 0 && !s.beat_breakeven ? "var(--signal-err)" : "var(--text-primary)"}" class="mono">${val ? "$" + val.toFixed(1) : "0单($" + Math.round(Number(s.spend_usd || 0)) + ")"}</text>
-        </g>
+        <div class="${rowCls}" data-chart-tip="${esc(tipHtml)}">
+          <div class="c2-site-name" title="${esc(s.label)}">${esc(base)}${buyerTag ? ` <span class="c2-site-code mono">(${esc(buyerTag)})</span>` : ""}</div>
+          <div style="text-align:center;"><span class="c2-orders-badge mono ${ord > 0 ? "has-orders" : ""}">${ord} 单</span></div>
+          <div class="c2-cpa-track">
+            <div class="c2-be-line" style="left:${bePct2.toFixed(1)}%;"></div>
+            ${fillPct > 0 ? `<div class="c2-cpa-fill ${fillCls}" style="width:${fillPct.toFixed(1)}%;"></div>` : ""}
+          </div>
+          <div class="c2-meta-col">
+            <div class="c2-cpa-main mono ${mainRightCls}">${esc(mainRightTxt)}</div>
+            <div class="c2-cpa-sub mono">${esc(subRightTxt)}</div>
+          </div>
+        </div>
       `;
     }).join("");
 
@@ -2950,7 +3024,7 @@
             <span class="pill-muted" translate="no">${esc(it.buyer_code)}</span>
           </div>
           <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
-            <span class="mono small" style="font-weight:600; color:var(--text-primary);">$${sp.toFixed(0)}</span>
+            <span class="mono small" style="font-weight:600; color:var(--text-primary);">$${fmtUsd(sp)}</span>
             <span class="mono small muted">${sharePct}%</span>
             <span class="mono small muted">${esc(cpqiStr)}</span>
             <span class="status-dot-tag"><span class="status-dot ${dotCls}"></span>${esc(it.verdict_badge_cn || `${it.paid_orders}单 / ${it.checkout_users}结账`)}</span>
@@ -3010,6 +3084,7 @@
             <h1 class="cockpit-head-title">全盘数据总览</h1>
             <div class="cockpit-head-meta">
               <span class="mono">${esc(c.window_pt)}</span>
+              <span class="pill-muted" style="font-size:11px; padding:1px 7px;">已结算口径 · 截至昨日 T-1</span>
               <span class="cockpit-meta-sep">·</span>
               <span>美区参考预警线 <strong class="mono">$${Number(c.breakeven_us_usd || 0)}</strong> / 单</span>
             </div>
@@ -3129,12 +3204,12 @@
               <div class="row-between small muted" style="flex-wrap:wrap; gap:6px;">
                 <span>
                   统计窗口（美西 UTC-8）：<strong class="mono" style="color:var(--text-primary);">${esc(board14d.window_pt || "-")}</strong>
-                  · ${!focusedSid && aggMode === "avg" ? "站均实付销售额" : "实付销售额"} <strong class="mono" style="color:var(--signal-ok);">$${Number(sumAdm.gross_sales_usd || 0).toLocaleString()}</strong>
+                  · ${!focusedSid && aggMode === "avg" ? "站均实付销售额" : "实付销售额"} <strong class="mono" style="color:var(--signal-ok);">$${fmtUsd(sumAdm.gross_sales_usd)}</strong>
                   · Gross ROI <strong class="mono" style="color:var(--text-primary);">${sumAdm.gross_roi != null ? sumAdm.gross_roi + "x" : "—"}</strong>
-                  · 预警线 <strong class="mono">$${Math.round(warnCpaAdm)}</strong>
+                  · 预警线 <strong class="mono">$${fmtUsd(warnCpaAdm)}</strong>
                   ${!focusedSid && aggMode === "avg" ? ` · 比率类指标按全队真实加权` : ""}
                 </span>
-                <span>点击上方任意子站卡片可切换单人视图，再次点击恢复全队</span>
+                <span>点击左侧任意子站卡片可切换单人视图，再次点击恢复全队</span>
               </div>
               <div class="metrics-14d-grid">
                 ${m14Adm.map(m => {
@@ -3206,12 +3281,12 @@
             </section>
           ` : "";
 
-          return `
+          const budgetGovSectionHtml = `
             <section class="stage-box" style="gap:10px;">
               <div class="row-between" style="flex-wrap:wrap; gap:8px;">
                 <div>
                   <h2 class="sub-title">💰 子站双层预算上限治理（默认上限 vs 主管核定上限）</h2>
-                  <div class="small muted">点击任意子站卡片可聚焦查看该投手 14 维广告看板（再次点击恢复全队）；修改核定上限立即联动今日推荐投法</div>
+                  <div class="small muted">点击任意子站卡片可在右侧聚焦查看该投手 14 维看板（再次点击恢复全队）；修改核定上限立即联动今日推荐投法</div>
                 </div>
                 <span class="pill-tag">仅主管可修改</span>
               </div>
@@ -3245,8 +3320,11 @@
                 }).join("")}
               </div>
             </section>
-            ${board14dHtml}
           `;
+
+          return board14dHtml
+            ? `<div class="admin-gov-14d-split">${budgetGovSectionHtml}${board14dHtml}</div>`
+            : budgetGovSectionHtml;
         })()}
 
         <!-- Charts Row 1 -->
@@ -3282,15 +3360,35 @@
           </section>
 
           <section class="stage-box">
-            <div class="row-between">
-              <h2 class="sub-title">图 2：各站点 / 投手单均付款成本 vs 预警线（$${c.breakeven_us_usd}）</h2>
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <h2 class="sub-title">图 2：各站点 / 投手出单量与单均成本（近 ${STATE.adminChartDays} 天）</h2>
+              <div class="chip-row" style="gap:6px;">
+                <span class="${totalOrders2 > 0 ? "pill-ok" : "pill-muted"} mono">合计 ${totalOrders2} 单</span>
+                ${totalRev2 > 0 ? `<span class="pill-tag mono">实付 $${fmtUsd(totalRev2)}</span>` : ""}
+                <span class="pill-muted mono">预警线 $${fmtUsd(beVal2)}</span>
+              </div>
             </div>
-            <svg class="svg-chart" viewBox="0 0 ${w2} ${h2}" role="img" aria-label="各站点与投手单均付款成本对比预警线">
-              ${grid2}
-              <line x1="${beX.toFixed(1)}" y1="18" x2="${beX.toFixed(1)}" y2="${h2 - 20}" stroke="var(--signal-err)" stroke-width="1.5" stroke-dasharray="4 3"/>
-              <text x="${beX.toFixed(1)}" y="13" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--signal-err)" class="mono">预警线 $${c.breakeven_us_usd}</text>
-              ${bars2}
-            </svg>
+            <div class="c2-site-list">
+              <div class="c2-site-head">
+                <span>站点 / 投手</span>
+                <span style="text-align:center;">实付单数</span>
+                <span>单均成本 vs 预警线</span>
+                <span style="text-align:right;">单均 / 营收与花费</span>
+              </div>
+              ${chart2RowsHtml || `<div class="small muted" style="padding:14px; text-align:center;">当前时间窗口暂无站点投放或出单记录</div>`}
+              ${sitesCpa.length ? `
+                <div class="c2-scale-row mono">
+                  <span></span>
+                  <span></span>
+                  <div class="c2-scale-track">
+                    <span>$0</span>
+                    <span class="c2-scale-be" style="left:${bePct2.toFixed(1)}%;">▲ 预警 $${fmtUsd(beVal2)}</span>
+                    <span>${esc(fmtCompactUsd(maxCpa))}</span>
+                  </div>
+                  <span style="text-align:right;">绿=达标 · 红=超预警</span>
+                </div>
+              ` : ""}
+            </div>
           </section>
         </div>
 
@@ -3919,8 +4017,8 @@
       const tipHtml = `
         <div class="chart-tip-head"><span>${esc(p.date_pt)} 美西 PT</span><span>${p.cpa_usd != null ? (isAbove ? "高于预警线" : "健康") : "无实付单"}</span></div>
         <div class="chart-tip-row"><span class="chart-tip-k">单均成本</span><span class="chart-tip-v">${p.cpa_usd != null ? "$" + Number(p.cpa_usd).toFixed(2) : "—"}</span></div>
-        <div class="chart-tip-row"><span class="chart-tip-k">预警线参考</span><span class="chart-tip-v">$${Math.round(be)}</span></div>
-        <div class="chart-tip-row"><span class="chart-tip-k">当日花费 / 实付</span><span class="chart-tip-v">$${Number(p.spend_usd || 0).toFixed(2)} · ${p.paid_orders || 0} 单</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">预警线参考</span><span class="chart-tip-v">$${fmtUsd(be)}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">当日花费 / 实付</span><span class="chart-tip-v">$${fmtUsd(p.spend_usd)} · ${p.paid_orders || 0} 单</span></div>
       `;
       return `<rect class="chart-hit-col" x="${rx.toFixed(1)}" y="${yT}" width="${Math.max(10, rw).toFixed(1)}" height="${plotH}" data-crosshair-id="buyer-cpa-ch" data-crosshair-x="${p.x.toFixed(1)}" data-chart-tip="${esc(tipHtml)}"/>`;
     }).join("");
@@ -3932,7 +4030,7 @@
       return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${col}" stroke="var(--bg-panel)" stroke-width="1.5"/>`;
     }).join("");
     const xLbls = validPts.filter((_, i) => i === 0 || i === validPts.length - 1 || i === Math.floor(validPts.length / 2))
-      .map(p => `<text x="${p.x.toFixed(1)}" y="150" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(p.label)}${p.cpa_usd != null ? ` ($${Math.round(p.cpa_usd)})` : ""}</text>`).join("");
+      .map(p => `<text x="${p.x.toFixed(1)}" y="150" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(p.label)}${p.cpa_usd != null ? ` ($${fmtUsd(p.cpa_usd)})` : ""}</text>`).join("");
 
     // 4-Step Stepped Conversion Funnel
     const funnelHtml = (cp.four_step_funnel || []).map((f, idx) => `
@@ -3959,7 +4057,7 @@
     const pbSummary = pb?.summary || {};
     const periodBoardHtml = pb ? `
       <div class="row-between small muted" style="margin:2px 0 8px; flex-wrap:wrap; gap:6px;">
-        <span>统计窗口（美西 UTC-8）：<strong class="mono" style="color:var(--text-primary);">${esc(pb.window_pt || "-")}</strong> · 实付销售额 <strong class="mono" style="color:var(--signal-ok);">$${Number(pbSummary.gross_sales_usd || 0).toLocaleString()}</strong> · Gross ROI <strong class="mono" style="color:var(--text-primary);">${pbSummary.gross_roi != null ? pbSummary.gross_roi + "x" : "—"}</strong> · 预警线 <strong class="mono">$${Math.round(Number(pbSummary.warning_line_cpa_usd || warningLineUsd))}</strong></span>
+        <span>统计窗口（美西 UTC-8）：<strong class="mono" style="color:var(--text-primary);">${esc(pb.window_pt || "-")}</strong> · 实付销售额 <strong class="mono" style="color:var(--signal-ok);">$${fmtUsd(pbSummary.gross_sales_usd)}</strong> · Gross ROI <strong class="mono" style="color:var(--text-primary);">${pbSummary.gross_roi != null ? pbSummary.gross_roi + "x" : "—"}</strong> · 预警线 <strong class="mono">$${fmtUsd(pbSummary.warning_line_cpa_usd || warningLineUsd)}</strong></span>
         <span>悬停指标旁 <strong>?</strong> 查看口径与控盘防坑提示</span>
       </div>
       <div class="metrics-14d-grid">
@@ -4614,7 +4712,7 @@
           <div class="bento-stack">
             <section class="stage-box">
               <div class="row-between">
-                <h2 class="sub-title">近 ${pts.length} 天每单广告费 vs 预警线 ($${Math.round(be)})</h2>
+                <h2 class="sub-title">近 ${pts.length} 天每单广告费 vs 预警线 ($${fmtUsd(be)})</h2>
                 <span class="pill-ok">${cp.cpa_trend?.streak_below_breakeven_days > 0 ? `连续 ${cp.cpa_trend.streak_below_breakeven_days} 天低于预警线` : "按美西日统计"}</span>
               </div>
               <svg class="svg-chart" viewBox="0 0 ${w} ${ht}" role="img" aria-label="每单广告费趋势与预警线对比图">
@@ -4638,6 +4736,11 @@
 
             <section class="stage-box">
               <h2 class="sub-title">客户转化四步体检（看哪一步掉人最多）</h2>
+              ${cp.unpaid_failure_summary_cn ? `
+                <div class="proposal-box small" style="background:rgba(245,158,11,0.10); border-color:rgba(245,158,11,0.45); padding:8px 10px; margin-bottom:8px;">
+                  <strong>💳 未支付 / 通道拦截摘要：</strong>${esc(cp.unpaid_failure_summary_cn)}
+                </div>
+              ` : ""}
               <div class="funnel-step-list">${funnelHtml}</div>
             </section>
           </div>
@@ -5343,7 +5446,7 @@
                 </div>
                 <label class="small" style="display:flex; align-items:center; gap:6px; cursor:pointer; margin-top:8px; color:var(--signal-warn);">
                   <input type="checkbox" name="allow_incomplete_columns" value="1">
-                  临时放行精简/广告组默认表（今日应急先传；后续换广告层全表导入同日会自动覆盖去重）
+                  强制放行缺失 Ad ID / 非广告层级表（默认拦截以防汇总行串户；应急先传后，改传含 Ad ID 广告层全表会自动覆盖去重）
                 </label>
               </details>
             </form>
@@ -5657,7 +5760,7 @@
           </div>
           <div class="pen8d-kv-cell">
             <div class="k">独立站后端成交 & 收银台付款率</div>
-            <div class="v mono">实付 ${ss.store_paid_orders || 0} 单 ($${Number(ss.store_paid_revenue_usd || 0).toFixed(0)}) · 未付 ${ss.store_unpaid_checkouts || 0} 笔${ss.cashier_pay_rate_pct != null ? ` · 付款率 ${ss.cashier_pay_rate_pct}%` : ""}</div>
+            <div class="v mono">实付 ${ss.store_paid_orders || 0} 单 ($${fmtUsd(ss.store_paid_revenue_usd)}) · 未付 ${ss.store_unpaid_checkouts || 0} 笔${ss.cashier_pay_rate_pct != null ? ` · 付款率 ${ss.cashier_pay_rate_pct}%` : ""}</div>
           </div>
           <div class="pen8d-kv-cell">
             <div class="k">CAPI 回传差值（站内实付 − Meta 面板）</div>
@@ -5668,7 +5771,7 @@
         <div class="recessed-box" style="margin-top:8px; border-left:4px solid #2563eb; background:#f8fbff;">
           <div class="row-between" style="margin-bottom:6px;">
             <strong>🤖 AI 联合研判结论（结合 Meta 报表 + 独立站订单与访客明细）</strong>
-            <span class="small muted">单均预警线 $${Number(diag.breakeven_cpa_usd || 100).toFixed(0)}/单</span>
+            <span class="small muted">单均预警线 $${fmtUsd(diag.breakeven_cpa_usd || 100)}/单</span>
           </div>
           <div id="box-csv-ai-verdict">
             ${STATE.csvAiLoading
@@ -5681,23 +5784,34 @@
 
         ${rows.length ? `
           <details class="small" open style="margin-top:8px;">
-            <summary style="cursor:pointer; font-weight:600; color:var(--primary);">📋 逐计划 4 段式联合体检明细（前 ${rows.length} 条）</summary>
+            <summary style="cursor:pointer; font-weight:600; color:var(--primary);">📋 逐计划单日数据与赛马统一裁决明细（前 ${rows.length} 条 · 与上方老广告处理 100% 同源）</summary>
             <div class="table-wrap" style="margin-top:6px;">
               <table class="data-table">
-                <thead><tr><th>计划 / 素材</th><th>Meta 前端</th><th>独立站中后端</th><th>4段故障定位</th><th>下一步动作</th></tr></thead>
+                <thead><tr><th>计划 / 素材</th><th>本日 Meta 前端（含累计）</th><th>本日站内中后端</th><th>赛马统一裁决</th><th>下一步动作</th></tr></thead>
                 <tbody>
-                  ${rows.map(rw => `
-                    <tr>
-                      <td>
-                        <div class="small"><strong>${esc(String(rw.ad_name || "-").slice(0, 38))}</strong></div>
-                        <div class="small muted mono">${esc(rw.global_cr_id || "未绑探针")} · ${rw.attribution_mode === "BOUND_VERIFIED" ? "精确归因" : "老站未绑"}</div>
-                      </td>
-                      <td class="mono small">$${Number(rw.spend_usd || 0).toFixed(2)} · CPM $${Number(rw.cpm_usd || 0).toFixed(1)} · CTR ${Number(rw.ctr_pct || 0).toFixed(2)}% · 频次 ${Number(rw.frequency || 0).toFixed(1)}</td>
-                      <td class="mono small">访客 ${rw.clean_visits ?? 0} · 结账 ${rw.checkouts ?? 0} · 实付 <strong>${rw.paid_orders ?? 0}</strong></td>
-                      <td><span class="${rw.fault_stage_code === "HEALTHY_SCALING" ? "pill-ok" : (rw.fault_stage_code === "CASHIER_DROP_SHIELD" || rw.fault_stage_code === "WARMING_OBSERVE" ? "pill-warn" : "pill-err")}">${esc(rw.fault_stage_cn)}</span></td>
-                      <td class="small">${esc(rw.next_action_cn)}</td>
-                    </tr>
-                  `).join("")}
+                  ${rows.map(rw => {
+                    const vBadge = rw.verdict_badge_cn || rw.fault_stage_cn;
+                    const vStyle = rw.verdict_style || (rw.fault_stage_code === "HEALTHY_SCALING" ? "ok" : (rw.fault_stage_code === "CASHIER_DROP_SHIELD" || rw.fault_stage_code === "WARMING_OBSERVE" ? "warn" : "err"));
+                    const vPillCls = vStyle === "ok" ? "pill-ok" : (vStyle === "err" ? "pill-err" : (vStyle === "warn" ? "pill-warn" : "pill-tag"));
+                    const cumLine = (rw.cum_spend_usd != null && Number(rw.cum_spend_usd) > 0)
+                      ? `<div class="small muted mono">累计 $${fmtUsd(rw.cum_spend_usd)}${rw.hours_elapsed != null ? ` · 已跑 ${Math.round(Number(rw.hours_elapsed))}h` : ""}${rw.cum_paid_orders != null ? ` · 累计 ${rw.cum_paid_orders} 单` : ""}</div>`
+                      : "";
+                    return `
+                      <tr>
+                        <td>
+                          <div class="small"><strong>${esc(String(rw.ad_name || "-").slice(0, 38))}</strong></div>
+                          <div class="small muted mono">${esc(rw.global_cr_id || "未绑探针")} · ${rw.attribution_mode === "BOUND_VERIFIED" ? "精确归因" : "老站未绑"}</div>
+                        </td>
+                        <td>
+                          <div class="mono small">本日 $${fmtUsd(rw.spend_usd)} · CPM $${fmtUsd(rw.cpm_usd)} · CTR ${Number(rw.ctr_pct || 0).toFixed(2)}% · 频次 ${Number(rw.frequency || 0).toFixed(1)}</div>
+                          ${cumLine}
+                        </td>
+                        <td class="mono small">访客 ${rw.clean_visits ?? 0} · 结账 ${rw.checkouts ?? 0} · 实付 <strong>${rw.paid_orders ?? 0}</strong></td>
+                        <td><span class="${vPillCls}">${esc(_plainChineseGuide(vBadge))}</span></td>
+                        <td class="small">${esc(_plainChineseGuide(rw.next_action_cn))}</td>
+                      </tr>
+                    `;
+                  }).join("")}
                 </tbody>
               </table>
             </div>
@@ -6436,6 +6550,27 @@
     return html;
   }
 
+  const _LINK_PREFILL_SS_KEY = "adbrain_issue_link_prefill_v1";
+  function _saveLinkPrefillSession(obj) {
+    try {
+      if (obj && typeof obj === "object" && Object.keys(obj).length) {
+        sessionStorage.setItem(_LINK_PREFILL_SS_KEY, JSON.stringify(obj));
+      } else {
+        sessionStorage.removeItem(_LINK_PREFILL_SS_KEY);
+      }
+    } catch (_) {}
+  }
+  function _loadLinkPrefillSession() {
+    try {
+      const raw = sessionStorage.getItem(_LINK_PREFILL_SS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === "object") ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function renderIssueLinkPage() {
     const main = document.getElementById("app-main");
     const sites = STATE.wb.sites || [];
@@ -6444,6 +6579,12 @@
       STATE.siteOptionsCache[STATE.wb.selected_site_id] = STATE.wb.store_link_options;
     }
 
+    if (!STATE.linkPrefill) {
+      const restoredPre = _loadLinkPrefillSession();
+      if (restoredPre) STATE.linkPrefill = restoredPre;
+    } else {
+      _saveLinkPrefillSession(STATE.linkPrefill);
+    }
     const pre = STATE.linkPrefill || {};
     const audit = STATE.linkDraftAudit;
     const issued = STATE.linkIssuedResult;
@@ -6782,6 +6923,44 @@
             <span class="sub-title">上传素材 & 领追踪链接</span>
             <span class="small mono muted">${esc(activeSiteRow.current_brand_name || "VialCove")} · ${esc(curOpts.domain || activeSiteRow.active_clean_domain || "")}</span>
           </div>
+
+          ${(() => {
+            const pendingRxList = ((STATE.wb.pending_prescriptions_by_site || {})[activeSiteId] || []);
+            const winnerCandidates = siteCreatives.slice(0, 30);
+            if (!pendingRxList.length && !winnerCandidates.length) return "";
+            return `
+              <div class="recessed-box small" style="padding:8px 10px; gap:6px;">
+                <div style="font-weight:600; color:var(--on-surface);">🧬 选填：血缘 / 处方归因挂载（便于跑马复盘追踪母本效果）</div>
+                <div class="form-grid" style="gap:8px;">
+                  ${pendingRxList.length ? `
+                    <div class="field" style="margin:0;">
+                      <label class="small muted">挂载待执行 AI 处方</label>
+                      <select class="input" id="sel-issue-lineage-rx" style="font-size:12px;">
+                        <option value="">不挂载处方（独立原创测图）</option>
+                        ${pendingRxList.map(rx => {
+                          const rxLabel = [rx.prescription_id, rx.recommended_hook_tag, rx.recommended_selling_tag, rx.camera_angle_tag].filter(Boolean).join(" · ");
+                          return `<option value="${esc(rx.prescription_id)}" ${pre.prescription_id === rx.prescription_id ? "selected" : ""}>${esc(rxLabel)}</option>`;
+                        }).join("")}
+                      </select>
+                    </div>
+                  ` : ""}
+                  ${winnerCandidates.length ? `
+                    <div class="field" style="margin:0;">
+                      <label class="small muted">母本素材（若为爆款裂变/换皮）</label>
+                      <select class="input" id="sel-issue-parent-winner" style="font-size:12px;">
+                        <option value="">无母本（全新创意）</option>
+                        ${winnerCandidates.map(wc => {
+                          const lbl = `${wc.store_cr_code || wc.global_cr_id} · ${wc.hook_tag || ""}/${wc.selling_point_tag || ""}${wc.store_remark ? " · " + String(wc.store_remark).slice(0, 18) : ""}`;
+                          return `<option value="${esc(wc.global_cr_id)}" ${pre.parent_seed_cr_id === wc.global_cr_id ? "selected" : ""}>${esc(lbl)}</option>`;
+                        }).join("")}
+                      </select>
+                    </div>
+                  ` : ""}
+                </div>
+                <input type="hidden" name="parent_seed_cr_id" value="${esc(pre.parent_seed_cr_id || "")}">
+              </div>
+            `;
+          })()}
 
           ${pre.prescription_id ? `
             <div class="proposal-box small" style="background:var(--positive-container); border-color:#86efac; padding:8px 10px;">
@@ -7340,6 +7519,40 @@
       renderIssueLinkPage();
     });
 
+    document.getElementById("sel-issue-lineage-rx")?.addEventListener("change", e => {
+      const rxId = String(e.target.value || "").trim();
+      const pendingRxList = ((STATE.wb.pending_prescriptions_by_site || {})[activeSiteId] || []);
+      const found = pendingRxList.find(r => r.prescription_id === rxId);
+      STATE.linkPrefill = { ...(STATE.linkPrefill || {}), site_id: activeSiteId };
+      if (found) {
+        STATE.linkPrefill.prescription_id = found.prescription_id;
+        if (found.camera_angle_tag) STATE.linkPrefill.camera_angle_tag = found.camera_angle_tag;
+        if (found.scene_carrier_tag) STATE.linkPrefill.scene_carrier_tag = found.scene_carrier_tag;
+        if (found.vial_arrangement_tag) STATE.linkPrefill.vial_arrangement_tag = found.vial_arrangement_tag;
+        if (found.cap_palette_tag) STATE.linkPrefill.cap_palette_tag = found.cap_palette_tag;
+        if (found.recommended_hook_tag) STATE.linkPrefill.hook_tag = found.recommended_hook_tag;
+        if (found.recommended_selling_tag) STATE.linkPrefill.selling_point_tag = found.recommended_selling_tag;
+      } else {
+        delete STATE.linkPrefill.prescription_id;
+        delete STATE.linkPrefill.camera_angle_tag;
+        delete STATE.linkPrefill.scene_carrier_tag;
+        delete STATE.linkPrefill.vial_arrangement_tag;
+        delete STATE.linkPrefill.cap_palette_tag;
+        delete STATE.linkPrefill.locked_skin_labels_cn;
+      }
+      _saveLinkPrefillSession(STATE.linkPrefill);
+      renderIssueLinkPage();
+    });
+
+    document.getElementById("sel-issue-parent-winner")?.addEventListener("change", e => {
+      const pid = String(e.target.value || "").trim();
+      STATE.linkPrefill = { ...(STATE.linkPrefill || {}), site_id: activeSiteId };
+      if (pid) STATE.linkPrefill.parent_seed_cr_id = pid;
+      else delete STATE.linkPrefill.parent_seed_cr_id;
+      _saveLinkPrefillSession(STATE.linkPrefill);
+      renderIssueLinkPage();
+    });
+
     document.getElementById("btn-clear-rx-mount")?.addEventListener("click", () => {
       if (STATE.linkPrefill) {
         delete STATE.linkPrefill.prescription_id;
@@ -7348,6 +7561,7 @@
         delete STATE.linkPrefill.vial_arrangement_tag;
         delete STATE.linkPrefill.cap_palette_tag;
         delete STATE.linkPrefill.locked_skin_labels_cn;
+        _saveLinkPrefillSession(STATE.linkPrefill);
       }
       renderIssueLinkPage();
     });
@@ -7522,7 +7736,9 @@
         l1_offer_structure: String(fd.get("l1_offer_structure") || ""),
         l1_target_tier: String(fd.get("l1_target_tier") || ""),
         concept_id: String(fd.get("concept_id") || ""),
+        parent_seed_cr_id: String(fd.get("parent_seed_cr_id") || ""),
       };
+      _saveLinkPrefillSession(STATE.linkPrefill);
       const triggerBtn = activeAuditBtn || formEl.querySelector('button[type="submit"]');
       try {
         await withAiLoading(triggerBtn, {
@@ -7545,7 +7761,13 @@
             STATE.linkIssuedResult = res.issued_result;
             _setPendingIssueFile(null);
             STATE.issuePrecheckResult = null;
-            if (STATE.linkPrefill) delete STATE.linkPrefill.from_ad_id;
+            if (STATE.linkPrefill) {
+              delete STATE.linkPrefill.from_ad_id;
+              delete STATE.linkPrefill.prescription_id;
+              delete STATE.linkPrefill.parent_seed_cr_id;
+              delete STATE.linkPrefill.lab_analysis_id;
+              _saveLinkPrefillSession(STATE.linkPrefill);
+            }
             await refreshWorkbenchData();
             toast(res.issued_result.forced_override
               ? `✅ 已生成独立站投放链接：${res.issued_result.store_cr_code}（配套文案已保存，右侧风险提醒仅供参考）`
@@ -8237,6 +8459,11 @@
         <div><span class="pill-tag">已领链·待起量</span></div>
         <div class="small muted" style="margin-top:3px;">开跑起量或导 CSV 后自动填充</div>
       `;
+    } else if (it.verdict_code === "INTRADAY_PENDING_CSV") {
+      colSpendHtml = `
+        <div><span class="pill-tag">今日盘中</span></div>
+        <div class="small muted" style="margin-top:3px;">今日未日结 · 待明日 16:00 导表</div>
+      `;
     } else {
       colSpendHtml = `
         <div><span class="pill-warn">待传 CSV</span></div>
@@ -8251,7 +8478,9 @@
     if (paidCnt > 0 && it.realized_cpa_usd != null) {
       unitCostHtml = ` · 单均 <strong>$${it.realized_cpa_usd}</strong> <span class="muted">(预警线 $${it.breakeven_cpa_usd})</span>`;
     } else if (paidCnt > 0 && Number(it.spend_usd || 0) <= 0) {
-      unitCostHtml = ` · <span class="muted">单均待传CSV</span>`;
+      unitCostHtml = it.verdict_code === "INTRADAY_PENDING_CSV"
+        ? ` · <span class="muted">盘中待日结核算</span>`
+        : ` · <span class="muted">单均待传CSV</span>`;
     } else if (it.cpqi_usd != null) {
       unitCostHtml = ` · 单次意向 $${it.cpqi_usd}`;
     }
@@ -8270,7 +8499,7 @@
     const outBarCls = paidCnt > 0 ? "is-ok" : "";
 
     const colFunnelHtml = `
-      <div class="mono">实付 <strong>${paidCnt}</strong> 单${paidRev > 0 ? ` ($${paidRev.toFixed(0)})` : ""}${unitCostHtml}</div>
+      <div class="mono">实付 <strong>${paidCnt}</strong> 单${paidRev > 0 ? ` ($${fmtUsd(paidRev)})` : ""}${unitCostHtml}</div>
       ${outBarPct > 0 ? `<div class="cell-share-bar ${outBarCls}" style="margin:3px 0;"><span style="width:${outBarPct}%;"></span></div>` : ""}
       <div class="small muted mono" style="margin-top:2px;">${esc(funnelLine)}</div>
       ${it.persona_badge_cn && !String(it.persona_badge_cn).includes("分") ? `<div class="small muted" style="margin-top:2px;">${esc(it.persona_badge_cn)}</div>` : ""}
@@ -8305,6 +8534,8 @@
         ${!it.has_csv_snapshot ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-hr-goto-csv="${esc(it.site_id)}">去传 CSV →</button>` : `<span class="pill-tag">等起量</span>`}
         <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-hr-archive="${esc(it.global_cr_id)}" title="若该链接已废弃不再投放，可从赛马榜移除归档">归档停投</button>
       `;
+    } else if (it.verdict_code === "INTRADAY_PENDING_CSV") {
+      primaryActHtml = `<span class="pill-muted" title="今日尚未到美西 00:00（北京 16:00）日结导表点">等日结导表</span>`;
     } else if (it.verdict_code === "AWAITING_CSV_SPEND") {
       primaryActHtml = `
         <button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-hr-goto-csv="${esc(it.site_id)}">去传 CSV →</button>
@@ -8316,10 +8547,18 @@
       primaryActHtml = `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-hr-blacklist="${esc(it.global_cr_id)}" data-hr-reason="${esc(it.falsified_reason || "测完不出单")}">🛑 不出单·关停</button>`;
     } else if (it.verdict_code === "LINK_ANOMALY_HOLD") {
       primaryActHtml = `<span class="pill-warn">先查网页速度</span>`;
+    } else if (it.verdict_code === "GATEWAY_HOLD_PROTECT") {
+      primaryActHtml = `<span class="pill-warn">先查收银台</span>`;
+    } else if (it.verdict_code === "COST_OVER_CAP_TRIM") {
+      primaryActHtml = `<span class="pill-warn">控本·先别加预算</span>`;
+    } else if (it.verdict_code === "SETTLING_72H") {
+      primaryActHtml = `<span class="pill-tag">继续观察</span>`;
     } else if (it.verdict_code === "MAIN_SERVING" || it.cohort_mode === "legacy_winner") {
       primaryActHtml = it.is_fatigued ? `<span class="pill-warn">建议换新图</span>` : `<span class="pill-ok">主力稳跑中</span>`;
-    } else {
+    } else if (it.verdict_code === "PROTECTED_48H") {
       primaryActHtml = `<span class="pill-muted">满2天再动</span>`;
+    } else {
+      primaryActHtml = `<span class="pill-muted">观察中</span>`;
     }
 
     const showAiRemixBtn = !isBlacklisted && (
@@ -8424,7 +8663,7 @@
           const intent = Number(it.qualified_intent_cnt || 0);
           const sp = Number(it.spend_usd || 0);
           let heroTxt = paid > 0
-            ? `实付 ${paid} 单${rev > 0 ? ` · $${Math.round(rev).toLocaleString()}` : ""}`
+            ? `实付 ${paid} 单${rev > 0 ? ` · $${fmtUsd(rev)}` : ""}`
             : (intent > 0 ? `结账/意向 ${intent} 人` : `进站 ${it.store_valid_visitors ?? 0} 人 · 加购 ${it.store_add_to_cart ?? 0}`);
           if (sortMode === "spend") heroTxt = `花费 $${sp.toFixed(2)}${paid > 0 ? ` · ${paid} 单` : ""}`;
           else if (sortMode === "cpqi_asc" && it.cpqi_usd != null) heroTxt = `单次意向 $${it.cpqi_usd} · ${intent} 人`;
@@ -8570,8 +8809,9 @@
               <span class="small muted">至</span>
               <input type="date" id="inp-hr-end" class="input" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(curEnd)}">
               <button type="button" id="btn-hr-apply-date" class="lumi-btn lumi-btn--accent lumi-btn--small">查该日赛马</button>
-              <button type="button" id="btn-hr-today" class="lumi-btn lumi-btn--small">今日 PT</button>
-              <button type="button" id="btn-hr-7d" class="lumi-btn lumi-btn--small">近 7 天</button>
+              <button type="button" id="btn-hr-yday" class="lumi-btn lumi-btn--small" title="查看最新完整日结日（美西昨日 T-1）">昨日已结</button>
+              <button type="button" id="btn-hr-7d" class="lumi-btn lumi-btn--small" title="已结算近 7 天（T-7 ~ T-1，不含未日结今日）">近 7 天</button>
+              <button type="button" id="btn-hr-today" class="lumi-btn lumi-btn--small" title="查看美西今日盘中实时流量（未日结不报待传 CSV）">今日实时</button>
             </div>
             ${isAdmin && sites.length > 1 ? `
               <select class="input" style="width:auto; padding:5px 10px;" id="hr-site-sel">
@@ -9167,17 +9407,23 @@
       if (!sVal) { toast("请先选择日期"); return; }
       fetchHorseRaceForWindow(sVal, eVal || sVal);
     });
+    document.getElementById("btn-hr-yday")?.addEventListener("click", () => {
+      const ptToday = STATE.wb?.clock?.pt_date || "";
+      const settledPt = STATE.wb?.clock?.settled_pt_date || (ptToday ? (() => { const d = new Date(ptToday + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); })() : "");
+      if (settledPt) fetchHorseRaceForWindow(settledPt, settledPt);
+    });
     document.getElementById("btn-hr-today")?.addEventListener("click", () => {
       const ptToday = STATE.wb?.clock?.pt_date || "";
       if (ptToday) fetchHorseRaceForWindow(ptToday, ptToday);
     });
     document.getElementById("btn-hr-7d")?.addEventListener("click", () => {
       const ptToday = STATE.wb?.clock?.pt_date || "";
-      if (!ptToday) return;
-      const d = new Date(ptToday + "T12:00:00Z");
+      const settledPt = STATE.wb?.clock?.settled_pt_date || (ptToday ? (() => { const d = new Date(ptToday + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); })() : "");
+      if (!settledPt) return;
+      const d = new Date(settledPt + "T12:00:00Z");
       d.setUTCDate(d.getUTCDate() - 6);
       const start7 = d.toISOString().slice(0, 10);
-      fetchHorseRaceForWindow(start7, ptToday);
+      fetchHorseRaceForWindow(start7, settledPt);
     });
 
     container.querySelectorAll("[data-hr-tab]").forEach(btn => {
@@ -9595,7 +9841,7 @@
         <div class="stage-box">
           <div class="row-between">
             <h2 class="section-title">商品需求与净利排行</h2>
-            <span class="pill-tag">成本档：${esc(demand.active_cogs_basis_key || "cost_100box_cny")}</span>
+            ${STATE.user && STATE.user.role === "ADMIN" ? `<span class="pill-tag">成本档：${esc(demand.active_cogs_basis_key || "cost_100box_cny")}</span>` : ""}
           </div>
           <div class="table-wrap">
             <table class="data-table">
@@ -13200,6 +13446,50 @@
               ⚙️ 系统阈值自校准：当前已沉淀满 72h 稳定赛马素材 <strong>${calStatus.settled_count || 0} / ${calStatus.required_min || 30}</strong> 套${calStatus.ready_for_auto_tuning ? "（已达统计校准门槛）" : "（未满 30 套前锁定人工标准阈值，不生成自动改参提案）"}
             </div>
 
+            <!-- Embedded Weekly Knowledge Calibration Approval Card (L2 Posteriors & L4 Sync Batches) -->
+            <details id="admin-knowledge-sync-box" class="recessed-box small" style="padding:8px 10px;" ${STATE.kvOverview ? "open" : ""}>
+              <summary style="cursor:pointer; font-weight:600; color:var(--on-surface);">🧠 知识库周度贝叶斯校准审批（L2 标签胜率后验 · 支持一键生效与回滚）</summary>
+              <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+                <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                  <span class="muted">自动合并中英素材标签（如 price→价格优势、img→单图），剔除封禁死户免责样本</span>
+                  <div class="chip-row" style="gap:4px;">
+                    <button type="button" id="btn-admin-kv-refresh" class="lumi-btn lumi-btn--small">🔄 载入批次</button>
+                    <button type="button" id="btn-admin-kv-stage-sync" class="lumi-btn lumi-btn--tonal lumi-btn--small">⚡ 预演本周校准</button>
+                  </div>
+                </div>
+                ${(() => {
+                  const batches = (STATE.kvOverview && Array.isArray(STATE.kvOverview.l4_sync_batches)) ? STATE.kvOverview.l4_sync_batches : [];
+                  if (!STATE.kvOverview) {
+                    return `<div class="muted">点击「🔄 载入批次」查看历史审批队列，或直接点「⚡ 预演本周校准」生成待审批次。</div>`;
+                  }
+                  if (!batches.length) {
+                    return `<div class="muted">暂无历史校准批次，点击「⚡ 预演本周校准」即可生成首份待审更新。</div>`;
+                  }
+                  return batches.slice(0, 5).map(b => {
+                    const st = String(b.status || "");
+                    const badge = st === "APPLIED" ? "已生效" : (st === "ROLLED_BACK" ? "已回滚" : "待主管审批");
+                    const diffs = Array.isArray(b.slot_diffs_cn) ? b.slot_diffs_cn.slice(0, 3) : [];
+                    return `
+                      <div class="proposal-box" style="padding:7px 9px;">
+                        <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                          <div>
+                            <strong class="mono">${esc(b.batch_id)}</strong>
+                            <span class="pill-tag">${esc(badge)}</span>
+                            <span class="muted"> · 结案 ${Number(b.settled_creatives_cnt || 0)} 组 · 死户免责 ${Number(b.censored_early_ban_cnt || 0)} 组</span>
+                          </div>
+                          <div class="chip-row" style="gap:4px;">
+                            ${st === "PENDING_APPROVAL" ? `<button type="button" class="lumi-btn lumi-btn--accent lumi-btn--small" data-admin-kv-apply="${esc(b.batch_id)}">✅ 审批写入</button>` : ""}
+                            ${st === "APPLIED" ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-admin-kv-rollback="${esc(b.batch_id)}">↩ 无损回滚</button>` : ""}
+                          </div>
+                        </div>
+                        ${diffs.length ? `<div class="muted" style="margin-top:4px; line-height:1.45;">${diffs.map(d => esc(typeof d === "string" ? d : JSON.stringify(d))).join("<br>")}</div>` : ""}
+                      </div>
+                    `;
+                  }).join("");
+                })()}
+              </div>
+            </details>
+
             ${proposedTuningRules.map(r => `
               <div class="proposal-box">
                 <div class="row-between">
@@ -13887,6 +14177,53 @@
       });
     });
 
+    if (isAdminView) {
+      const reloadKv = async () => {
+        const cc = STATE.kvCountry || "US";
+        STATE.kvOverview = await api(`/api/knowledge/vault-overview?country_code=${encodeURIComponent(cc)}`);
+        renderReviewAndMemoryHub(true);
+      };
+      document.getElementById("btn-admin-kv-refresh")?.addEventListener("click", async () => {
+        try { await reloadKv(); } catch (err) { toast(err.message); }
+      });
+      document.getElementById("admin-knowledge-sync-box")?.addEventListener("toggle", async e => {
+        if (e.currentTarget.open && !STATE.kvOverview) {
+          try { await reloadKv(); } catch (_) {}
+        }
+      });
+      document.getElementById("btn-admin-kv-stage-sync")?.addEventListener("click", async e => {
+        const btn = e.currentTarget;
+        try {
+          await withAiLoading(btn, {
+            label: "周度知识库预演中",
+            stages: ["正在对齐中英素材标签并重算三层贝叶斯后验…"],
+          }, async () => {
+            const res = await api("/api/knowledge/stage-weekly-sync", { method: "POST" });
+            toast(`已生成待审批批次 ${res.batch_id}：结案 ${res.settled_creatives_cnt} 组 · 死户免责 ${res.censored_early_ban_cnt} 组`);
+            await reloadKv();
+          });
+        } catch (err) { toast(err.message); }
+      });
+      main.querySelectorAll("[data-admin-kv-apply]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          try {
+            await api(`/api/knowledge/batches/${encodeURIComponent(btn.dataset.adminKvApply)}/apply`, { method: "POST" });
+            toast("已审批生效：知识库后验权重已原子更新！");
+            await reloadKv();
+          } catch (err) { toast(err.message); }
+        });
+      });
+      main.querySelectorAll("[data-admin-kv-rollback]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          try {
+            await api(`/api/knowledge/batches/${encodeURIComponent(btn.dataset.adminKvRollback)}/rollback`, { method: "POST" });
+            toast("已无损回滚至上一版本知识库快照！");
+            await reloadKv();
+          } catch (err) { toast(err.message); }
+        });
+      });
+    }
+
     main.querySelectorAll("[data-dim-review]").forEach(btn => {
       btn.addEventListener("click", () => {
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -13988,7 +14325,7 @@
             <div class="form-grid">
               <input class="input" name="buyer_code" placeholder="短码（如 ZS，也将作为登录名）" required>
               <input class="input" name="display_name" placeholder="姓名（如 张三）" required>
-              <input class="input" name="password" placeholder="初始密码（默认 buyer123）" value="buyer123" required>
+              <input class="input" name="password" type="password" placeholder="请设置初始登录密码" required>
               <select class="input" name="site_id">
                 <option value="">暂不绑定站点</option>
                 ${sites.filter(s => s.is_active).map(s => `<option value="${esc(s.site_id)}">直接指派：${esc(s.site_display_name)}</option>`).join("")}
@@ -15123,7 +15460,7 @@
               } else if (isExplore) {
                 plainWhy = "参考同行热投的新卖点，小预算试水";
               } else if (ev.realized_cps_usd != null) {
-                plainWhy = `老客户验证过，容易出单（约 $${Math.round(Number(ev.realized_cps_usd))}/单）`;
+                plainWhy = `老客户验证过，容易出单（约 $${fmtUsd(ev.realized_cps_usd)}/单）`;
               } else {
                 plainWhy = "历史好出单方向，优先安排测试";
               }

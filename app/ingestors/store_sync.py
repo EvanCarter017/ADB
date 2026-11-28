@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -2357,6 +2357,12 @@ def ingest_store_bridge_payload(
 
     range_from = str(norm_payload.get("from") or norm_payload.get("date_from") or "").strip()[:10] or None
     range_to = str(norm_payload.get("to") or norm_payload.get("date_to") or "").strip()[:10] or None
+    incoming_span_days: int | None = None
+    if range_from and range_to:
+        try:
+            incoming_span_days = max(1, (date.fromisoformat(range_to) - date.fromisoformat(range_from)).days + 1)
+        except ValueError:
+            incoming_span_days = None
 
     truth_creatives_synced = 0
     all_truth_codes = sorted(set(parsed_board.keys()) | set(profiles_map.keys()))
@@ -2396,10 +2402,93 @@ def ingest_store_bridge_payload(
         if eff_daily_tz and merged_days:
             merged_days["_meta_tz"] = eff_daily_tz
         days_json = json.dumps(merged_days, ensure_ascii=False) if merged_days else (existing_row["store_daily_truth_json"] if existing_row else None)
-        prof_json = json.dumps(p_rec, ensure_ascii=False) if p_rec else (existing_row["store_profiles_json"] if existing_row else None)
+
+        # Window-protection guard: never let a narrow 2-day 30s incremental sync clobber a rich 7-day `store_profiles_json`!
+        existing_prof_raw = existing_row["store_profiles_json"] if existing_row else None
+        if p_rec:
+            keep_wider_existing = False
+            if existing_prof_raw and incoming_span_days is not None and incoming_span_days <= 3:
+                try:
+                    old_p = json.loads(existing_prof_raw)
+                except ValueError:
+                    old_p = None
+                if isinstance(old_p, dict) and old_p:
+                    old_span = int(old_p.get("_window_days") or 0)
+                    old_to = str(old_p.get("_synced_to") or "")[:10]
+                    if old_span >= 5 and (not range_from or not old_to or old_to >= range_from):
+                        keep_wider_existing = True
+            if keep_wider_existing:
+                prof_json = existing_prof_raw
+            else:
+                p_to_store = dict(p_rec)
+                if incoming_span_days is not None:
+                    p_to_store["_window_days"] = incoming_span_days
+                if range_to:
+                    p_to_store["_synced_to"] = range_to
+                prof_json = json.dumps(p_to_store, ensure_ascii=False)
+        else:
+            prof_json = existing_prof_raw
 
         if b_rec is not None:
-            events_json = json.dumps(b_rec["events"], ensure_ascii=False) if b_rec.get("events") else (existing_row["store_events_json"] if existing_row else None)
+            # Recompute cumulative rollup across ALL merged daily buckets so 2-day incremental syncs
+            # NEVER overwrite historical totals (`store_checkout_cnt`, `store_visitors_cnt`, etc.)!
+            day_pairs = [
+                (str(dk)[:10], dv)
+                for dk, dv in merged_days.items()
+                if dk != "_meta_tz" and isinstance(dv, dict)
+            ]
+            if day_pairs:
+                day_pairs.sort(key=lambda x: x[0])
+                eff_from_date = day_pairs[0][0]
+                eff_to_date = max(day_pairs[-1][0], str(range_to or "")) or range_to
+                day_dicts = [dv for _, dv in day_pairs]
+                cum_vis = max(sum(max(0, int(dv.get("visitors") or 0)) for dv in day_dicts), int(b_rec["visitors"]))
+                cum_val = max(sum(max(0, int(dv.get("valid_visitors") or 0)) for dv in day_dicts), int(b_rec["valid_visitors"]))
+                cum_clk = max(sum(max(0, int(dv.get("clicks") or 0)) for dv in day_dicts), int(b_rec["clicks"]))
+                cum_ih = max(sum(max(0, int(dv.get("intent_high") or 0)) for dv in day_dicts), int(b_rec["intent_high"]))
+                cum_im = max(sum(max(0, int(dv.get("intent_mid") or 0)) for dv in day_dicts), int(b_rec["intent_mid"]))
+                cum_il = max(sum(max(0, int(dv.get("intent_low") or 0)) for dv in day_dicts), int(b_rec["intent_low"]))
+                cum_iinv = max(sum(max(0, int(dv.get("intent_invalid") or 0)) for dv in day_dicts), int(b_rec["intent_invalid"]))
+                cum_vc = max(sum(max(0, int(dv.get("view_content") or 0)) for dv in day_dicts), int(b_rec.get("view_content", 0)))
+                cum_atc = max(sum(max(0, int(dv.get("add_to_cart") or 0)) for dv in day_dicts), int(b_rec["add_to_cart"]))
+                cum_chk = max(sum(max(0, int(dv.get("checkout") or 0)) for dv in day_dicts), int(b_rec["checkout"]))
+                cum_addr = max(sum(max(0, int(dv.get("add_address") or 0)) for dv in day_dicts), int(b_rec.get("add_address", 0)))
+                cum_ship = max(sum(max(0, int(dv.get("add_shipping") or 0)) for dv in day_dicts), int(b_rec.get("add_shipping", 0)))
+                cum_pay = max(sum(max(0, int(dv.get("add_payment_info") or 0)) for dv in day_dicts), int(b_rec.get("add_payment_info", 0)))
+                cum_cash = max(sum(max(0, int(dv.get("cashier") or 0)) for dv in day_dicts), int(b_rec["cashier"]))
+                cum_ord = max(sum(max(0, int(dv.get("orders") or 0)) for dv in day_dicts), int(b_rec["orders"]))
+                cum_sales = round(max(sum(float(dv.get("sales_usd") or 0.0) for dv in day_dicts), float(b_rec["sales_usd"])), 2)
+                cum_spend = round(max(sum(float(dv.get("spend_usd") or 0.0) for dv in day_dicts), float(b_rec["spend_usd"])), 2)
+                cum_events: dict[str, int] = {}
+                for dv in day_dicts:
+                    if isinstance(dv.get("events"), dict):
+                        for ek, ev_v in dv["events"].items():
+                            cum_events[ek] = cum_events.get(ek, 0) + max(0, int(ev_v or 0))
+                if not cum_events and b_rec.get("events"):
+                    cum_events = dict(b_rec["events"])
+                events_json = json.dumps(cum_events, ensure_ascii=False) if cum_events else (existing_row["store_events_json"] if existing_row else None)
+            else:
+                eff_from_date = range_from
+                eff_to_date = range_to
+                cum_vis = int(b_rec["visitors"])
+                cum_val = int(b_rec["valid_visitors"])
+                cum_clk = int(b_rec["clicks"])
+                cum_ih = int(b_rec["intent_high"])
+                cum_im = int(b_rec["intent_mid"])
+                cum_il = int(b_rec["intent_low"])
+                cum_iinv = int(b_rec["intent_invalid"])
+                cum_vc = int(b_rec.get("view_content", 0))
+                cum_atc = int(b_rec["add_to_cart"])
+                cum_chk = int(b_rec["checkout"])
+                cum_addr = int(b_rec.get("add_address", 0))
+                cum_ship = int(b_rec.get("add_shipping", 0))
+                cum_pay = int(b_rec.get("add_payment_info", 0))
+                cum_cash = int(b_rec["cashier"])
+                cum_ord = int(b_rec["orders"])
+                cum_sales = float(b_rec["sales_usd"])
+                cum_spend = float(b_rec["spend_usd"])
+                events_json = json.dumps(b_rec["events"], ensure_ascii=False) if b_rec.get("events") else (existing_row["store_events_json"] if existing_row else None)
+
             reg.con.execute(
                 """
                 UPDATE creatives_vault
@@ -2432,25 +2521,25 @@ def ingest_store_bridge_payload(
                 (
                     b_rec.get("lp_ver") or "",
                     now,
-                    range_from,
-                    range_to,
-                    b_rec["visitors"],
-                    b_rec["valid_visitors"],
-                    b_rec["clicks"],
-                    b_rec["intent_high"],
-                    b_rec["intent_mid"],
-                    b_rec["intent_low"],
-                    b_rec["intent_invalid"],
-                    b_rec.get("view_content", 0),
-                    b_rec["add_to_cart"],
-                    b_rec["checkout"],
-                    b_rec.get("add_address", 0),
-                    b_rec.get("add_shipping", 0),
-                    b_rec.get("add_payment_info", 0),
-                    b_rec["cashier"],
-                    b_rec["orders"],
-                    b_rec["sales_usd"],
-                    b_rec["spend_usd"],
+                    eff_from_date,
+                    eff_to_date,
+                    cum_vis,
+                    cum_val,
+                    cum_clk,
+                    cum_ih,
+                    cum_im,
+                    cum_il,
+                    cum_iinv,
+                    cum_vc,
+                    cum_atc,
+                    cum_chk,
+                    cum_addr,
+                    cum_ship,
+                    cum_pay,
+                    cum_cash,
+                    cum_ord,
+                    cum_sales,
+                    cum_spend,
                     events_json,
                     prof_json,
                     days_json,
@@ -2913,8 +3002,19 @@ def ingest_store_export_bytes(
     orders = []
     for idx, r in enumerate(rows):
         oid = _pick(r, "order_id", "order number", "order_number", "订单号", "id") or f"EXP_{sid}_{idx+1}"
-        status_raw = _pick(r, "payment_status", "order status", "status", "状态").lower()
-        p_status = "PAID" if any(k in status_raw for k in ("paid", "processing", "completed", "已支付", "已完成")) or not status_raw else "UNPAID_CHECKOUT"
+        status_raw = _pick(r, "payment_status", "order status", "status", "状态").strip().lower()
+        if not status_raw:
+            p_status = "PAID"
+        elif any(neg in status_raw for neg in ("unpaid", "not paid", "failed", "cancel", "pending", "on-hold", "on_hold", "未付", "失败", "取消", "待付", "待支付")):
+            p_status = "UNPAID_CHECKOUT"
+        elif any(ref in status_raw for ref in ("refund", "chargeback", "退款", "拒付")):
+            p_status = "REFUNDED"
+        elif status_raw in ("paid", "processing", "completed", "succeeded", "已支付", "已完成") or re.search(
+            r"\b(?:paid|processing|completed|succeeded)\b", status_raw
+        ):
+            p_status = "PAID"
+        else:
+            p_status = "UNPAID_CHECKOUT"
         gross_cents_raw = _pick(r, "gross_cents", "total_cents", "sales_cents")
         gross = round(parse_float(gross_cents_raw, default=0.0) / 100.0, 2) if gross_cents_raw else parse_float(_pick(r, "gross_paid_usd", "order total", "total", "实付金额", "订单总额"), default=0.0)
         sku_raw = _pick(r, "sku", "sku_code", "item_sku", "商品编码") or "RT40"

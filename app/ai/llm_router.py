@@ -146,13 +146,21 @@ def scrub_pii_text(text: str) -> str:
     raw = str(text or "")
     s = EMAIL_RE.sub("[已脱敏邮箱]", raw)
 
+    _ISO_DATE_LIKE_RE = re.compile(
+        r"^(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}(?:[\sT]\d{1,2}:\d{2}(?::\d{2})?)?$|"
+        r"^(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}\s*[~至-]\s*(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}$"
+    )
+
     def _mask_phone(m: re.Match[str]) -> str:
         val = m.group(0)
+        val_s = val.strip()
+        if _ISO_DATE_LIKE_RE.match(val_s) or re.search(r"\b(?:19|20)\d{2}[-/]\d{2}[-/]\d{2}\b", val_s):
+            return val
         digits = re.sub(r"\D", "", val)
         if len(digits) < 9 or len(digits) > 15:
             return val
         prefix = s[max(0, m.start() - 18) : m.start()].lower()
-        if any(tok in prefix for tok in ("ad_id", "archive_id", "account_id", "order_id", "ad_", "ord_", "act_")):
+        if any(tok in prefix for tok in ("ad_id", "archive_id", "account_id", "order_id", "ad_", "ord_", "act_", "date", "time", "区间", "日期")):
             return val
         return "[已脱敏电话]"
 
@@ -508,6 +516,12 @@ class LLMRouter:
         eff = "low" if use_fast else str(cfg.get("pro_reasoning_effort") or cfg.get("reasoning_effort") or "high").lower()
         t_cfg = _build_gemini_thinking_config(model_name, eff)
         if t_cfg is not None:
+            tb = int(t_cfg.get("thinkingBudget") or 0)
+            if tb > 0 and tb >= int(gen_cfg["maxOutputTokens"]) - 1024:
+                if int(gen_cfg["maxOutputTokens"]) < 32768:
+                    gen_cfg["maxOutputTokens"] = min(32768, tb + 4096)
+                if tb >= int(gen_cfg["maxOutputTokens"]) - 1024:
+                    t_cfg = {**t_cfg, "thinkingBudget": max(512, int(gen_cfg["maxOutputTokens"]) - 2048)}
             gen_cfg["thinkingConfig"] = t_cfg
 
         payload: dict[str, Any] = {"contents": contents, "generationConfig": gen_cfg}
@@ -573,6 +587,12 @@ class LLMRouter:
             use_low_effort = (attempt_idx > 0) or (primary_cooling and model_name == fast_fallback)
             t_cfg = _build_gemini_thinking_config(model_name, "low" if use_low_effort else eff_effort)
             if t_cfg is not None:
+                tb = int(t_cfg.get("thinkingBudget") or 0)
+                if tb > 0 and tb >= int(gen_cfg["maxOutputTokens"]) - 1024:
+                    if int(gen_cfg["maxOutputTokens"]) < 32768:
+                        gen_cfg["maxOutputTokens"] = min(32768, tb + 4096)
+                    if tb >= int(gen_cfg["maxOutputTokens"]) - 1024:
+                        t_cfg = {**t_cfg, "thinkingBudget": max(512, int(gen_cfg["maxOutputTokens"]) - 2048)}
                 gen_cfg["thinkingConfig"] = t_cfg
             if expect_json:
                 gen_cfg["responseMimeType"] = "application/json"
@@ -884,69 +904,98 @@ class LLMRouter:
         if not cfg.get("enabled") or not cfg.get("api_key"):
             return
 
+        self.last_error = ""
         use_fast = str(mode or "").lower() == "fast"
+        base_cfg_timeout = float(cfg.get("timeout_sec") or 110.0)
+        deep_read_timeout = max(150.0, base_cfg_timeout)
+        fast_read_timeout = max(75.0, base_cfg_timeout)
+
         if cfg["provider"] != "openai_compatible":
-            gem_model = _clean_gemini_model_name(
+            primary_model = _clean_gemini_model_name(
                 (cfg.get("fast_model") or "gemini-4-hydrogen") if use_fast else (cfg.get("pro_model") or cfg.get("model") or "gemini-4-carbon")
             )
+            fast_fallback = _clean_gemini_model_name(str(cfg.get("fast_model") or "gemini-4-hydrogen"))
             base_url = cfg["base_url"].rstrip("/")
             if "api.openai.com" in base_url:
                 base_url = "https://generativelanguage.googleapis.com"
-            url = f"{base_url}/v1beta/models/{gem_model}:streamGenerateContent"
-            payload = self._build_gemini_stream_payload(
-                cfg,
-                model_name=gem_model,
-                system_prompt=system_prompt,
-                user_prompt=prompt,
-                history=history,
-                use_fast=use_fast,
-            )
             gem_headers = {"x-goog-api-key": cfg["api_key"], "Content-Type": "application/json"}
-            try:
-                client = _get_llm_async_client()
-                req_timeout = float(cfg.get("timeout_sec") or 75.0)
-                async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=payload, timeout=req_timeout) as r:
-                    if r.status_code != 200 and "thinkingConfig" in payload.get("generationConfig", {}):
-                        fb_payload = {
-                            **payload,
-                            "generationConfig": {k: v for k, v in payload["generationConfig"].items() if k != "thinkingConfig"},
-                        }
-                        async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=fb_payload, timeout=req_timeout) as r2:
-                            if r2.status_code != 200:
+            candidate_attempts: list[tuple[str, bool, float]] = [
+                (primary_model, use_fast, fast_read_timeout if use_fast else deep_read_timeout)
+            ]
+            if not use_fast and fast_fallback and fast_fallback != primary_model:
+                candidate_attempts.append((fast_fallback, True, fast_read_timeout))
+
+            client = _get_llm_async_client()
+            for model_name, attempt_fast, read_sec in candidate_attempts:
+                url = f"{base_url}/v1beta/models/{model_name}:streamGenerateContent"
+                payload = self._build_gemini_stream_payload(
+                    cfg,
+                    model_name=model_name,
+                    system_prompt=system_prompt,
+                    user_prompt=prompt,
+                    history=history,
+                    use_fast=attempt_fast,
+                )
+                req_timeout = httpx.Timeout(connect=15.0, read=read_sec, write=30.0, pool=15.0)
+                yielded_any = False
+                try:
+                    async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=payload, timeout=req_timeout) as r:
+                        if r.status_code != 200 and "thinkingConfig" in payload.get("generationConfig", {}):
+                            fb_payload = {
+                                **payload,
+                                "generationConfig": {k: v for k, v in payload["generationConfig"].items() if k != "thinkingConfig"},
+                            }
+                            async with client.stream("POST", url, headers=gem_headers, params={"alt": "sse"}, json=fb_payload, timeout=req_timeout) as r2:
+                                if r2.status_code != 200:
+                                    self.last_error = f"HTTP {r2.status_code} ({model_name})"
+                                else:
+                                    async for line in r2.aiter_lines():
+                                        if not line or not line.startswith("data: "):
+                                            continue
+                                        data_str = line[6:].strip()
+                                        if not data_str or data_str == "[DONE]":
+                                            continue
+                                        try:
+                                            chunk = json.loads(data_str)
+                                            parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                                            for part in parts:
+                                                if isinstance(part, dict) and part.get("text") and not part.get("thought"):
+                                                    yielded_any = True
+                                                    yield str(part["text"])
+                                        except ValueError:
+                                            continue
+                            if yielded_any:
+                                self.last_error = ""
                                 return
-                            async for line in r2.aiter_lines():
-                                if not line or not line.startswith("data: "):
-                                    continue
-                                data_str = line[6:].strip()
-                                if not data_str or data_str == "[DONE]":
-                                    continue
-                                try:
-                                    chunk = json.loads(data_str)
-                                    parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-                                    for part in parts:
-                                        if isinstance(part, dict) and part.get("text") and not part.get("thought"):
-                                            yield str(part["text"])
-                                except ValueError:
-                                    continue
+                            continue
+                        if r.status_code != 200:
+                            self.last_error = f"HTTP {r.status_code} ({model_name})"
+                            continue
+                        async for line in r.aiter_lines():
+                            if not line or not line.startswith("data: "):
+                                continue
+                            data_str = line[6:].strip()
+                            if not data_str or data_str == "[DONE]":
+                                continue
+                            try:
+                                chunk = json.loads(data_str)
+                                parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                                for part in parts:
+                                    if isinstance(part, dict) and part.get("text") and not part.get("thought"):
+                                        yielded_any = True
+                                        yield str(part["text"])
+                            except ValueError:
+                                continue
+                    if yielded_any:
+                        self.last_error = ""
                         return
-                    if r.status_code != 200:
+                    if not self.last_error:
+                        self.last_error = f"EmptyStream ({model_name})"
+                except Exception as exc:
+                    self.last_error = f"{type(exc).__name__}({model_name}): {str(exc)[:220]}"
+                    if yielded_any:
                         return
-                    async for line in r.aiter_lines():
-                        if not line or not line.startswith("data: "):
-                            continue
-                        data_str = line[6:].strip()
-                        if not data_str or data_str == "[DONE]":
-                            continue
-                        try:
-                            chunk = json.loads(data_str)
-                            parts = (((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-                            for part in parts:
-                                if isinstance(part, dict) and part.get("text") and not part.get("thought"):
-                                    yield str(part["text"])
-                        except ValueError:
-                            continue
-            except Exception as exc:
-                self.last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+                    continue
             return
 
         model_name = (cfg.get("fast_model") or "gpt-4.1").strip() if use_fast else (cfg.get("pro_model") or cfg.get("model")).strip()
@@ -975,10 +1024,12 @@ class LLMRouter:
 
         url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}
+        req_timeout = httpx.Timeout(connect=15.0, read=(fast_read_timeout if use_fast else deep_read_timeout), write=30.0, pool=15.0)
         try:
             client = _get_llm_async_client()
-            async with client.stream("POST", url, headers=headers, json=payload, timeout=float(cfg.get("timeout_sec") or 75.0)) as r:
+            async with client.stream("POST", url, headers=headers, json=payload, timeout=req_timeout) as r:
                 if r.status_code != 200:
+                    self.last_error = f"HTTP {r.status_code} ({model_name})"
                     return
                 async for line in r.aiter_lines():
                     if not line or not line.startswith("data: "):
@@ -996,7 +1047,7 @@ class LLMRouter:
                     except ValueError:
                         continue
         except Exception as exc:
-            self.last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+            self.last_error = f"{type(exc).__name__}({model_name}): {str(exc)[:220]}"
             return
 
     def test_connection(self, override: dict[str, Any] | None = None) -> dict[str, Any]:

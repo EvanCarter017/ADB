@@ -13,29 +13,42 @@ from ..config.dynamic_registry import DynamicRegistry, is_asset_operable, normal
 
 def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]:
     """Compare the latest two snapshot batches for `site_id` without touching scoring weights."""
+    # Prefer latest two batches on the SAME settlement_date_pt so cross-day snapshots are never subtracted as intraday deltas
     batches = reg.con.execute(
         """
-        SELECT batch_id, snapshot_kind, MIN(imported_at) AS imported_at, COUNT(*) AS rows_n, SUM(spend_usd) AS tot_spend
+        SELECT batch_id, snapshot_kind, MAX(COALESCE(settlement_date_pt, report_end_date)) AS d_pt,
+               MIN(imported_at) AS imported_at, COUNT(*) AS rows_n, SUM(spend_usd) AS tot_spend
         FROM ad_insights_snapshots
         WHERE site_id = ? AND snapshot_kind = 'INTRADAY_DIFF' AND batch_id IS NOT NULL
         GROUP BY batch_id
         ORDER BY MAX(snapshot_id) DESC
-        LIMIT 2
+        LIMIT 6
         """,
         (site_id,),
     ).fetchall()
+    if len(batches) >= 2:
+        latest_d = batches[0]["d_pt"]
+        same_day = [b for b in batches if b["d_pt"] == latest_d]
+        batches = same_day[:2] if len(same_day) >= 2 else batches[:2]
     if len(batches) < 2:
-        batches = reg.con.execute(
+        all_b = reg.con.execute(
             """
-            SELECT batch_id, snapshot_kind, MIN(imported_at) AS imported_at, COUNT(*) AS rows_n, SUM(spend_usd) AS tot_spend
+            SELECT batch_id, snapshot_kind, MAX(COALESCE(settlement_date_pt, report_end_date)) AS d_pt,
+                   MIN(imported_at) AS imported_at, COUNT(*) AS rows_n, SUM(spend_usd) AS tot_spend
             FROM ad_insights_snapshots
             WHERE site_id = ? AND batch_id IS NOT NULL
             GROUP BY batch_id
             ORDER BY MAX(snapshot_id) DESC
-            LIMIT 2
+            LIMIT 6
             """,
             (site_id,),
         ).fetchall()
+        if len(all_b) >= 2:
+            latest_d = all_b[0]["d_pt"]
+            same_day = [b for b in all_b if b["d_pt"] == latest_d]
+            batches = same_day[:2] if len(same_day) >= 2 else []
+        else:
+            batches = all_b
 
     if len(batches) < 2:
         return {
@@ -49,6 +62,7 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
 
     latest_batch = batches[0]["batch_id"]
     prev_batch = batches[1]["batch_id"]
+    target_date_pt = str(batches[0]["d_pt"] or "").strip()[:10]
 
     def _load_batch(bid: str) -> dict[tuple[str, str], dict[str, Any]]:
         rows = reg.con.execute(
@@ -79,16 +93,21 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
     cur_map = _load_batch(latest_batch)
     prev_map = _load_batch(prev_batch)
 
+    ord_date_clause = ""
+    ord_date_params: list[Any] = [site_id]
+    if target_date_pt:
+        ord_date_clause = "AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) = ?"
+        ord_date_params.append(target_date_pt)
     checkout_by_cr = {
         r["attributed_cr_id"]: int(r["n"] or 0)
         for r in reg.con.execute(
-            """
+            f"""
             SELECT attributed_cr_id, COUNT(DISTINCT customer_hash) AS n
             FROM unified_orders
-            WHERE site_id = ? AND is_internal_test = 0 AND attributed_cr_id IS NOT NULL
+            WHERE site_id = ? AND is_internal_test = 0 AND attributed_cr_id IS NOT NULL {ord_date_clause}
             GROUP BY attributed_cr_id
             """,
-            (site_id,),
+            ord_date_params,
         ).fetchall()
     }
 
@@ -149,8 +168,8 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
         )
 
     store_paid_cnt = reg.con.execute(
-        "SELECT COUNT(*) AS n FROM unified_orders WHERE site_id = ? AND is_internal_test = 0 AND payment_status = 'PAID'",
-        (site_id,),
+        f"SELECT COUNT(*) AS n FROM unified_orders WHERE site_id = ? AND is_internal_test = 0 AND payment_status = 'PAID' {ord_date_clause}",
+        ord_date_params,
     ).fetchone()["n"]
     if store_paid_cnt >= 2 and total_delta_spend >= 40.0 and total_delta_fb_p == 0:
         alerts.append(

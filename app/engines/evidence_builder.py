@@ -148,7 +148,7 @@ def build_cited_ads(
                 "hook_rate_pct": round(float(r["hook_rate_pct"]), 2) if r["hook_rate_pct"] is not None else None,
                 "post_engagements": int(r["post_engagements"] or 0),
                 "landing_page_views": None if is_legacy_no_probe else lpv_int,
-                "click_to_visit_pct": None if is_legacy_no_probe else (round(lpv_int * 100.0 / clicks, 1) if clicks > 0 else 0.0),
+                "click_to_visit_pct": None if is_legacy_no_probe else (min(100.0, round(lpv_int * 100.0 / clicks, 1)) if clicks > 0 else 0.0),
                 "adds_to_cart": int(r["adds_to_cart"] or 0),
                 "checkouts_initiated": int(r["checkouts_initiated"] or 0),
                 "adds_of_payment_info": pay_info_cnt,
@@ -306,7 +306,7 @@ def _detect_tier_c_tech_alerts(slice_funnels: dict[str, list[dict[str, Any]]] | 
             vis = int(it.get("visitors") or 0)
             carted = int(it.get("carted") or 0)
             chk = int(it.get("checkout") or 0)
-            paid = int(it.get("paid") or 0)
+            paid = int(it["orders"]) if it.get("orders") is not None else int(it.get("paid") or 0)
             # Flag only meaningful C-tier technical failure patterns (e.g. >=15 clicks/carted with 0 checkout or >=8 checkouts with 0 paid)
             if carted >= 8 and chk == 0:
                 alerts.append(
@@ -533,31 +533,31 @@ def build_cited_visitors(
                                 meta_tz = str(dm_probe.get("_tz")).strip()
                                 break
                     eff_end_store = expand_store_daily_end_date(end_date_pt, meta_tz or r["store_timezone"])
-                    for d_str, dm in dmap.items():
-                        if not isinstance(dm, dict):
-                            continue
-                        if start_date_pt and d_str < start_date_pt:
-                            continue
-                        if eff_end_store and d_str > eff_end_store:
-                            continue
+                    day_entries = [(str(d_str)[:10], dm) for d_str, dm in dmap.items() if isinstance(dm, dict)]
+                    if day_entries:
                         used_daily = True
-                        d_vis += int(dm.get("visitors") or 0)
-                        d_val += int(dm.get("valid_visitors") or 0)
-                        d_ih += int(dm.get("intent_high") or 0)
-                        d_im += int(dm.get("intent_mid") or 0)
-                        d_il += int(dm.get("intent_low") or 0)
-                        d_iinv += int(dm.get("intent_invalid") or 0)
-                        d_vc += int(dm.get("view_content") or 0)
-                        d_atc += int(dm.get("add_to_cart") or 0)
-                        d_chk += int(dm.get("checkout") or 0)
-                        d_addr += int(dm.get("add_address") or 0)
-                        d_ship += int(dm.get("add_shipping") or 0)
-                        d_pay += int(dm.get("add_payment_info") or 0)
-                        d_cash += int(dm.get("cashier") or 0)
-                        d_ord += int(dm.get("orders") or 0)
-                        if isinstance(dm.get("events"), dict):
-                            for ek, ev_v in dm["events"].items():
-                                d_ev[ek] = d_ev.get(ek, 0) + max(0, int(ev_v or 0))
+                        for d_str, dm in day_entries:
+                            if start_date_pt and d_str < start_date_pt:
+                                continue
+                            if eff_end_store and d_str > eff_end_store:
+                                continue
+                            d_vis += int(dm.get("visitors") or 0)
+                            d_val += int(dm.get("valid_visitors") or 0)
+                            d_ih += int(dm.get("intent_high") or 0)
+                            d_im += int(dm.get("intent_mid") or 0)
+                            d_il += int(dm.get("intent_low") or 0)
+                            d_iinv += int(dm.get("intent_invalid") or 0)
+                            d_vc += int(dm.get("view_content") or 0)
+                            d_atc += int(dm.get("add_to_cart") or 0)
+                            d_chk += int(dm.get("checkout") or 0)
+                            d_addr += int(dm.get("add_address") or 0)
+                            d_ship += int(dm.get("add_shipping") or 0)
+                            d_pay += int(dm.get("add_payment_info") or 0)
+                            d_cash += int(dm.get("cashier") or 0)
+                            d_ord += int(dm.get("orders") or 0)
+                            if isinstance(dm.get("events"), dict):
+                                for ek, ev_v in dm["events"].items():
+                                    d_ev[ek] = d_ev.get(ek, 0) + max(0, int(ev_v or 0))
             except ValueError:
                 used_daily = False
 
@@ -606,7 +606,7 @@ def build_cited_visitors(
         for ek, ev_v in ev_cur.items():
             tot_events[ek] = tot_events.get(ek, 0) + max(0, int(ev_v or 0))
 
-        if r["store_profiles_json"]:
+        if r["store_profiles_json"] and not (used_daily and vis == 0):
             try:
                 prof = json.loads(r["store_profiles_json"])
             except ValueError:
@@ -689,6 +689,251 @@ def build_cited_visitors(
             f"（看品 {tot_vc} / 加购 {tot_atc} / 结账 {tot_chk} / 填地址 {tot_addr} / 选支付 {tot_pay} / 收银台 {tot_cash} / 实付 {tot_ord}）"
         ),
     }
+
+
+def resolve_creative_visitor_stats(
+    con: sqlite3.Connection,
+    *,
+    site_ids: list[str] | None = None,
+    cr_ids: list[str] | None = None,
+    start_date_pt: str | None = None,
+    end_date_pt: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Unified 14/15-D visitor quality resolver across `visitor_profiles_14d` AND WP Bridge `creatives_vault.store_profiles_json`.
+
+    Returns `{global_cr_id: {visitors_n, valid_visitors_n, flagship_ios_pct, residential_isp_pct, deep_browse_pct,
+    mobile_share_pct, cart_or_deeper_n, checkout_stage_n, source_mode}}` plus `"__SITE_TOTAL__"` aggregate.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    if site_ids is not None and not site_ids:
+        return out
+
+    # 1. Session-level `visitor_profiles_14d` (used when session events exist)
+    v_clauses: list[str] = ["1=1"]
+    v_params: list[Any] = []
+    if site_ids:
+        v_clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
+        v_params.extend(site_ids)
+    if start_date_pt:
+        v_clauses.append("COALESCE(settlement_date_pt, substr(visited_at_gmt, 1, 10)) >= ?")
+        v_params.append(start_date_pt)
+    if end_date_pt:
+        v_clauses.append("COALESCE(settlement_date_pt, substr(visited_at_gmt, 1, 10)) <= ?")
+        v_params.append(end_date_pt)
+
+    v_rows = con.execute(
+        f"""
+        SELECT global_cr_id, site_id, device_tier_inferred, device_type, os_name, ip_type,
+               page_views_count, funnel_stage, is_bot_or_datacenter
+        FROM visitor_profiles_14d
+        WHERE {' AND '.join(v_clauses)}
+        """,
+        v_params,
+    ).fetchall()
+
+    v_buckets: dict[str, list[sqlite3.Row]] = {}
+    for r in v_rows:
+        cid = r["global_cr_id"] or f"SITE_{r['site_id']}"
+        v_buckets.setdefault(cid, []).append(r)
+
+    tot_n_all = 0
+    tot_valid_all = 0
+    tot_flag_w = 0.0
+    tot_res_w = 0.0
+    tot_deep_w = 0.0
+    tot_mob_w = 0.0
+    tot_cart_all = 0
+    tot_chk_all = 0
+
+    for cid, items in v_buckets.items():
+        if cr_ids and not cid.startswith("SITE_") and cid not in cr_ids:
+            continue
+        n = len(items)
+        if n <= 0:
+            continue
+        bots = sum(1 for x in items if int(x["is_bot_or_datacenter"] or 0) == 1)
+        valid_n = max(0, n - bots)
+        flag = sum(1 for x in items if str(x["device_tier_inferred"] or "").upper() == "TIER_1_FLAGSHIP")
+        resi = sum(1 for x in items if str(x["ip_type"] or "isp").lower() not in ("hosting", "datacenter", "proxy", "vpn", "bot", "机房", "数据中心", "代理", "爬虫"))
+        deep = sum(
+            1
+            for x in items
+            if int(x["page_views_count"] or 1) >= 2
+            or str(x["funnel_stage"] or "").upper() in ("ATC", "ADD_TO_CART", "CART", "CHECKOUT", "CASHIER", "PAID", "PURCHASE")
+        )
+        cart_n = sum(
+            1
+            for x in items
+            if str(x["funnel_stage"] or "").upper() in ("ATC", "ADD_TO_CART", "CART", "CHECKOUT", "CASHIER", "PAID", "PURCHASE")
+        )
+        chk_n = sum(
+            1 for x in items if str(x["funnel_stage"] or "").upper() in ("CHECKOUT", "CASHIER", "PAID", "PURCHASE")
+        )
+        mob_n = sum(
+            1
+            for x in items
+            if "mobile" in str(x["device_type"] or "").lower()
+            or str(x["os_name"] or "").lower() in ("ios", "android", "ipados")
+        )
+        f_pct = round(flag * 100.0 / n, 1)
+        r_pct = round(resi * 100.0 / n, 1)
+        d_pct = round(deep * 100.0 / n, 1)
+        m_pct = round(mob_n * 100.0 / n, 1)
+        out[cid] = {
+            "visitors_n": n,
+            "valid_visitors_n": valid_n,
+            "flagship_ios_pct": f_pct,
+            "residential_isp_pct": r_pct,
+            "deep_browse_pct": d_pct,
+            "mobile_share_pct": m_pct,
+            "cart_or_deeper_n": cart_n,
+            "checkout_stage_n": chk_n,
+            "source_mode": "VISITOR_14D",
+        }
+        tot_n_all += n
+        tot_valid_all += valid_n
+        tot_flag_w += f_pct * n
+        tot_res_w += r_pct * n
+        tot_deep_w += d_pct * n
+        tot_mob_w += m_pct * n
+        tot_cart_all += cart_n
+        tot_chk_all += chk_n
+
+    # 2. WP Bridge `creatives_vault.store_profiles_json` (live production truth source!)
+    cv_clauses = [
+        "(COALESCE(cv.store_visitors_cnt, 0) > 0 OR COALESCE(cv.store_valid_visitors_cnt, 0) > 0 OR (cv.store_profiles_json IS NOT NULL AND cv.store_profiles_json NOT IN ('', '{}')))"
+    ]
+    cv_params: list[Any] = []
+    if site_ids:
+        cv_clauses.append(f"cv.site_id IN ({','.join('?' * len(site_ids))})")
+        cv_params.extend(site_ids)
+    if cr_ids:
+        cv_clauses.append(f"cv.global_cr_id IN ({','.join('?' * len(cr_ids))})")
+        cv_params.extend(cr_ids)
+
+    cv_rows = con.execute(
+        f"""
+        SELECT cv.global_cr_id, cv.site_id, cv.store_visitors_cnt, cv.store_valid_visitors_cnt,
+               cv.store_intent_high, cv.store_intent_mid, cv.store_add_to_cart_cnt,
+               cv.store_checkout_cnt, cv.store_orders_cnt, cv.store_profiles_json,
+               cv.store_daily_truth_json, s.store_timezone
+        FROM creatives_vault cv
+        LEFT JOIN sites s ON s.site_id = cv.site_id
+        WHERE {' AND '.join(cv_clauses)}
+        """,
+        cv_params,
+    ).fetchall()
+
+    for r in cv_rows:
+        cid = str(r["global_cr_id"])
+        if cid in out and out[cid]["visitors_n"] > 0:
+            continue
+        vis = int(r["store_visitors_cnt"] or 0)
+        val = int(r["store_valid_visitors_cnt"] or 0)
+        ih = int(r["store_intent_high"] or 0)
+        im = int(r["store_intent_mid"] or 0)
+        atc = int(r["store_add_to_cart_cnt"] or 0)
+        chk = int(r["store_checkout_cnt"] or 0)
+        ords = int(r["store_orders_cnt"] or 0)
+
+        if (start_date_pt or end_date_pt) and r["store_daily_truth_json"]:
+            try:
+                d_map = json.loads(r["store_daily_truth_json"])
+            except ValueError:
+                d_map = {}
+            if isinstance(d_map, dict) and d_map:
+                eff_end = expand_store_daily_end_date(end_date_pt, r["store_timezone"])
+                d_vis = d_val = d_ih = d_im = d_atc = d_chk = d_ord = 0
+                matched_any = False
+                for dk, dm in d_map.items():
+                    if dk == "_meta_tz" or not isinstance(dm, dict):
+                        continue
+                    d_norm = str(dk)[:10]
+                    if start_date_pt and d_norm < start_date_pt:
+                        continue
+                    if eff_end and d_norm > eff_end:
+                        continue
+                    matched_any = True
+                    d_vis += max(0, int(dm.get("visitors") or 0))
+                    d_val += max(0, int(dm.get("valid_visitors") or 0))
+                    d_ih += max(0, int(dm.get("intent_high") or 0))
+                    d_im += max(0, int(dm.get("intent_mid") or 0))
+                    d_atc += max(0, int(dm.get("add_to_cart") or 0))
+                    d_chk += max(0, int(dm.get("checkout") or 0))
+                    d_ord += max(0, int(dm.get("orders") or 0))
+                if matched_any:
+                    vis, val, ih, im, atc, chk, ords = d_vis, d_val, d_ih, d_im, d_atc, d_chk, d_ord
+
+        prof: dict[str, Any] = {}
+        if r["store_profiles_json"]:
+            try:
+                loaded_p = json.loads(r["store_profiles_json"])
+                if isinstance(loaded_p, dict):
+                    prof = loaded_p
+            except ValueError:
+                prof = {}
+
+        eff_n = max(vis, val)
+        if eff_n <= 0 and prof:
+            # Infer visitor total from OS/device map when scalar counts are zero in narrow windows
+            for dim_k in ("os", "device", "country"):
+                if isinstance(prof.get(dim_k), dict):
+                    eff_n = max(eff_n, int(round(sum(float(v or 0) for v in prof[dim_k].values()))))
+        if eff_n <= 0:
+            continue
+
+        fp, ft = _dist_share(prof.get("tier"), ("flagship", "tier_1", "high", "高端", "旗舰"))
+        if ft <= 0:
+            fp, ft = _dist_share(prof.get("os"), ("ios", "macos", "iphone", "ipad"))
+        flag_pct = round(fp * 100.0 / ft, 1) if ft > 0 else 0.0
+
+        rp_bad, rt = _dist_share(prof.get("ip_type"), ("hosting", "datacenter", "proxy", "vpn", "bot", "机房", "数据中心", "代理", "爬虫"))
+        clean_ratio = round(min(100.0, (val or eff_n) * 100.0 / eff_n), 1)
+        res_pct = round(max(0.0, rt - rp_bad) * 100.0 / rt, 1) if rt > 0 else clean_ratio
+
+        mp, mt = _dist_share(prof.get("device"), ("mobile", "phone", "tablet", "手机", "移动", "平板"))
+        if mt <= 0:
+            mp, mt = _dist_share(prof.get("os"), ("ios", "android", "ipados"))
+        mob_pct = round(mp * 100.0 / mt, 1) if mt > 0 else 0.0
+
+        deep_cnt = (ih + im) if (ih + im) > 0 else (atc + chk + ords)
+        deep_pct = round(min(100.0, deep_cnt * 100.0 / max(1, val or eff_n)), 1)
+        cart_n = max(atc, chk, ords)
+        chk_n = max(chk, ords)
+
+        out[cid] = {
+            "visitors_n": eff_n,
+            "valid_visitors_n": val or eff_n,
+            "flagship_ios_pct": flag_pct,
+            "residential_isp_pct": res_pct,
+            "deep_browse_pct": deep_pct,
+            "mobile_share_pct": mob_pct,
+            "cart_or_deeper_n": cart_n,
+            "checkout_stage_n": chk_n,
+            "source_mode": "STORE_BRIDGE_15D",
+        }
+        tot_n_all += eff_n
+        tot_valid_all += (val or eff_n)
+        tot_flag_w += flag_pct * eff_n
+        tot_res_w += res_pct * eff_n
+        tot_deep_w += deep_pct * eff_n
+        tot_mob_w += mob_pct * eff_n
+        tot_cart_all += cart_n
+        tot_chk_all += chk_n
+
+    if tot_n_all > 0:
+        out["__SITE_TOTAL__"] = {
+            "visitors_n": tot_n_all,
+            "valid_visitors_n": tot_valid_all,
+            "flagship_ios_pct": round(tot_flag_w / tot_n_all, 1),
+            "residential_isp_pct": round(tot_res_w / tot_n_all, 1),
+            "deep_browse_pct": round(tot_deep_w / tot_n_all, 1),
+            "mobile_share_pct": round(tot_mob_w / tot_n_all, 1),
+            "cart_or_deeper_n": tot_cart_all,
+            "checkout_stage_n": tot_chk_all,
+            "source_mode": "UNIFIED_BRIDGE_15D",
+        }
+    return out
 
 
 def build_cited_wa_inquiries(

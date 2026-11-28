@@ -42,8 +42,14 @@ class SessionManager:
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
-                    return {str(k): str(v) for k, v in data.items()}
-            except ValueError:
+                    out: dict[str, str] = {}
+                    for k, v in data.items():
+                        if isinstance(v, dict) and v.get("user_id"):
+                            out[str(k)] = str(v["user_id"])
+                        elif isinstance(v, str) and v.strip():
+                            out[str(k)] = v.strip()
+                    return out
+            except (ValueError, OSError):
                 pass
         return {}
 

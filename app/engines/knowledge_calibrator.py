@@ -110,6 +110,119 @@ DEFAULT_MARKET_ARMS: dict[str, list[tuple[str, str, str, str]]] = {
 }
 
 
+_HOOK_TAG_CANON_MAP: dict[str, str] = {
+    "price": "价格优势",
+    "pricing": "价格优势",
+    "cost": "价格优势",
+    "价格": "价格优势",
+    "价格优势": "价格优势",
+    "低价": "价格优势",
+    "lab": "COA检验报告",
+    "coa": "COA检验报告",
+    "hplc": "COA检验报告",
+    "purity": "COA检验报告",
+    "检测报告": "COA检验报告",
+    "纯度检测": "COA检验报告",
+    "纯度": "COA检验报告",
+    "coa检验报告": "COA检验报告",
+    "ship": "发货速度",
+    "shipping": "发货速度",
+    "delivery": "发货速度",
+    "logistics": "发货速度",
+    "物流": "发货速度",
+    "发货速度": "发货速度",
+    "物流时效": "物流时效",
+    "stock": "现货库存",
+    "inventory": "现货库存",
+    "现货库存": "现货库存",
+    "factory": "源头厂家",
+    "direct": "源头厂家",
+    "源头厂家": "源头厂家",
+    "promo": "黑五特惠",
+    "discount": "黑五特惠",
+    "黑五特惠": "黑五特惠",
+    "trust": "质量背书",
+    "信任": "质量背书",
+    "质量背书": "质量背书",
+}
+
+_SELLING_POINT_CANON_MAP: dict[str, str] = {
+    "price": "价格优势",
+    "pricing": "价格优势",
+    "cost": "价格优势",
+    "价格": "价格优势",
+    "价格优势": "价格优势",
+    "purity": "纯度",
+    "lab": "纯度",
+    "coa": "纯度",
+    "纯度": "纯度",
+    "纯度质量": "纯度",
+    "trust": "售后保障",
+    "service": "售后保障",
+    "support": "售后保障",
+    "信任": "售后保障",
+    "售后保障": "售后保障",
+    "质量背书": "售后保障",
+    "ship": "物流时效",
+    "shipping": "物流时效",
+    "delivery": "物流时效",
+    "物流时效": "物流时效",
+    "发货速度": "物流时效",
+    "stock": "现货库存",
+    "现货库存": "现货库存",
+    "catalog": "品类齐全",
+    "品类齐全": "品类齐全",
+}
+
+_FORMAT_TAG_CANON_MAP: dict[str, str] = {
+    "img": "单图",
+    "image": "单图",
+    "static_image": "单图",
+    "单图": "单图",
+    "vid": "视频",
+    "video": "视频",
+    "视频": "视频",
+    "carousel": "轮播",
+    "轮播": "轮播",
+    "ugc": "用户视角",
+    "用户视角": "用户视角",
+}
+
+
+def normalize_hook_tag(raw: str | None, default: str = "发货速度") -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return default
+    return _HOOK_TAG_CANON_MAP.get(s.lower(), s)
+
+
+def normalize_selling_point_tag(raw: str | None, default: str = "纯度") -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return default
+    return _SELLING_POINT_CANON_MAP.get(s.lower(), s)
+
+
+def normalize_format_tag(raw: str | None, default: str = "单图") -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return default
+    return _FORMAT_TAG_CANON_MAP.get(s.lower(), s)
+
+
+def normalize_creative_tags(
+    hook_tag: str | None,
+    format_tag: str | None,
+    selling_point_tag: str | None,
+) -> tuple[str, str, str]:
+    """Bidirectional CN/EN tag normalizer uniting `creatives_vault` (`img/price/lab/ship`) with `creative_slot_posteriors`."""
+    return (
+        normalize_hook_tag(hook_tag),
+        normalize_format_tag(format_tag),
+        normalize_selling_point_tag(selling_point_tag),
+    )
+
+
 def compute_market_angle_fit(country_code: str, hook_tag: str, selling_point_tag: str) -> tuple[str, float]:
     """Classify `(hook_tag, selling_point_tag)` affinity for `country_code`:
     - US primary: Quality / COA / Lab Report (paired with universal FastShip/Stock/Factory)
@@ -117,7 +230,9 @@ def compute_market_angle_fit(country_code: str, hook_tag: str, selling_point_tag
     Returns `(tier, fit_delta)` where tier in `('PRIMARY', 'UNIVERSAL', 'MISMATCH')`.
     """
     cc = str(country_code or "US").upper()
-    blob = f"{hook_tag or ''} {selling_point_tag or ''}".lower()
+    hk_norm = normalize_hook_tag(hook_tag, "")
+    sp_norm = normalize_selling_point_tag(selling_point_tag, "")
+    blob = f"{hook_tag or ''} {selling_point_tag or ''} {hk_norm} {sp_norm}".lower()
     has_us_primary = any(t in blob for t in US_PRIMARY_TOKENS)
     has_pr_primary = any(t in blob for t in PR_PRIMARY_TOKENS)
     has_pr_price = any(t in blob for t in ("价格", "低价", "特惠"))
@@ -192,7 +307,9 @@ def compute_order_margins_by_creative(con: sqlite3.Connection) -> dict[str, dict
     """Compute exact pre-ad accounting margin and immediate pre-ad cash margin per `attributed_cr_id`."""
     ch_map: dict[str, tuple[float, float]] = {}
     for ch in con.execute("SELECT channel_code, fee_rate, reserve_rate FROM payment_channels").fetchall():
-        ch_map[str(ch["channel_code"]).upper()] = (float(ch["fee_rate"] or 0.12), float(ch["reserve_rate"] or 0.10))
+        fee_v = float(ch["fee_rate"]) if ch["fee_rate"] is not None else 0.12
+        res_v = float(ch["reserve_rate"]) if ch["reserve_rate"] is not None else 0.10
+        ch_map[str(ch["channel_code"]).upper()] = (fee_v, res_v)
 
     default_fee, default_res = 0.12, 0.10
     if ch_map:
@@ -532,11 +649,13 @@ def evaluate_creative_runs_for_knowledge_vault(
                 seeded_legacy_winners_cnt += 1
                 # Do NOT let hardcoded CSV import placeholder ('现货库存' x '纯度' on unbound legacy campaigns like PR B2)
                 # poison country-specific Bayes angle ranking!
+                norm_hk = normalize_hook_tag(cv.get("hook_tag"), "发货速度")
+                norm_sp = normalize_selling_point_tag(cv.get("selling_point_tag"), "纯度")
                 if not is_csv_placeholder_tag:
                     _add_to_slot(
                         cc,
-                        str(cv.get("hook_tag") or "发货速度"),
-                        str(cv.get("selling_point_tag") or "纯度"),
+                        norm_hk,
+                        norm_sp,
                         str(cv.get("landing_type") or "CATEGORY"),
                         sku_tier,
                         run_w=0.5,
@@ -554,18 +673,18 @@ def evaluate_creative_runs_for_knowledge_vault(
                         "site_id": cv.get("site_id"),
                         "country_code": cc,
                         "polarity": "POSITIVE_WINNER",
-                        "hook_tag": str(cv.get("hook_tag") or "发货速度"),
-                        "selling_point_tag": str(cv.get("selling_point_tag") or "纯度"),
+                        "hook_tag": norm_hk,
+                        "selling_point_tag": norm_sp,
                         "camera_angle_tag": str(cv.get("camera_angle_tag") or "UNKNOWN"),
                         "scene_carrier_tag": str(cv.get("scene_carrier_tag") or "UNKNOWN"),
                         "cash_poas_ratio": round(cash_poas, 2) if cash_poas is not None else 1.25,
                         "realized_cps_usd": realized_cps,
                         "failure_stage": "NONE",
                         "attribution_mode": "LEGACY_UNBOUND",
-                        "title_cn": f"历史验证赢家种子 ({cc} · {cv.get('hook_tag')}+{cv.get('selling_point_tag')})",
+                        "title_cn": f"历史验证赢家种子 ({cc} · {norm_hk}+{norm_sp})",
                         "lesson_summary_cn": f"历史实盘跑出 {paid_n} 单（实收单均 CPS ${realized_cps or cpa_panel:.2f} <= 预警线），以 0.5 保守正样本权重注入先验。",
                         "copy_snippet": str(cv.get("primary_text") or "")[:160],
-                        "keyword_tokens_json": json.dumps(_tokenize_keywords(f"{cv.get('hook_tag')} {cv.get('selling_point_tag')} {cv.get('primary_text')}"), ensure_ascii=False),
+                        "keyword_tokens_json": json.dumps(_tokenize_keywords(f"{norm_hk} {norm_sp} {cv.get('primary_text')}"), ensure_ascii=False),
                     }
                 )
             else:
@@ -608,10 +727,12 @@ def evaluate_creative_runs_for_knowledge_vault(
         )
         win_val = 1.0 if is_profitable_win else 0.0
 
+        norm_hk = normalize_hook_tag(cv.get("hook_tag"), "发货速度")
+        norm_sp = normalize_selling_point_tag(cv.get("selling_point_tag"), "纯度")
         _add_to_slot(
             cc,
-            str(cv.get("hook_tag") or "发货速度"),
-            str(cv.get("selling_point_tag") or "纯度"),
+            norm_hk,
+            norm_sp,
             str(cv.get("landing_type") or "CATEGORY"),
             sku_tier,
             run_w=1.0,
@@ -637,7 +758,7 @@ def evaluate_creative_runs_for_knowledge_vault(
             f_stage = "NONE"
             poas_txt = f"现金毛利回报比 POAS {cash_poas:.2f}x" if cash_poas is not None else f"高意向提交 CPA ${vso_cpa:.2f}"
             cps_txt = f"，实收单均 CPS ${realized_cps:.2f}" if realized_cps is not None else ""
-            title = f"T+72h 结案验证赢家 ({cc} · {cv.get('hook_tag')}+{cv.get('selling_point_tag')})"
+            title = f"T+72h 结案验证赢家 ({cc} · {norm_hk}+{norm_sp})"
             lesson = f"真实投入 ${real_outlay:.2f} 达成盈利胜出（{poas_txt}{cps_txt}），直购链路与规格组合已验证有效。"
         else:
             if panel_sp < 50.0 and paid_n == 0:
@@ -671,8 +792,8 @@ def evaluate_creative_runs_for_knowledge_vault(
                 "site_id": cv.get("site_id"),
                 "country_code": cc,
                 "polarity": polarity,
-                "hook_tag": str(cv.get("hook_tag") or "发货速度"),
-                "selling_point_tag": str(cv.get("selling_point_tag") or "纯度"),
+                "hook_tag": norm_hk,
+                "selling_point_tag": norm_sp,
                 "camera_angle_tag": str(cv.get("camera_angle_tag") or "UNKNOWN"),
                 "scene_carrier_tag": str(cv.get("scene_carrier_tag") or "UNKNOWN"),
                 "cash_poas_ratio": round(cash_poas, 2) if cash_poas is not None else None,
@@ -682,7 +803,7 @@ def evaluate_creative_runs_for_knowledge_vault(
                 "title_cn": title,
                 "lesson_summary_cn": lesson,
                 "copy_snippet": str(cv.get("primary_text") or "")[:160],
-                "keyword_tokens_json": json.dumps(_tokenize_keywords(f"{cv.get('hook_tag')} {cv.get('selling_point_tag')} {cv.get('primary_text')}"), ensure_ascii=False),
+                "keyword_tokens_json": json.dumps(_tokenize_keywords(f"{norm_hk} {norm_sp} {cv.get('primary_text')}"), ensure_ascii=False),
             }
         )
 

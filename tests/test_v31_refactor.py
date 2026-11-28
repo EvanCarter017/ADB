@@ -670,13 +670,22 @@ def test_v31_8_retired_adlib_endpoints_404_and_intel_peer_comparison(v31_env):
         r = admin.get(ep) if method == "GET" else admin.post(ep, json={})
         assert r.status_code == 404, f"Expected 404 on retired {method} {ep}, got {r.status_code}"
 
-    # Seeded `intel_creatives` Creative Lab peer comparison works cleanly when manually starred & selected (V4 On-Demand)
+    # Seeded `intel_creatives` Creative Lab peer comparison works cleanly when manually starred into site-isolated favorites (V4 On-Demand)
+    con = connect_db(app.state.settings.db_path)
+    try:
+        seed_intel_ids = [
+            int(r["id"])
+            for r in con.execute("SELECT id FROM intel_creatives WHERE archived = 0 ORDER BY id ASC LIMIT 3").fetchall()
+        ]
+    finally:
+        con.close()
+    assert len(seed_intel_ids) >= 3
+    picked_ids = []
+    for iid in seed_intel_ids:
+        assert gh.post("/api/adlib/favorites/save", json={"id": iid, "folder": "测试比对夹"}).status_code == 200
+        picked_ids.append(iid)
     vault = gh.get("/api/adlib/curated-vault").json()["items"]
     assert len(vault) >= 3
-    picked_ids = []
-    for item in vault[:3]:
-        assert gh.post("/api/adlib/favorites/save", json={"id": item["id"], "folder": "测试比对夹"}).status_code == 200
-        picked_ids.append(item["id"])
     lab = gh.post(
         "/api/creative-lab/analyze",
         data={
@@ -779,10 +788,12 @@ def test_v31_11_standup_radar_playbook_crud_and_zero_jargon_closed_loop(v31_env)
     # Disable external LLM for deterministic fast verification
     tech.post("/api/ai/config", json={"enabled": False})
 
-    # Upload an un-bound, overspending ($68), low-visit-rate (10 LPV / 20 clicks = 50% < 75%) ad on s0008
+    # Upload an un-bound, overspending ($68), low-visit-rate (6 LPV / 20 clicks = 30% < 50% V4 sentinel) ad on s0008
+    from app.utils.tz_clock import today_pt_str as _today_pt
+    d_today = _today_pt()
     bad_csv = (
         "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Delivery status,Country,Amount spent (USD),Impressions,Link clicks,Landing page views,Purchases\n"
-        "2026-11-19,2026-11-19,GH_US_TEST_1119,ad_bleed_99,GH_Wild_Bleeder_Ad,ACTIVE,US,68.00,1200,20,10,0\n"
+        f"{d_today},{d_today},GH_US_TEST_1119,ad_bleed_99,GH_Wild_Bleeder_Ad,ACTIVE,US,68.00,1200,20,6,0\n"
     ).encode("utf-8")
     gh = _login(app, "GH", "buyer123")
     assert gh.post("/api/csv/upload", data={"site_id": "s0008", "ad_account_id": "FS_-_2", "snapshot_kind": "DAILY_CANONICAL"}, files={"file": ("bleed.csv", bad_csv, "text/csv")}).status_code == 200

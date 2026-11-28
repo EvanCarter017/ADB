@@ -18,8 +18,17 @@ import sqlite3
 import uuid
 from typing import Any
 
+from ..ai.copy_diversifier import build_lightweight_opener_fingerprint_block
 from ..ai.llm_router import LLMRouter
-from ..ai.memory_vault import list_personal_memories
+from ..ai.memory_vault import build_domain_rules_prompt_block, list_personal_memories
+from ..ai.prompt_guardrails import (
+    CANONICAL_LAYOUT_TYPE_ENUM_CN,
+    CANONICAL_TARGET_TIER_ENUM_CN,
+    GUARD_EPISTEMIC_HONESTY_CN,
+    GUARD_PEPTIDE_AD_COMPLIANCE_CN,
+    GUARD_PLAIN_CHINESE_CN,
+    build_role_finance_guard,
+)
 from ..ai.visual_exclusivity_lock import (
     CAMERA_ANGLE_LABELS_CN,
     CAP_PALETTE_LABELS_CN,
@@ -49,7 +58,8 @@ def select_profit_safe_staggered_skus(
 ) -> list[dict[str, Any]]:
     """Select >=32% net-margin promoted SKUs staggered deterministically by `site_id` + `slot_idx`."""
     con = reg.con
-    fx = reg.get_float("fx_rate_usd_cny", 7.20)
+    fx = reg.get_float("fx_usd_cny", 6.67)
+    fallback_cogs_ratio = reg.get_float("default_fallback_cogs_ratio", 0.375)
     basis_key = str(reg.get_hyperparam("active_cogs_basis_key", "cost_100box_cny") or "cost_100box_cny")
 
     rows = con.execute(
@@ -64,7 +74,11 @@ def select_profit_safe_staggered_skus(
             continue
         cost_raw = d.get(basis_key) if d.get(basis_key) is not None else d.get("cost_100box_cny")
         cost_curr = str(d.get("cost_currency") or "CNY").upper()
-        cogs_usd = (float(cost_raw or 0.0) / fx) if cost_curr == "CNY" else float(cost_raw or 0.0)
+        if cost_raw is not None and float(cost_raw or 0.0) > 0:
+            cogs_usd = (float(cost_raw) / fx) if cost_curr == "CNY" else float(cost_raw)
+        else:
+            # Never treat missing SKU cost as $0 (88% fake margin); apply conservative fallback COGS ratio
+            cogs_usd = retail * fallback_cogs_ratio
         # Account for 12% payment gateway fee when checking >=32% net product margin
         net_prod_margin = retail * 0.88 - cogs_usd
         margin_pct = net_prod_margin / retail
@@ -226,6 +240,7 @@ def _format_prescription_row_for_client(row: dict[str, Any], viewer_role: str = 
             ev_clean.pop("parent_seed_cr_id", None)
             ev_clean.pop("source_site_id", None)
             ev_clean.pop("source_site_name", None)
+            ev_clean.pop("cash_poas_ratio", None)
             d["evidence_trace"] = ev_clean
 
     ca = d.get("locked_camera_angle") or "TOP_DOWN_45"
@@ -572,6 +587,13 @@ def generate_creative_prescriptions(
                 v for v in voc_active
                 if v.get("mapped_hook_tag") == slot["hook_tag"] or v.get("mapped_selling_point_tag") == slot["selling_point_tag"]
             ] or voc_active[:2]
+            is_admin_viewer = str(viewer_role or "").strip().upper() == "ADMIN"
+            poas_raw = slot.get("cash_poas_ratio")
+            prof_tier = (
+                "高客单跑赢预警线"
+                if (poas_raw is not None and float(poas_raw) >= 1.0)
+                else ("历史表现稳定" if float(slot.get("settled_runs_n") or 0) >= 1 else "冷启动探索测试")
+            )
             slot_briefs_for_llm.append(
                 {
                     "slot_index": idx,
@@ -579,9 +601,10 @@ def generate_creative_prescriptions(
                     "bucket": slot["allocation_bucket"],
                     "hook_tag": slot["hook_tag"],
                     "selling_point_tag": slot["selling_point_tag"],
+                    "settled_runs_n": round(float(slot.get("settled_runs_n") or 0.0), 1),
                     "posterior_win_rate_pct": round(float(slot.get("post_mean") or 0.25) * 100.0, 1),
                     "realized_cps_usd": slot.get("realized_cps_usd"),
-                    "cash_poas_ratio": slot.get("cash_poas_ratio"),
+                    **({"cash_poas_ratio": poas_raw} if is_admin_viewer else {"profitability_tier": prof_tier}),
                     "in_stock_skus": uniq_skus,
                     "mandatory_locked_skin": {
                         "camera_angle": f"{skin['camera_angle_tag']} ({skin['camera_angle_cn']})",
@@ -593,33 +616,46 @@ def generate_creative_prescriptions(
                 }
             )
 
+        is_admin_viewer = str(viewer_role or "").strip().upper() == "ADMIN"
+        domain_rule_block = build_domain_rules_prompt_block(con, limit=8)
+        light_opener_block = build_lightweight_opener_fingerprint_block(con, site_id, lang_tag=("西语" if cc == "PR" else "英文"))
         kb_context_obj = {
             "brand_name": brand_name,
             "target_market": cc,
             "live_site_promo_truth_cn": promo_cn,
             "live_site_promo_en": promo_en,
             "max_allowed_discount_pct": max_allowed_pct,
-            "positive_winner_cases": [{"title": c["title_cn"], "lesson": c["lesson_summary_cn"], "poas": c.get("cash_poas_ratio")} for c in pos_cases],
+            "positive_winner_cases": [
+                {
+                    "title": c["title_cn"],
+                    "lesson": c["lesson_summary_cn"],
+                    **({"poas": c.get("cash_poas_ratio")} if is_admin_viewer else {}),
+                }
+                for c in pos_cases
+            ],
             "negative_pitfall_cases": [{"title": c["title_cn"], "lesson": c["lesson_summary_cn"]} for c in neg_cases],
             "external_30d_benchmarks": adlib_30d_rows,
             "buyer_personal_habits": [f"{m['title_cn']}: {m['content_cn']}" for m in pitfall_mems[:2]],
         }
         sys_creative_director = (
-            "你是跨境科研多肽（Research Peptides）独立站矩阵的【AI 首席多模态创意策略官】。\n"
-            "业务底层模型：前端首单试样打平广告费 + 后端 $400+/$600+ 诊所实验室 B2B 及批发二道经销商高复购赚纯利。\n"
-            "核心人群筛选认知：\n"
-            "1. 切忌做成廉价 C 端大红大绿虚假促销图（会吸来大量看热闹散客进站跳出），也切忌做成无价格无规格的纯客服框（易招只问不买的闲聊客）；\n"
-            "2. 应根据每个槽位的四层知识库数据（后验胜率、POAS、正负案例、客服原声、本站真实促销配置）自主决策：\n"
-            "   - 目标客群分层 (`chosen_target_tier_cn`：诊所/实验室 B2B | 批发二道经销商 | 高净值科研直采)；\n"
-            "   - 海报商业版式 (`chosen_layout_type_cn`：上下背书条商业海报 | 中心主视觉10支盒装矩阵 | 去中间商痛点分栏对照 | 阶梯批发实力信息卡)；\n"
-            "   - 完整的英文 `1:1 (1024x1024)` 商业广告海报生图提示词 (`image_gen_prompt_en`)：必须是带顶部品牌标 + 吸睛英文大标题 + 真实利益/实力徽章 + 高清冻干白色粉饼西林瓶/10支套盒主视觉 + 清晰不乱码的 3 行瓶贴 (`品牌 / SKU缩写 / mg规格`) + 底部 4 图标信任底栏的完整商业信息流海报（严禁写成无字纯产品摄影图！）；\n"
-            "   - 物理与光学一致性铁律：`image_gen_prompt_en` 中的机位透视、前景载体道具、前景精确瓶数/盒数、瓶盖铝圈颜色必须与该槽输入的 `mandatory_locked_skin` 100% 一致（例如锁定 MACRO_CLOSEUP 时背景必须是浅景深光学虚化，绝不能写远景整栋建筑；锁定 FIVE_ROW 必须画恰好 5 支；锁定 TEN_KIT_BOX 画完整 10 支套盒）！\n"
-            "3. Meta 保命硬红线与文案双禁令（仅限真封号项 + 业务铁律）：严禁出现任何受控处方药全称（如 Semaglutide/Tirzepatide/Retatrutide/Ozempic/Mounjaro）、严禁出现针头/注射器/人体皮肤/软尺量腰、严禁编造超过 `max_allowed_discount_pct` 的虚假百分比折扣；【全站文案双禁令】：① 严禁在 `primary_text`/`headline`/`description` 中出现任何站点域名或网址（.com/.net/.org/.shop/.store/.io 或 http/www，行动号召改为引导点击下方按钮如 Tap 'Shop Now' below）；② 我方独立站无分期付款选项，严禁在海报或文案中出现 Klarna / Afterpay / Affirm / Clearpay / Sezzle / Zip Pay / Pay in 4 / 4-Pay / 4 pagos / installment / BNPL / 分期结账等词汇！"
+            "你是跨境多肽独立站矩阵的高转化素材处方主理人。\n"
+            "请将左脑锁定的【80% 稳健复用槽 / 20% 探索槽 + 排他四维视觉皮相 + 主推在售 SKU】合成为可直接落地的三槽位广告文案与外部英文生图提示词 JSON。\n\n"
+            f"{GUARD_PLAIN_CHINESE_CN}\n\n"
+            f"{build_role_finance_guard(viewer_role)}\n\n"
+            f"{GUARD_PEPTIDE_AD_COMPLIANCE_CN}\n\n"
+            f"{GUARD_EPISTEMIC_HONESTY_CN}\n\n"
+            "【多肽高点击创意、版式枚举与双市场分离准则】：\n"
+            "1. 切忌做成廉价大红大绿虚假促销图或纯私信闲聊框；优先贯彻团队门面过审打法（`NAD100 / GHK50 / LIPOC` 合规门面瓶或无药名彩盖 10 支西林瓶盒 + `HPLC >=99% Batch COA` 纯度背书），严禁编造超过 `max_allowed_discount_pct` 的假折扣。\n"
+            f"2. 严格使用统一枚举值：`chosen_target_tier_cn` 仅限 `{CANONICAL_TARGET_TIER_ENUM_CN}`；`chosen_layout_type_cn` 仅限 `{CANONICAL_LAYOUT_TYPE_ENUM_CN}`。\n"
+            "3. 英文 `1:1 (1024x1024)` 商业海报/摄影提示词（`image_gen_prompt_en`）必须与 `mandatory_locked_skin` 的机位、载体道具、精确瓶数/盒数与瓶盖色 100% 一致；商业质感真实微距，若为无药名彩盖盒须声明 `clean minimalist solid-color band labels with zero garbled text`，严禁出现针头/注射器/人体皮肤/软尺量腰。\n"
+            "4. 冷启动诚实溯源：若某槽位 `settled_runs_n < 1`，在中文推荐理由中如实标明「基于同行共识与门面测款策略的探索方案」，严禁伪造历史出单率。\n\n"
+            f"{domain_rule_block}"
+            + (f"\n\n{light_opener_block}" if light_opener_block else "")
         )
         market_note = (
-            "目标市场为波多黎各 (PR)：主打【价格优势 / 低价门槛 / 物流时效与无额外运费】（可搭配发货速度、现货库存、源头厂家等通用词），突出 5-8 Day Direct to PR、透明平价运费与官网安全直付（严禁提分期/Klarna/Afterpay）。"
+            "目标市场为波多黎各 (PR)：主打【岛内免额外附加费 / 低价门槛 / 5-8 天直飞稳定妥投】，采用地道波多黎各西语或西英混排，行动号召引导 `Toca 'Comprar ahora' abajo`（严禁域名与任何分期词）。"
             if cc == "PR"
-            else "目标市场为美国 (US)：主打【质量背书 / 批次级第三方 COA 检验报告 / >=99% HPLC&MS 纯度验真】（可搭配发货速度、现货库存、源头厂家等通用词），引导高客单买家信任直购；不把低价作为美区头号噱头。"
+            else "目标市场为美国 (US)：主打【质量背书 / 批次级第三方 COA / >=99% HPLC 纯度 / 10 支装整盒冷链直购】，干练科研直购语态，行动号召引导 `Tap 'Shop Now' below`（严禁域名与任何分期词）。"
         )
         def _build_pair_prompt(sub_briefs: list[dict[str, Any]]) -> str:
             return (
@@ -631,16 +667,16 @@ def generate_creative_prescriptions(
                 '  "prescriptions": [\n'
                 "    {\n"
                 '      "slot_index": 0,\n'
-                '      "chosen_target_tier_cn": "适合诊所实验室采购 | 适合整盒批发进货 | 适合科研直购",\n'
-                '      "chosen_layout_type_cn": "上下背书条海报 | 10支装主图 | 痛点对比图 | 阶梯价目卡",\n'
-                '      "ai_strategy_reason_cn": "1句大白话告诉新手为什么推荐这张图（严格 <=18 字，严禁出现 CPS/POAS/后验胜率/槽位/B2B/防封号等行话）",\n'
+                f'      "chosen_target_tier_cn": "{CANONICAL_TARGET_TIER_ENUM_CN}",\n'
+                f'      "chosen_layout_type_cn": "{CANONICAL_LAYOUT_TYPE_ENUM_CN}",\n'
+                '      "ai_strategy_reason_cn": "1句直白中文说明为什么推荐这张图（严格 <=20 字，不暴露进货成本/POAS/内部字段）",\n'
                 '      "poster_headline_en": "3~5个全大写英文吸睛主标题词",\n'
                 '      "poster_subheadline_en": "6~10个词的清晰英文利益副标题",\n'
                 '      "image_gen_prompt_en": "完整的英文 1:1 square (1024x1024) commercial Meta feed advertisement poster 生图提示词，包含 1. [BACKGROUND & ATMOSPHERE]: ... 2. [TOP HEADER & BOLD AD TYPOGRAPHY]: ... 3. [HIGH-IMPACT OFFER BADGE]: ... 4. [HERO PRODUCT & RAZOR-SHARP LABELS]: ... 5. [BOTTOM 4-ICON TRUST BAR]: ... 6. [STRICT COMPLIANCE EXCLUSIONS]: ... 六段完整描述，且机位/载体/精确瓶数/瓶盖色与 mandatory_locked_skin 100% 吻合",\n'
-                '      "primary_text": "高转化英文主文案（分段清晰，不重复同一SKU代号）",\n'
-                '      "headline": "Meta 标题槽英文",\n'
-                '      "description": "Meta 描述槽英文",\n'
-                '      "guardrail_note_cn": "1句大白话拍照避坑提醒（严格 <=20 字，如：图上别出现针头、注射器或真人皮肤）"\n'
+                '      "primary_text": "高转化目标市场主文案（首句避开近14天避重指纹，不重复同一SKU代号，零域名零分期）",\n'
+                '      "headline": "Meta 标题槽",\n'
+                '      "description": "Meta 描述槽",\n'
+                '      "guardrail_note_cn": "1句直白拍照避坑提醒（严格 <=20 字，如：图上别出现针头、注射器或真人皮肤）"\n'
                 "    }\n"
                 "  ]\n"
                 "}"

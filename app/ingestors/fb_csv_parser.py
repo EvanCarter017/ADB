@@ -182,6 +182,11 @@ def _map_columns(headers: list[str]) -> tuple[dict[str, str], list[str]]:
             or "费用" in nh
             or "chi phí" in nh
             or "roas" in nh
+            or "rate" in nh
+            or "ratio" in nh
+            or "率" in nh
+            or "比例" in nh
+            or "tỷ lệ" in nh
             or "trong ứng dụng" in nh
             or "in app" in nh
             or "应用内" in nh
@@ -369,6 +374,27 @@ def ingest_meta_csv_bytes(
     ).fetchall()
     account_site_map = {str(r["ad_account_id"]): str(r["site_id"]) for r in ledger_rows}
 
+    # Historical Ad ID / Campaign ID owner lookup to prevent wrong-dropdown cross-account / cross-site contamination
+    hist_ad_owner: dict[str, tuple[str, str]] = {}
+    hist_camp_owner: dict[str, tuple[str, str]] = {}
+    for hr in con.execute(
+        """
+        SELECT ad_id, campaign_id, ad_account_id, site_id
+        FROM ad_insights_snapshots
+        WHERE COALESCE(ad_account_id, '') != ''
+          AND (COALESCE(ad_id, '') != '' OR COALESCE(campaign_id, '') != '')
+        ORDER BY rowid DESC
+        """
+    ).fetchall():
+        h_acc = str(hr["ad_account_id"] or "").strip()
+        h_site = str(hr["site_id"] or "").strip()
+        h_aid = str(hr["ad_id"] or "").strip()
+        h_cid = str(hr["campaign_id"] or "").strip()
+        if h_aid and h_aid not in hist_ad_owner:
+            hist_ad_owner[h_aid] = (h_acc, h_site)
+        if h_cid and h_cid not in hist_camp_owner:
+            hist_camp_owner[h_cid] = (h_acc, h_site)
+
     # Check cross-site account binding BEFORE missing-column blocking so cross-site leaks are always caught immediately
     if ad_account_id and str(ad_account_id).strip():
         pre_acc = clean_meta_id(ad_account_id)
@@ -381,19 +407,28 @@ def ingest_meta_csv_bytes(
             if csv_acc and csv_acc in account_site_map and account_site_map[csv_acc] != site_id:
                 raise TableParseError(f"广告账户 {csv_acc} 已绑定站点 {account_site_map[csv_acc]}，禁止错传至 {site_id}")
 
-    # Strict mandatory field validation (English / Simplified Chinese / Traditional Chinese fully interchangeable)
+    detected_export_level = (
+        "AD" if ("ad_name" in fmap or "ad_id" in fmap)
+        else ("AD_SET" if ("adset_name" in fmap or "adset_id" in fmap) else "CAMPAIGN")
+    )
+
+    # Strict mandatory field validation (English / Simplified Chinese / Traditional Chinese / Vietnamese fully interchangeable)
     missing_required: list[str] = []
     if "date_start" not in fmap and "date_end" not in fmap:
-        missing_required.append("【报告日期 / Reporting starts】")
+        missing_required.append("【报告日期 / Reporting starts / Ngày bắt đầu báo cáo】")
     if not any(k in fmap for k in ("ad_name", "adset_name", "campaign_name", "ad_id", "adset_id", "campaign_id")):
-        missing_required.append("【广告/广告组/系列名称 / Ad or Ad set or Campaign name】")
+        missing_required.append("【广告名称 / Ad name / Tên quảng cáo】")
     if "spend" not in fmap:
-        missing_required.append("【已花费金额 / Amount spent】")
+        missing_required.append("【已花费金额 / Amount spent / Số tiền đã chi tiêu】")
     if not allow_incomplete_columns:
+        if detected_export_level != "AD":
+            missing_required.append("【需切至广告层级导出 / Switch to Ads tab / Chuyển sang tab Quảng cáo（当前为系列/广告组汇总表）】")
+        if "ad_id" not in fmap:
+            missing_required.append("【广告编号 / Ad ID / ID quảng cáo】")
         if "impressions" not in fmap:
-            missing_required.append("【展示次数 / Impressions】")
+            missing_required.append("【展示次数 / Impressions / Lượt hiển thị】")
         if not any(k in fmap for k in ("outbound_clicks", "link_clicks", "ctr")):
-            missing_required.append("【出站点击量或链接点击量 / Outbound clicks or Link clicks】")
+            missing_required.append("【出站或链接点击量 / Outbound or Link clicks / Lượt nhấp vào liên kết】")
         has_funnel_or_conv = bool(
             purchase_cols
             or any(k in fmap for k in ("lpv", "lpv_purchase_rate", "atc", "ic", "results", "initial_results"))
@@ -403,15 +438,14 @@ def ingest_meta_csv_bytes(
 
     if missing_required:
         raise TableParseError(
-            "导入被拦截：Meta 报表缺少必填字段，请在 Meta 后台「自定义列」补勾后重新导出（中/英/越南语表头均自动识别，可点右侧「📋 字段搜索词」查看对应搜索词；如今日仅作应急补录，可在下方「⚙️ 高级选项」勾选临时放行精简表）："
+            "导入被拦截：Meta 报表缺少必填列或未切到「广告」层级（为防止花费失真与无法归因 Cxxxx 追踪码，系统默认阻断无 Ad ID / 战役级汇总表）。"
+            "请按三语指引重新导出 → 中文：切「广告」标签 → 自定义列勾选「广告编号」；"
+            "English: Ads tab → Customize Columns → check 'Ad ID'；"
+            "Tiếng Việt: tab Quảng cáo → Tùy chỉnh cột → chọn 'ID quảng cáo'。"
+            "如确需临时导入历史或精简汇总表，请在下方「⚙️ 高级选项」显式勾选「临时放行无 Ad ID / 精简汇总表」。缺失项："
             + "、".join(missing_required)
             + f"。当前表头: {', '.join(headers[:12])}"
         )
-
-    detected_export_level = (
-        "AD" if ("ad_name" in fmap or "ad_id" in fmap)
-        else ("AD_SET" if ("adset_name" in fmap or "adset_id" in fmap) else "CAMPAIGN")
-    )
     missing_recommended: list[str] = []
     if "ad_name" not in fmap:
         missing_recommended.append("广告名称 (Ad name · 建议切到「广告」层导出以便精准归因单图)")
@@ -611,7 +645,10 @@ def ingest_meta_csv_bytes(
 
         if (
             (not primary_entity_lbl and not get_val(row, "ad_id") and not get_val(row, "adset_id") and not get_val(row, "campaign_id"))
-            or low_entity in {"total", "summary", "account total", "总计", "汇总", "结果汇总", "總計", "彙總", "tổng", "tổng cộng"}
+            or low_entity in {
+                "total", "summary", "account total", "总计", "汇总", "结果汇总", "總計", "彙總", "tổng", "tổng cộng",
+                "no data available.", "no data available", "暂无数据", "沒有可用資料", "không có dữ liệu", "không có dữ liệu.",
+            }
             or low_entity.startswith("results from ")
             or low_entity.startswith("kết quả từ ")
             or ("个广告" in primary_entity_lbl and "结果" in primary_entity_lbl)
@@ -640,6 +677,28 @@ def ingest_meta_csv_bytes(
         if ledger_site_id is not None and ledger_site_id != site_id:
             con.rollback()
             raise TableParseError(f"广告账户 {row_acc} 已绑定站点 {ledger_site_id}，禁止错传至 {site_id}")
+
+        # Cross-account anti-contamination lock: block uploading an Ad ID / Campaign ID historically owned by another account/site
+        csv_aid = clean_meta_id(get_val(row, "ad_id"))
+        csv_cid = clean_meta_id(get_val(row, "campaign_id"))
+        for id_label, id_val, owner_map in (
+            ("广告编号 Ad ID", csv_aid, hist_ad_owner),
+            ("系列编号 Campaign ID", csv_cid, hist_camp_owner),
+        ):
+            if id_val and id_val in owner_map:
+                h_acc, h_site = owner_map[id_val]
+                if h_site and h_site != site_id:
+                    con.rollback()
+                    raise TableParseError(
+                        f"防串户拦截：表内{id_label} `{id_val}` 历史已归属站点 `{h_site}`（广告户 `{h_acc}`），"
+                        f"与当前目标站点 `{site_id}` 冲突！请核对所选站点与广告账户，严禁错传污染本地账本及远端花费推送。"
+                    )
+                if h_acc and row_acc and h_acc != row_acc and h_acc in account_site_map:
+                    con.rollback()
+                    raise TableParseError(
+                        f"防串户拦截：表内{id_label} `{id_val}` 历史已归属同站另一广告户 `{h_acc}`，"
+                        f"与当前所选广告户 `{row_acc}` 冲突！请核对顶部广告账户下拉框后重传。"
+                    )
 
         d_start = _norm_iso_date(get_val(row, "date_start"), today_pt)
         d_end = _norm_iso_date(get_val(row, "date_end"), d_start)
@@ -934,8 +993,9 @@ def ingest_meta_csv_bytes(
 
         # Upsert canonical daily rows AND prevent overlapping multi-day summary exports from multiplying spend!
         if snap_kind == "DAILY_CANONICAL":
-            # Seamless Ad-Set -> Ads upgrade dedup: when a real Ad-level export arrives later for the same
-            # (ad_account_id, adset_name, date), supersede any prior temporary Ad-Set-only placeholder row!
+            # Seamless Synthetic-Key / Ad-Set -> Real Numeric Ad ID upgrade dedup:
+            # When a real numeric `ad_id` (or Ad-level export) arrives later for the same entity & overlapping date,
+            # supersede any prior temporary synthetic placeholder row (`ad_id LIKE '{row_acc}_%'`) so spend NEVER doubles!
             if detected_export_level == "AD" and adset_name:
                 con.execute(
                     """
@@ -952,6 +1012,29 @@ def ingest_meta_csv_bytes(
                     """,
                     (row_acc, adset_name, f"{row_acc}_%", country, d_end, d_start),
                 )
+            if ad_id and ad_id.isdigit():
+                syn_match_clauses: list[str] = []
+                syn_match_params: list[Any] = []
+                if global_cr_id:
+                    syn_match_clauses.append("global_cr_id = ?")
+                    syn_match_params.append(global_cr_id)
+                if ad_name:
+                    syn_match_clauses.append("ad_name = ?")
+                    syn_match_params.append(ad_name)
+                if syn_match_clauses:
+                    con.execute(
+                        f"""
+                        DELETE FROM ad_insights_snapshots
+                        WHERE snapshot_kind = 'DAILY_CANONICAL'
+                          AND ad_account_id = ?
+                          AND ad_id LIKE ?
+                          AND ({' OR '.join(syn_match_clauses)})
+                          AND country_code = ?
+                          AND report_start_date <= ?
+                          AND report_end_date >= ?
+                        """,
+                        (row_acc, f"{row_acc}_%", *syn_match_params, country, d_end, d_start),
+                    )
             dedup_entity = ad_id or f"{camp_id or camp_raw or ''}::{adset_id or adset_name or ''}::{ad_name or ''}"
             if d_start < d_end:
                 # Multi-day cumulative summary export: supersede prior overlapping range rows for the same entity

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -109,7 +110,7 @@ def auto_distill_sql_memories_and_rules(con: sqlite3.Connection) -> dict[str, in
         bleed_n = int(ad_stat["bleed_n"] or 0)
         paid_n = int(ord_stat["paid_n"] or 0)
         rev = round(float(ord_stat["rev"] or 0.0), 2)
-        lpv_rate = round(lpv * 100.0 / clk, 1) if clk > 0 else 0.0
+        lpv_rate = min(100.0, round(lpv * 100.0 / clk, 1)) if clk > 0 else 0.0
 
         # 1. STRENGTH_ZONE: Auto-distill empirical winning zone when buyer has real spend or orders
         if paid_n > 0 or spend > 0:
@@ -527,26 +528,45 @@ class AutoLifecycleController:
                     self._next_bjt_0900_utc = next_0900_bjt_utc(now_utc + timedelta(seconds=1))
                 if has_due_favs:
                     slot_key = last_passed_0900_bjt_utc(now_utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    if self.job_manager is not None:
-                        self.job_manager.submit(
-                            user_id="u_admin",
-                            job_type="BJT_0900_FAVORITES_LEARN",
-                            title_cn="北京时间 09:00 收藏预备学习批处理（按站隔离）",
-                            fn=lambda _now=now_utc: run_scheduled_favorites_learning_0900_bjt(
-                                self.settings, allow_llm=True, due_only=True, now_utc=_now
-                            ),
-                            dedup_key=f"bjt0900_slot:{slot_key}",
-                            meta={"source_tab": "adlib"},
-                        )
-                    else:
-                        run_scheduled_favorites_learning_0900_bjt(
-                            self.settings, allow_llm=True, due_only=True, now_utc=now_utc
-                        )
+                    try:
+                        if self.job_manager is not None:
+                            self.job_manager.submit(
+                                user_id="u_admin",
+                                viewer_role="ADMIN",
+                                job_type="BJT_0900_FAVORITES_LEARN",
+                                title_cn="北京时间 09:00 收藏预备学习批处理（按站隔离）",
+                                fn=lambda _now=now_utc: run_scheduled_favorites_learning_0900_bjt(
+                                    self.settings, allow_llm=True, due_only=True, now_utc=_now
+                                ),
+                                dedup_key=f"bjt0900_slot:{slot_key}",
+                                meta={"source_tab": "adlib"},
+                            )
+                        else:
+                            run_scheduled_favorites_learning_0900_bjt(
+                                self.settings, allow_llm=True, due_only=True, now_utc=now_utc
+                            )
+                    except Exception as fav_exc:
+                        print(f"[auto_lifecycle] 09:00 favorites batch submit failed: {fav_exc}", file=sys.stderr)
 
                 # 5. Lightweight UTC-8 daily/weekly/monthly report signature-checked pass (zero auto-eval / zero auto-rx!)
                 run_auto_settlement_pass(self.settings, allow_llm=True)
-            except Exception:
-                pass
+
+                # 6. Once-daily safe TTL prune of expired `adlib_deep_cache` & orphaned `data/intel_media` (`F-19`)
+                if now_ts - getattr(self, "_last_cache_prune_ts", 0.0) >= 86400.0:
+                    self._last_cache_prune_ts = now_ts
+                    try:
+                        from ..ingestors.adlib_monitor_engine import prune_expired_adlib_cache_and_media
+
+                        pcon = connect_db(self.settings.db_path)
+                        try:
+                            ttl_d = DynamicRegistry(pcon).get_int("adlib_cache_ttl_days", 30)
+                            prune_expired_adlib_cache_and_media(self.settings, pcon, ttl_days=ttl_d)
+                        finally:
+                            pcon.close()
+                    except Exception as prune_exc:
+                        print(f"[auto_lifecycle] adlib cache prune error: {prune_exc}", file=sys.stderr)
+            except Exception as loop_exc:
+                print(f"[auto_lifecycle] background tick error: {loop_exc}", file=sys.stderr)
             if self.stop_event.wait(90.0):
                 break
 

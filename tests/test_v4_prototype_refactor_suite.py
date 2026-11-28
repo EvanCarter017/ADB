@@ -742,7 +742,7 @@ def test_gate_6_creatives_precheck_strictly_readonly_zero_cxxxx_and_static_hygie
     monkeypatch.setattr(
         LLMRouter,
         "generate_json",
-        lambda self, prompt, image_bytes=None, reasoning_effort="low": {
+        lambda self, prompt, image_bytes=None, reasoning_effort="low", **_kwargs: {
             "hard_gate_violations": [
                 {
                     "code": "PROMO_SEASON_CHECK",
@@ -781,7 +781,7 @@ def test_gate_6_creatives_precheck_strictly_readonly_zero_cxxxx_and_static_hygie
         con.close()
     assert cnt_after == cnt_before
 
-    # 3b. Verify non-blocking `force_issue=1` allows user to upload & issue link even when risk warnings fire
+    # 3b. Verify non-blocking `force_issue=1` allows BUYER to upload & issue link even when risk warnings fire
     monkeypatch.undo()
     r_force = gh.post(
         "/api/creatives/pre-audit",

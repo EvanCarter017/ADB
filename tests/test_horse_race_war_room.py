@@ -635,12 +635,15 @@ def test_dod_6_ai_chief_strategist_battle_planner_and_hard_cage(hr_env):
         reg = DynamicRegistry(con)
         site_obj = reg.get_site("s0006")
         det_bp = build_site_1600_battle_blueprints(reg, ["s0006"], _skip_ai_overlay=True)[0]
-        brief_md, ctx = _build_clean_chinese_site_brief(reg, site_obj, det_bp)
+        brief_md, ctx = _build_clean_chinese_site_brief(reg, site_obj, det_bp, viewer_role="ADMIN")
         assert "L2 分层经验贝叶斯槽位后验矩阵" in brief_md
         assert "美区（US）保本单均线" in brief_md
         assert "波多黎各（PR）保本单均线" in brief_md
         assert "is_operable" not in brief_md
         assert "global_cr_id" not in brief_md
+        buyer_brief, _ = _build_clean_chinese_site_brief(reg, site_obj, det_bp, viewer_role="BUYER")
+        assert "保本单均线" not in buyer_brief
+        assert "POAS" not in buyer_brief
 
         # Simulate an LLM hallucinating $999 CBO + 3 x $120 adsets on a $180 cap cold-start site
         clamped = _enforce_hard_budget_cage(

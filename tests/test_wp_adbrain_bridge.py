@@ -1208,7 +1208,7 @@ def test_two_stage_configurable_brand_and_blue_v_exclusivity(bridge_env, monkeyp
     monkeypatch.setattr(
         LLMRouter,
         "generate_json",
-        lambda self, prompt, image_bytes=None, reasoning_effort="low": {
+        lambda self, prompt, image_bytes=None, reasoning_effort="low", **_kwargs: {
             "hard_gate_violations": [
                 {
                     "code": "BRAND_MISMATCH",
@@ -1259,7 +1259,7 @@ def test_two_stage_configurable_brand_and_blue_v_exclusivity(bridge_env, monkeyp
     monkeypatch.setattr(
         LLMRouter,
         "generate_json",
-        lambda self, prompt, image_bytes=None, reasoning_effort="low": {"hard_gate_violations": []},
+        lambda self, prompt, image_bytes=None, reasoning_effort="low", **_kwargs: {"hard_gate_violations": []},
     )
 
     # 2a) `s0010` uploading `AuraPept` creative on `dalhoben.com` -> PASSES!
@@ -2099,3 +2099,422 @@ def test_15_48h_lock_blocks_premature_promote_and_aligns_cumulative_spend(bridge
     war3 = gh.get("/api/horse-race/war-room").json()
     card3 = next(x for x in war3["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0970")
     assert card3["verdict_code"] == "CHAMPION_PROMOTE", card3
+
+
+def test_16_daily_store_truth_no_cross_day_bleed(bridge_env):
+    """Regression test: when `store_daily_truth_json` has per-day buckets (e.g. only 2026-11-25),
+    querying a different day (2026-11-27) MUST return 0 visitors (NOT fall back to 7d aggregate
+    `store_visitors_cnt` and falsely trigger `AWAITING_CSV_SPEND`)."""
+    from app.engines.evidence_builder import build_cited_visitors
+    from app.engines.horse_race_engine import _extract_store_bridge_truth_for_creative
+
+    app, _ = bridge_env
+    gh = _login(app, "GH", "buyer123")
+    daily_json = json.dumps(
+        {
+            "_meta_tz": "UTC-08:00",
+            "2026-11-25": {
+                "visitors": 5,
+                "valid_visitors": 4,
+                "add_to_cart": 1,
+                "checkout": 0,
+                "cashier": 0,
+                "orders": 0,
+            },
+        }
+    )
+
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute(
+            """
+            INSERT INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, primary_text, hook_tag, format_tag,
+                selling_point_tag, lang_tag, post_format, landing_type, landing_value,
+                lifecycle_state, store_visitors_cnt, store_valid_visitors_cnt,
+                store_add_to_cart_cnt, store_checkout_cnt, store_cashier_cnt, store_orders_cnt,
+                store_daily_truth_json, created_at
+            ) VALUES (
+                's0008_C0980', 's0008', 'u_gh', 'C0980', 'US',
+                'STATIC_IMAGE', 'uploads/c0980.png', 'md5_c0980', 'Lab verified', 'LAB_COA', 'SINGLE_IMG',
+                'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40',
+                'TESTING_ABO', 5, 4, 1, 0, 0, 0, ?, '2026-11-25T11:00:00Z'
+            )
+            """,
+            (daily_json,),
+        )
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ad_accounts_ledger (
+                ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                account_timezone, account_status, updated_at
+            ) VALUES ('ACC_s0008_BLEED', 's0008', 'MANUAL', 'AccBleed', 0.05, 'UTC-8', 'ACTIVE', '2026-11-27T08:00:00Z')
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
+                campaign_name_raw, base_series_name, ad_id, ad_name, country_code,
+                spend_usd, impressions, link_clicks, landing_page_views, adds_to_cart, checkouts_initiated, fb_purchases
+            ) VALUES (
+                'b_bleed_27', 'DAILY_CANONICAL', 'ACC_s0008_BLEED', 's0008', 'u_gh', 's0008_C0980',
+                'UTC-8', '2026-11-27', '2026-11-27T08:52:00Z', '2026-11-27', '2026-11-27',
+                'Camp_Bleed', 'Camp_Bleed', 'ad_bleed_1', 'GH_US_ABO_C0980', 'US',
+                0.0, 0, 0, 0, 0, 0, 0
+            )
+            """
+        )
+        con.commit()
+
+        cv_row = dict(con.execute("SELECT * FROM creatives_vault WHERE global_cr_id = 's0008_C0980'").fetchone())
+        st_27 = _extract_store_bridge_truth_for_creative(cv_row, start_date_pt="2026-11-27", end_date_pt="2026-11-27")
+        assert st_27["visitors"] == 0 and st_27["valid_visitors"] == 0 and st_27["add_to_cart"] == 0
+        st_25 = _extract_store_bridge_truth_for_creative(cv_row, start_date_pt="2026-11-25", end_date_pt="2026-11-25")
+        assert st_25["visitors"] == 5 and st_25["valid_visitors"] == 4 and st_25["add_to_cart"] == 1
+        st_all = _extract_store_bridge_truth_for_creative(cv_row)
+        assert st_all["visitors"] == 5 and st_all["valid_visitors"] == 4
+
+        ev_27 = build_cited_visitors(con, global_cr_ids=["s0008_C0980"], start_date_pt="2026-11-27", end_date_pt="2026-11-27")
+        assert ev_27["store_funnel"]["visitors"] == 0 and ev_27["store_funnel"]["valid_visitors"] == 0
+        ev_25 = build_cited_visitors(con, global_cr_ids=["s0008_C0980"], start_date_pt="2026-11-25", end_date_pt="2026-11-25")
+        assert ev_25["store_funnel"]["visitors"] == 5 and ev_25["store_funnel"]["valid_visitors"] == 4
+
+    # Full API check on /api/horse-race/board for 2026-11-27: must NOT bleed 11-25 visitors or say AWAITING_CSV_SPEND
+    board_27 = gh.get("/api/horse-race/board?start_date=2026-11-27&end_date=2026-11-27").json()
+    card_27 = next(x for x in board_27["war_room"]["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0980")
+    assert card_27["store_visitors"] == 0 and card_27["store_valid_visitors"] == 0
+    assert card_27["verdict_code"] == "PENDING_LAUNCH", card_27
+
+
+def test_17_settled_t_minus_1_alignment_and_intraday_no_false_alarm(bridge_env):
+    """Option A closure test:
+    - Default windows (`7d_pt`, admin `overview-charts`, default `/api/horse-race/board`) strictly end on
+      `yesterday_pt` (`T-1`), keeping ad spend numerator and store traffic denominator on identical settled days.
+    - Explicit intraday `today_pt` with real-time store visitors and `$0` CSV spend yields `INTRADAY_PENDING_CSV`
+      (calm intraday state, NOT orange `AWAITING_CSV_SPEND`), while settled `yesterday_pt` with visitors and `$0`
+      spend still triggers `AWAITING_CSV_SPEND`.
+    """
+    from app.utils.tz_clock import pt_settled_date_range, today_pt_str, yesterday_pt_str
+
+    app, _ = bridge_env
+    gh = _login(app, "GH", "buyer123")
+    admin = _login(app, "admin", "peptides888")
+    today_pt = today_pt_str()
+    yday_pt = yesterday_pt_str()
+    s7_settled, e7_settled = pt_settled_date_range(7)
+    assert e7_settled == yday_pt
+
+    daily_today_only = json.dumps(
+        {
+            "_meta_tz": "UTC-08:00",
+            today_pt: {"visitors": 9, "valid_visitors": 7, "add_to_cart": 2, "checkout": 1, "cashier": 0, "orders": 0},
+        }
+    )
+    daily_yday_only = json.dumps(
+        {
+            "_meta_tz": "UTC-08:00",
+            yday_pt: {"visitors": 6, "valid_visitors": 5, "add_to_cart": 1, "checkout": 1, "cashier": 0, "orders": 0},
+        }
+    )
+
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute(
+            """
+            INSERT INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, primary_text, hook_tag, format_tag,
+                selling_point_tag, lang_tag, post_format, landing_type, landing_value,
+                lifecycle_state, store_visitors_cnt, store_valid_visitors_cnt,
+                store_add_to_cart_cnt, store_checkout_cnt, store_cashier_cnt, store_orders_cnt,
+                store_daily_truth_json, created_at
+            ) VALUES
+            ('s0008_C0991', 's0008', 'u_gh', 'C0991', 'US',
+             'STATIC_IMAGE', 'uploads/c0991.png', 'md5_c0991', 'Intraday test', 'LAB_COA', 'SINGLE_IMG',
+             'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40',
+             'TESTING_ABO', 9, 7, 2, 1, 0, 0, ?, ?),
+            ('s0008_C0992', 's0008', 'u_gh', 'C0992', 'US',
+             'STATIC_IMAGE', 'uploads/c0992.png', 'md5_c0992', 'Settled missing CSV', 'LAB_COA', 'SINGLE_IMG',
+             'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40',
+             'TESTING_ABO', 6, 5, 1, 1, 0, 0, ?, ?)
+            """,
+            (daily_today_only, f"{today_pt}T12:00:00Z", daily_yday_only, f"{yday_pt}T12:00:00Z"),
+        )
+        con.commit()
+
+    # 1. Default `/api/horse-race/board` (no dates) -> T-7 ~ T-1 settled window
+    b_def = gh.get("/api/horse-race/board").json()
+    assert b_def["start_date_pt"] == s7_settled and b_def["end_date_pt"] == yday_pt
+    c_today_in_def = next(x for x in b_def["war_room"]["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0991")
+    c_yday_in_def = next(x for x in b_def["war_room"]["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0992")
+    assert c_today_in_def["store_visitors"] == 0 and c_today_in_def["verdict_code"] == "PENDING_LAUNCH"
+    assert c_yday_in_def["store_visitors"] == 6 and c_yday_in_def["verdict_code"] == "AWAITING_CSV_SPEND"
+
+    # 2. Explicit intraday `today_pt` -> calm INTRADAY_PENDING_CSV (NOT AWAITING_CSV_SPEND!)
+    b_today = gh.get(f"/api/horse-race/board?start_date={today_pt}&end_date={today_pt}").json()
+    c_today = next(x for x in b_today["war_room"]["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0991")
+    assert c_today["store_valid_visitors"] == 7
+    assert c_today["verdict_code"] == "INTRADAY_PENDING_CSV", c_today
+
+    # 3. Buyer Cockpit default `7d_pt` & Admin Overview default `14d` both end on `yesterday_pt` (T-1)
+    cp7 = gh.get("/api/me/cockpit?range=7d_pt").json()
+    assert cp7["period_board"]["end_date_pt"] == yday_pt
+    assert cp7["period_board"]["start_date_pt"] == s7_settled
+    ov14 = admin.get("/api/admin/overview-charts?days=14").json()
+    assert ov14["window_pt"].endswith(f"~ {yday_pt}"), ov14["window_pt"]
+    assert ov14["admin_14d_board"]["end_date_pt"] == yday_pt
+    assert ov14["chart1_daily_trend"][-1]["date_pt"] == yday_pt
+
+
+def test_18_single_truth_no_rollup_truncation_or_verdict_conflict(bridge_env):
+    """Regression test for the 3-way contradiction closure:
+    1) Unbounded `war-room` MUST sum all days in `store_daily_truth_json` even if scalar `store_checkout_cnt`
+       was from a narrower 2-day incremental sync (prevents false `FALSIFIED_STOP` on `s0006_C0005` / `s0010_C0005`).
+    2) `build_post_upload_joint_diagnosis` MUST reuse authoritative `horse_race_engine` verdicts (`verdict_code`,
+       `next_action_cn`) and align single-day visitors strictly to the uploaded date window.
+    3) Paid order at >=48h with `realized_cpa > breakeven_cpa` MUST land in `COST_OVER_CAP_TRIM`, NOT `CHAMPION_PROMOTE`.
+    """
+    from datetime import date, datetime, timedelta, timezone
+    from app.engines.upload_diagnoser import build_post_upload_joint_diagnosis
+    from app.utils.tz_clock import today_pt_str
+
+    app, _ = bridge_env
+    gh = _login(app, "GH", "buyer123")
+    today_pt = today_pt_str()
+    d_m1 = (date.fromisoformat(today_pt) - timedelta(days=1)).isoformat()
+    d_m3 = (date.fromisoformat(today_pt) - timedelta(days=3)).isoformat()
+    created_70h = (datetime.now(timezone.utc) - timedelta(hours=70)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Creative A (`C0995`): 3 days total 6 checkouts (`d_m3`: 5, `d_m1`: 1), scalar column truncated to 1 -> must NOT STOP!
+    daily_c995 = json.dumps(
+        {
+            "_meta_tz": "UTC-08:00",
+            d_m3: {"visitors": 40, "valid_visitors": 30, "add_to_cart": 7, "checkout": 5, "cashier": 0, "orders": 0},
+            d_m1: {"visitors": 20, "valid_visitors": 15, "add_to_cart": 2, "checkout": 1, "cashier": 1, "orders": 0},
+        }
+    )
+    # Creative B (`C0996`): 70h, cumulative $130.00 spend, 1 paid order ($130 > breakeven $117) -> COST_OVER_CAP_TRIM (NOT promote!)
+    daily_c996 = json.dumps(
+        {
+            "_meta_tz": "UTC-08:00",
+            d_m1: {"visitors": 20, "valid_visitors": 18, "add_to_cart": 6, "checkout": 4, "cashier": 1, "orders": 1, "sales_usd": 127.99},
+        }
+    )
+
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute(
+            """
+            INSERT INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, primary_text, hook_tag, format_tag,
+                selling_point_tag, lang_tag, post_format, landing_type, landing_value,
+                lifecycle_state, store_visitors_cnt, store_valid_visitors_cnt,
+                store_add_to_cart_cnt, store_checkout_cnt, store_cashier_cnt, store_orders_cnt,
+                store_daily_truth_json, created_at
+            ) VALUES
+            ('s0008_C0995', 's0008', 'u_gh', 'C0995', 'US',
+             'STATIC_IMAGE', 'uploads/c0995.png', 'md5_c0995', 'COA kit', 'LAB_COA', 'SINGLE_IMG',
+             'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40',
+             'TESTING_ABO', 20, 15, 2, 1, 1, 0, ?, ?),
+            ('s0008_C0996', 's0008', 'u_gh', 'C0996', 'US',
+             'STATIC_IMAGE', 'uploads/c0996.png', 'md5_c0996', 'Over cap kit', 'LAB_COA', 'SINGLE_IMG',
+             'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40',
+             'TESTING_ABO', 20, 18, 6, 4, 1, 1, ?, ?)
+            """,
+            (daily_c995, created_70h, daily_c996, created_70h),
+        )
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ad_accounts_ledger (
+                ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                account_timezone, account_status, updated_at
+            ) VALUES ('ACC_s0008_ST18', 's0008', 'MANUAL', 'AccST18', 0.05, 'UTC-8', 'ACTIVE', ?)
+            """,
+            (created_70h,),
+        )
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
+                campaign_name_raw, base_series_name, ad_id, ad_name, country_code,
+                spend_usd, impressions, link_clicks, landing_page_views, adds_to_cart, checkouts_initiated, fb_purchases
+            ) VALUES
+            ('b_st18_1', 'DAILY_CANONICAL', 'ACC_s0008_ST18', 's0008', 'u_gh', 's0008_C0995',
+             'UTC-8', ?, ?, ?, ?, 'Camp_ST18', 'Camp_ST18', 'ad_st18_995', 'GH_US_ABO_C0995', 'US',
+             28.55, 1000, 30, 28, 7, 5, 0),
+            ('b_st18_2', 'DAILY_CANONICAL', 'ACC_s0008_ST18', 's0008', 'u_gh', 's0008_C0995',
+             'UTC-8', ?, ?, ?, ?, 'Camp_ST18', 'Camp_ST18', 'ad_st18_995', 'GH_US_ABO_C0995', 'US',
+             43.01, 1200, 32, 20, 2, 1, 0),
+            ('b_st18_3', 'DAILY_CANONICAL', 'ACC_s0008_ST18', 's0008', 'u_gh', 's0008_C0996',
+             'UTC-8', ?, ?, ?, ?, 'Camp_ST18', 'Camp_ST18', 'ad_st18_996', 'GH_US_ABO_C0996', 'US',
+             130.00, 2400, 60, 50, 6, 4, 1)
+            """,
+            (
+                d_m3, f"{d_m3}T20:00:00Z", d_m3, d_m3,
+                d_m1, f"{d_m1}T20:00:00Z", d_m1, d_m1,
+                d_m1, f"{d_m1}T20:00:00Z", d_m1, d_m1,
+            ),
+        )
+        con.execute(
+            """
+            INSERT INTO unified_orders (
+                order_id, order_source, site_id, user_id_at_time, attributed_cr_id, attribution_method,
+                customer_hash, country_code, is_internal_test, payment_status, items_json,
+                subtotal_usd, discount_usd, shipping_paid_usd, gross_paid_usd, snapshot_fx_rate,
+                cogs_100box_usd, shipping_cost_usd, acct_net_profit_usd, cash_net_profit_usd,
+                settlement_date_pt, created_at_gmt
+            ) VALUES (
+                'ORD_ST18_OVERCAP', 'STORE_1ST', 's0008', 'u_gh', 's0008_C0996', 'EXACT_PROBE',
+                'hash_st18_oc', 'US', 0, 'PAID', '[{"sku":"RT40","qty":1,"price":127.99}]',
+                127.99, 0.0, 0.0, 127.99, 7.2, 40.0, 15.0, 65.0, 60.0, ?, ?
+            )
+            """,
+            (d_m1, f"{d_m1}T19:00:00Z"),
+        )
+        con.commit()
+
+        diag_d1 = build_post_upload_joint_diagnosis(con, site_id="s0008", settlement_dates_pt=[d_m1], viewer_role="BUYER")
+
+    war = gh.get("/api/horse-race/war-room").json()
+    c995_w = next(x for x in war["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0995")
+    c996_w = next(x for x in war["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0996")
+
+    # 1. C0995 must sum all 6 checkouts across d_m3 + d_m1 (NOT truncated to 1!) -> SETTLING_72H
+    assert c995_w["store_checkout"] == 6, c995_w
+    assert c995_w["verdict_code"] == "SETTLING_72H", c995_w
+
+    # 2. C0996 has CPA $130 > breakeven -> COST_OVER_CAP_TRIM (NOT CHAMPION_PROMOTE!)
+    assert c996_w["verdict_code"] == "COST_OVER_CAP_TRIM", c996_w
+    assert c996_w["can_promote"] is False
+
+    # 3. Upload diagnosis MUST match war-room authoritative verdict 1:1 AND keep single-day visitors (15, NOT 45!)
+    d995 = next(x for x in diag_d1["ad_diagnostics"] if x["global_cr_id"] == "s0008_C0995")
+    d996 = next(x for x in diag_d1["ad_diagnostics"] if x["global_cr_id"] == "s0008_C0996")
+    assert d995["verdict_code"] == c995_w["verdict_code"]
+    assert d995["next_action_cn"] == c995_w["action_guide_cn"]
+    assert d995["clean_visits"] == 15, d995
+    assert d996["verdict_code"] == "COST_OVER_CAP_TRIM"
+    assert d996["next_action_cn"] == c996_w["action_guide_cn"]
+
+
+def test_19_pr_cpqi_scaling_and_review_hub_single_truth(bridge_env):
+    """Regression test:
+    1) PR creative uses country-scaled `cpqi_target_usd = min($35, b_cpa * 0.30)`: spending $81.86 with 3 checkouts
+       ($27.29 > ~$17 PR target) at 72h & 0 paid MUST trigger `FALSIFIED_STOP`.
+    2) `<48h` creative with 1 paid order slightly above PR breakeven stays `PROTECTED_48H` and MUST say `已实付 1 单`,
+       NEVER `暂未出单`.
+    3) `review_hub._collect_review_context` MUST cap `click_to_visit_pct <= 100.0` (when lpv > clicks), MUST read
+       storefront bridge `store_checkout_cum` (NOT report 0 when CSV pixel missed checkout), and MUST surface the
+       authoritative `hr_verdict_code` and `hours_elapsed`.
+    """
+    from datetime import date, datetime, timedelta, timezone
+    from app.ai.review_hub import _assemble_mounted_context, _render_clean_chinese_executive_brief
+    from app.config.dynamic_registry import DynamicRegistry
+    from app.utils.tz_clock import today_pt_str
+
+    app, _ = bridge_env
+    gh = _login(app, "GH", "buyer123")
+    today_pt = today_pt_str()
+    yday_pt = (date.fromisoformat(today_pt) - timedelta(days=1)).isoformat()
+    created_72h = (datetime.now(timezone.utc) - timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    created_44h = (datetime.now(timezone.utc) - timedelta(hours=44)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    d_pr_stop = json.dumps({"_meta_tz": "UTC-08:00", yday_pt: {"visitors": 41, "valid_visitors": 38, "add_to_cart": 15, "checkout": 3, "cashier": 0, "orders": 0}})
+    d_pr_paid44 = json.dumps({"_meta_tz": "UTC-08:00", yday_pt: {"visitors": 30, "valid_visitors": 22, "add_to_cart": 8, "checkout": 4, "cashier": 2, "orders": 1, "sales_usd": 220.13}})
+
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute(
+            """
+            INSERT INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, primary_text, hook_tag, format_tag,
+                selling_point_tag, lang_tag, post_format, landing_type, landing_value,
+                lifecycle_state, store_visitors_cnt, store_valid_visitors_cnt,
+                store_add_to_cart_cnt, store_checkout_cnt, store_cashier_cnt, store_orders_cnt,
+                store_daily_truth_json, created_at
+            ) VALUES
+            ('s0008_C0997', 's0008', 'u_gh', 'C0997', 'PR',
+             'STATIC_IMAGE', 'uploads/c0997.png', 'md5_c0997', 'PR test stop', 'LAB_COA', 'SINGLE_IMG',
+             'PURITY', 'ES', 'LINK_CARD', 'PRODUCT', 'rt40',
+             'TESTING_ABO', 41, 38, 15, 3, 0, 0, ?, ?),
+            ('s0008_C0998', 's0008', 'u_gh', 'C0998', 'PR',
+             'STATIC_IMAGE', 'uploads/c0998.png', 'md5_c0998', 'PR 44h paid', 'LAB_COA', 'SINGLE_IMG',
+             'PURITY', 'ES', 'LINK_CARD', 'PRODUCT', 'rt40',
+             'TESTING_ABO', 30, 22, 8, 4, 2, 1, ?, ?)
+            """,
+            (d_pr_stop, created_72h, d_pr_paid44, created_44h),
+        )
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ad_accounts_ledger (
+                ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                account_timezone, account_status, updated_at
+            ) VALUES ('ACC_s0008_ST19', 's0008', 'MANUAL', 'AccST19', 0.05, 'UTC-8', 'ACTIVE', ?)
+            """,
+            (created_72h,),
+        )
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
+                campaign_name_raw, base_series_name, ad_id, ad_name, country_code,
+                spend_usd, impressions, link_clicks, landing_page_views, adds_to_cart, checkouts_initiated, fb_purchases
+            ) VALUES
+            ('b_st19_1', 'DAILY_CANONICAL', 'ACC_s0008_ST19', 's0008', 'u_gh', 's0008_C0997',
+             'UTC-8', ?, ?, ?, ?, 'Camp_PR', 'Camp_PR', 'ad_st19_997', 'GH_PR_ABO_C0997', 'PR',
+             81.86, 3000, 16, 17, 44, 0, 0),
+            ('b_st19_2', 'DAILY_CANONICAL', 'ACC_s0008_ST19', 's0008', 'u_gh', 's0008_C0998',
+             'UTC-8', ?, ?, ?, ?, 'Camp_PR', 'Camp_PR', 'ad_st19_998', 'GH_PR_ABO_C0998', 'PR',
+             95.00, 2000, 30, 25, 10, 2, 1)
+            """,
+            (
+                yday_pt, f"{yday_pt}T20:00:00Z", yday_pt, yday_pt,
+                yday_pt, f"{yday_pt}T20:00:00Z", yday_pt, yday_pt,
+            ),
+        )
+        con.execute(
+            """
+            INSERT INTO unified_orders (
+                order_id, order_source, site_id, user_id_at_time, attributed_cr_id, attribution_method,
+                customer_hash, country_code, is_internal_test, payment_status, items_json,
+                subtotal_usd, discount_usd, shipping_paid_usd, gross_paid_usd, snapshot_fx_rate,
+                cogs_100box_usd, shipping_cost_usd, acct_net_profit_usd, cash_net_profit_usd,
+                settlement_date_pt, created_at_gmt
+            ) VALUES (
+                'ORD_ST19_PR44', 'STORE_1ST', 's0008', 'u_gh', 's0008_C0998', 'EXACT_PROBE',
+                'hash_st19_pr', 'PR', 0, 'PAID', '[{"sku":"RT40","qty":1,"price":110.00}]',
+                110.00, 0.0, 0.0, 110.00, 7.2, 45.0, 15.0, 20.0, 15.0, ?, ?
+            )
+            """,
+            (yday_pt, f"{yday_pt}T19:00:00Z"),
+        )
+        con.commit()
+
+        war = gh.get("/api/horse-race/war-room").json()
+        c997 = next(x for x in war["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0997")
+        c998 = next(x for x in war["tab1_personal_horse_race"] if x["global_cr_id"] == "s0008_C0998")
+        assert c997["cpqi_target_usd"] < 25.0, c997
+        assert c997["verdict_code"] == "FALSIFIED_STOP", c997
+        assert c998["verdict_code"] == "PROTECTED_48H", c998
+        assert "已实付 1 单" in c998["action_guide_cn"] and "暂未出单" not in c998["action_guide_cn"], c998
+
+        ctx = _assemble_mounted_context(
+            DynamicRegistry(con),
+            user_ctx={"user_id": "u_gh", "role": "BUYER", "display_name": "光辉"},
+            site_ids=["s0008"],
+            days=7,
+        )
+        ad997 = next(a for a in ctx["cited_ads"] if a.get("global_cr_id") == "s0008_C0997")
+        assert ad997["click_to_visit_pct"] == 100.0, ad997  # 17/16 capped at 100.0%!
+        assert ad997["store_checkout_cum"] == 3 and ctx["six_step_funnel"]["checkouts_initiated"] >= 7, (ad997, ctx["six_step_funnel"])
+        assert ad997["hr_verdict_code"] == "FALSIFIED_STOP", ad997
+        brief = _render_clean_chinese_executive_brief(ctx, "BUYER")
+        assert "站内双桥累计(进站38/加购15/结账3/收银台0)" in brief
+        assert "已跑:44h" in brief
+
+
+
+

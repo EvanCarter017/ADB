@@ -1126,31 +1126,26 @@ def _query_visitor_and_voc_summary(
     if not site_ids:
         return {"total_clean_visits": 0}, [], 0, []
     ph = ",".join("?" * len(site_ids))
-    vr = con.execute(
-        f"""
-        SELECT COUNT(*) AS total_v,
-               SUM(CASE WHEN COALESCE(page_views_count, 1) >= 2 THEN 1 ELSE 0 END) AS multi_page_v,
-               SUM(CASE WHEN UPPER(COALESCE(funnel_stage, '')) IN ('ATC', 'ADD_TO_CART', 'CHECKOUT', 'CASHIER', 'PURCHASE') THEN 1 ELSE 0 END) AS cart_or_deeper_v,
-               SUM(CASE WHEN UPPER(COALESCE(funnel_stage, '')) IN ('CHECKOUT', 'CASHIER', 'PURCHASE') THEN 1 ELSE 0 END) AS checkout_stage_v,
-               SUM(CASE WHEN LOWER(COALESCE(device_type, '')) LIKE '%mobile%' OR LOWER(COALESCE(os_name, '')) IN ('ios', 'android') THEN 1 ELSE 0 END) AS mobile_v
-        FROM visitor_profiles_14d
-        WHERE site_id IN ({ph})
-          AND COALESCE(settlement_date_pt, substr(visited_at_gmt, 1, 10)) BETWEEN ? AND ?
-        """,
-        [*site_ids, start_pt, end_pt],
-    ).fetchone()
-    tot_v = int((vr["total_v"] if vr else 0) or 0)
+    from ..engines.evidence_builder import resolve_creative_visitor_stats
+
+    uni_v = resolve_creative_visitor_stats(con, site_ids=site_ids, start_date_pt=start_pt, end_date_pt=end_pt)
+    if not uni_v:
+        uni_v = resolve_creative_visitor_stats(con, site_ids=site_ids)
+    sv = uni_v.get("__SITE_TOTAL__") or {}
+    tot_v = int(sv.get("valid_visitors_n") or sv.get("visitors_n") or 0)
     visitor_summary: dict[str, Any] = {"total_clean_visits": tot_v}
     if tot_v > 0:
-        mp_v = int(vr["multi_page_v"] or 0)
-        mob_v = int(vr["mobile_v"] or 0)
+        deep_pct = float(sv.get("deep_browse_pct") or 0.0)
+        mp_v = int(round(tot_v * deep_pct / 100.0))
         visitor_summary.update(
             {
                 "multi_page_visits": mp_v,
-                "multi_page_share_pct": round(mp_v * 100.0 / tot_v, 1),
-                "cart_or_deeper_visits": int(vr["cart_or_deeper_v"] or 0),
-                "checkout_stage_visits": int(vr["checkout_stage_v"] or 0),
-                "mobile_share_pct": round(mob_v * 100.0 / tot_v, 1),
+                "multi_page_share_pct": round(deep_pct, 1),
+                "cart_or_deeper_visits": int(sv.get("cart_or_deeper_n") or 0),
+                "checkout_stage_visits": int(sv.get("checkout_stage_n") or 0),
+                "mobile_share_pct": round(float(sv.get("mobile_share_pct") or 0.0), 1),
+                "flagship_ios_pct": round(float(sv.get("flagship_ios_pct") or 0.0), 1),
+                "source_mode": sv.get("source_mode") or "UNIFIED_BRIDGE_15D",
             }
         )
 

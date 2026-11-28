@@ -279,7 +279,7 @@ def dynamic_breakeven_cpa(
         WHERE country_code = ?
           AND is_internal_test = 0
           AND payment_status = 'PAID'
-          AND order_source IN ('STORE_1ST', 'STORE_REPEAT', 'WHATSAPP_RESCUE', 'WHATSAPP_REPEAT')
+          AND COALESCE(order_source, 'STORE_1ST') = 'STORE_1ST'
           AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) >= ?
           {where_site}
         """,
@@ -314,16 +314,45 @@ def dynamic_breakeven_cpa(
         panel_be_cpa = round(max(10.0, avg_acct_profit / (1.0 + topup_fee)), 2)
         cash_be_cpa = round(max(5.0, avg_cash_profit / (1.0 + topup_fee)), 2)
         source = "EMPIRICAL_30D_PT"
+        min_be_roas = round(avg_aov / panel_be_cpa, 2) if panel_be_cpa > 0 else 2.82
     else:
         delta_usd = _basis_cost_delta_ratio(reg, active_basis)
         adjusted_fallback = max(15.0, fallback_cpa - delta_usd / (1.0 + topup_fee))
         panel_be_cpa = round(adjusted_fallback, 2)
         cash_be_cpa = round(adjusted_fallback * 0.72, 2)
-        avg_aov = round(sum(float(r["gross_paid_usd"] or 0.0) for r in rows) / n, 2) if n else (330.0 if cc == "US" else 185.75)
+        default_aov = 330.0 if cc == "US" else 185.75
+        if n > 0:
+            avg_aov = round(sum(float(r["gross_paid_usd"] or 0.0) for r in rows) / n, 2)
+            # Small-sample ROAS anchor: derive `min_breakeven_roas` from the SAME batch's simulated margin ratio
+            # instead of dividing an outlier high-ticket order AOV by a low preset fallback CPA (prevents PR 7.55x distortion).
+            batch_profits = []
+            for r in rows:
+                try:
+                    b_items = json.loads(r["items_json"] or "[]")
+                except ValueError:
+                    b_items = []
+                b_fin = compute_order_profits(
+                    reg,
+                    items=b_items,
+                    gross_paid_usd=float(r["gross_paid_usd"] or 0.0),
+                    country_code=cc,
+                    payment_channel=r["payment_channel"] or "REPAY_CARD",
+                    snapshot_fx_rate=fx,
+                    cogs_basis_key_override=active_basis,
+                )
+                batch_profits.append(float(b_fin["acct_net_profit_usd"] or 0.0))
+            avg_batch_profit = sum(batch_profits) / n
+            if avg_batch_profit > 5.0 and avg_aov > 0:
+                batch_be_cpa = max(10.0, avg_batch_profit / (1.0 + topup_fee))
+                min_be_roas = round(max(1.20, min(6.00, avg_aov / batch_be_cpa)), 2)
+            else:
+                min_be_roas = round(default_aov / panel_be_cpa, 2) if panel_be_cpa > 0 else 2.82
+        else:
+            avg_aov = default_aov
+            min_be_roas = round(avg_aov / panel_be_cpa, 2) if panel_be_cpa > 0 else 2.82
         source = "FALLBACK_ACTIVE_BASIS"
 
     checkout_target_cpa = round(panel_be_cpa * float(c_rule.get("vso_target_ratio") or 0.65), 2)
-    min_be_roas = round(avg_aov / panel_be_cpa, 2) if panel_be_cpa > 0 else 2.82
     return {
         "country_code": cc,
         "country_name_cn": c_rule.get("country_name_cn", cc),

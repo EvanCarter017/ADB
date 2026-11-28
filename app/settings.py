@@ -8,6 +8,18 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+DEFAULT_SERVER_BIND_HOST = "0.0.0.0"
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def normalize_server_bind_host(raw: str | None) -> str:
+    """Enforce non-loopback bind host (`0.0.0.0`) so LAN buyers can always reach the server."""
+    val = str(raw or "").strip()
+    if not val or val.lower() in _LOOPBACK_HOSTS:
+        return DEFAULT_SERVER_BIND_HOST
+    return val
+
+
 @dataclass
 class AppSettings:
     root_dir: Path
@@ -97,7 +109,7 @@ def load_settings(root_override: str | Path | None = None) -> AppSettings:
 
     return AppSettings(
         root_dir=root,
-        host=os.environ.get("ADBRAIN_HOST", "127.0.0.1").strip() or "127.0.0.1",
+        host=normalize_server_bind_host(os.environ.get("ADBRAIN_HOST", DEFAULT_SERVER_BIND_HOST)),
         port=int(os.environ.get("ADBRAIN_PORT", "8890")),
         data_dir=data_dir,
         db_path=db_path,

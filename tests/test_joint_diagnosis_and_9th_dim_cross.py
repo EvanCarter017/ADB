@@ -332,7 +332,7 @@ def test_4_gene_flywheel_and_topology_closure(env_app):
     try:
         topo = audit_data_topology_health(con)
         assert topo["healthy"] is True, topo
-        assert topo["active_tables_count"] == 39
+        assert topo["active_tables_count"] == 42
         dc_node = next(t for t in topo["tables"] if t["table_name"] == "adlib_deep_cache")
         assert any("intel_cross_analyzer" in r for r in dc_node["downstream_readers"])
         assert any("sku_market_demand" in r for r in dc_node["downstream_readers"])

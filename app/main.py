@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -469,13 +470,17 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.ai_jobs = AIJobManager(max_workers=6)
 
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.middleware("http")
     async def disable_static_cache(request: Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith("/static/fonts/"):
+        if request.url.path.startswith("/static/fonts/") or (
+            request.url.path.startswith("/static/") and bool(request.query_params.get("v"))
+        ):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         elif request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -927,8 +932,10 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         ]
         for s in visible_sites:
             s.pop("store_api_hmac_secret", None)
+            raw_alerts_str = s.pop("bridge_alerts_json", None)
+            s.pop("store_funnel_snapshot_json", None)
             try:
-                raw_alerts = json.loads(s.get("bridge_alerts_json") or "{}") if s.get("bridge_alerts_json") else {}
+                raw_alerts = json.loads(raw_alerts_str or "{}") if raw_alerts_str else {}
             except ValueError:
                 raw_alerts = {}
             s["bridge_alerts"] = enrich_site_bridge_alerts(con, s["site_id"], raw_alerts)
@@ -940,7 +947,14 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
 
         selected_sid = site_id or (visible_sites[0]["site_id"] if visible_sites else None)
         ueval = evaluate_running_ads_unified(reg, site_ids=scoped_sites, viewer_role=role)
-        leaderboard = build_unified_leaderboard_view(reg, scoped_sites, viewer_role=role, war_room_cache=ueval["war_room"])
+        # Read-only GET /api/workbench must NOT trigger 32+ SQLite UPDATE write locks per request!
+        leaderboard = build_unified_leaderboard_view(
+            reg,
+            scoped_sites,
+            apply_state_transitions=False,
+            viewer_role=role,
+            war_room_cache=ueval["war_room"],
+        )
         budget_plans = build_site_1600_battle_blueprints(reg, scoped_sites, viewer_role=role, unified_eval=ueval)
         visitor_intel = summarize_visitor_14d_intelligence(reg, scoped_sites)
         intraday = diagnose_intraday_diff(reg, selected_sid) if selected_sid else {"ready_for_diff": False, "deltas": [], "alerts": []}
@@ -1115,6 +1129,63 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 d_acc["account_is_operable"] = is_account_operable(acc_st)
                 ad_accounts_all.append(d_acc)
 
+        def _slim_hr_list(items_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [{k: v for k, v in it.items() if k != "store_profiles_15d"} for it in (items_list or [])]
+
+        war_slim = dict(ueval["war_room"])
+        for _lk in (
+            "tab1_personal_horse_race",
+            "tab2_global_top10",
+            "tab3_main_and_legacy_winners",
+            "legacy_unverified_potential_creatives",
+            "pending_launch_creatives",
+            "all_verified_items",
+            "all_scored_creatives",
+        ):
+            if isinstance(war_slim.get(_lk), list):
+                war_slim[_lk] = _slim_hr_list(war_slim[_lk])
+        if isinstance(war_slim.get("tab4_falsified_and_archive"), dict):
+            t4 = dict(war_slim["tab4_falsified_and_archive"])
+            for _tk in ("falsified_blacklist", "legacy_unverified_creatives"):
+                if isinstance(t4.get(_tk), list):
+                    t4[_tk] = _slim_hr_list(t4[_tk])
+            war_slim["tab4_falsified_and_archive"] = t4
+
+        lb_slim = dict(leaderboard)
+        if isinstance(lb_slim.get("items"), list):
+            lb_slim["items"] = _slim_hr_list(lb_slim["items"])
+        if isinstance(lb_slim.get("top_winners"), list):
+            lb_slim["top_winners"] = _slim_hr_list(lb_slim["top_winners"])
+
+        # Lightweight pending prescriptions grouped by site for Link Studio optional lineage binding (DIR-04)
+        pending_rx_by_site: dict[str, list[dict[str, Any]]] = {}
+        if scoped_sites != []:
+            rx_where = "WHERE status IN ('ISSUED', 'PENDING') AND adopted_global_cr_id IS NULL"
+            rx_params: list[Any] = []
+            if scoped_sites is not None:
+                rx_where += f" AND site_id IN ({','.join('?' * len(scoped_sites))})"
+                rx_params.extend(scoped_sites)
+            for rxr in con.execute(
+                f"""
+                SELECT prescription_id, site_id, country_code, allocation_bucket,
+                       recommended_hook_tag, recommended_selling_tag,
+                       locked_camera_angle AS camera_angle_tag,
+                       locked_scene_carrier AS scene_carrier_tag,
+                       locked_vial_arrangement AS vial_arrangement_tag,
+                       locked_cap_palette AS cap_palette_tag,
+                       created_at
+                FROM creative_prescriptions_log
+                {rx_where}
+                ORDER BY created_at DESC
+                LIMIT 60
+                """,
+                rx_params,
+            ).fetchall():
+                d_rx = dict(rxr)
+                s_list = pending_rx_by_site.setdefault(str(d_rx["site_id"]), [])
+                if len(s_list) < 8:
+                    s_list.append(d_rx)
+
         out: dict[str, Any] = {
             "user": user,
             "clock": clock_status,
@@ -1126,14 +1197,15 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             "selected_site_id": selected_sid,
             "phase_status": phase_status,
             "breakeven_benchmarks": breakeven_benchmarks,
-            "country_market_watermarks": ueval["war_room"].get("country_market_watermarks"),
+            "country_market_watermarks": war_slim.get("country_market_watermarks"),
             "dead_account_resurrections": ueval.get("dead_account_resurrections") or [],
             "payment_gateway_baselines": compute_payment_gateway_baselines(reg, scoped_sites),
             "budget_plans": budget_plans,
             "battle_blueprints_1600": budget_plans,
-            "leaderboard": leaderboard,
-            "horse_race": ueval["war_room"],
+            "leaderboard": lb_slim,
+            "horse_race": war_slim,
             "creatives_vault": creatives_list,
+            "pending_prescriptions_by_site": pending_rx_by_site,
             "visitor_intelligence": visitor_intel,
             "intraday_clinic": intraday,
             "store_link_options": store_opts,
@@ -1656,6 +1728,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         vial_arrangement_tag: str = Form(""),
         cap_palette_tag: str = Form(""),
         prescription_id: str = Form(""),
+        parent_seed_cr_id: str = Form(""),
         hook_tag: str = Form(""),
         format_tag: str = Form(""),
         selling_point_tag: str = Form(""),
@@ -1729,6 +1802,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
                 vial_arrangement_tag=vial_arrangement_tag.strip() or None,
                 cap_palette_tag=cap_palette_tag.strip() or None,
                 prescription_id=prescription_id.strip() or None,
+                parent_seed_cr_id=parent_seed_cr_id.strip() or None,
                 precheck_copy_suggestions=parsed_precheck_copies,
                 precheck_verified_md5=precheck_verified_md5.strip(),
                 precheck_hard_violations=parsed_precheck_hv,
@@ -2987,7 +3061,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         force_flag = bool(body.get("force", True))
 
         def _bp_work(wcon):
-            plan = generate_ai_site_battle_plan(app.state.settings, wcon, sid, force=force_flag)
+            plan = generate_ai_site_battle_plan(app.state.settings, wcon, sid, force=force_flag, viewer_role=user["role"])
             return {"ok": True, "site_id": sid, "plan": plan}
 
         if body.get("async_job"):
@@ -3388,7 +3462,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             sid = str(existing["site_id"])
         else:
             snap = con.execute("SELECT site_id FROM ad_insights_snapshots WHERE ad_account_id = ? LIMIT 1", (clean_acc,)).fetchone()
-            sid = str(site_id_hint or (snap["site_id"] if snap else "") or "").strip()
+            sid = str((snap["site_id"] if snap else "") or site_id_hint or "").strip()
             if not sid:
                 if user["role"] == "BUYER" and user.get("allowed_site_ids"):
                     sid = str(user["allowed_site_ids"][0])
@@ -3428,14 +3502,14 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         site_row = con.execute("SELECT site_status, is_active FROM sites WHERE site_id = ?", (sid,)).fetchone()
         site_op = is_site_operable(normalize_site_status(site_row["site_status"], is_active=site_row["is_active"])) if site_row else True
         con.execute(
-            "UPDATE ad_insights_snapshots SET ad_is_operable_hint = ? WHERE ad_account_id = ?",
-            (1 if (operable and site_op) else 0, clean_acc),
+            "UPDATE ad_insights_snapshots SET ad_is_operable_hint = ? WHERE ad_account_id = ? AND site_id = ?",
+            (1 if (operable and site_op) else 0, clean_acc, sid),
         )
 
         if mark_legacy_unbound:
             con.execute(
-                "UPDATE ad_insights_snapshots SET attribution_mode = 'LEGACY_UNBOUND', is_unregistered_wild = 0 WHERE ad_account_id = ?",
-                (clean_acc,),
+                "UPDATE ad_insights_snapshots SET attribution_mode = 'LEGACY_UNBOUND', is_unregistered_wild = 0 WHERE ad_account_id = ? AND site_id = ?",
+                (clean_acc, sid),
             )
             con.execute(
                 """
@@ -3871,8 +3945,10 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         for tbl in (
             "buyer_memory_vault",
             "buyer_periodic_reports",
+            "periodic_report_generation_logs",
             "buyer_growth_evaluations",
             "creative_lab_analyses",
+            "ai_content_feedback",
             "site_buyer_assignments",
         ):
             con.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (uid,))

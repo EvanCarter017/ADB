@@ -45,9 +45,12 @@ def norm_header(h: str) -> str:
 
 
 def clean_meta_id(v: object) -> str:
-    s = str(v or "").strip().strip("'\"")
+    s = str(v or "").strip()
     if s.startswith('="') and s.endswith('"'):
         s = s[2:-1]
+    elif s.startswith("='") and s.endswith("'"):
+        s = s[2:-1]
+    s = s.strip("'\"")
     for prefix in ("ad:", "adset:", "campaign:", "act_"):
         if s.lower().startswith(prefix):
             s = s[len(prefix):]
@@ -181,7 +184,8 @@ def read_xlsx_bytes(raw: bytes) -> tuple[list[str], list[dict[str, str]], str]:
                     val = "".join(x.text or "" for x in c.iter("{%s}t" % _NS["m"]))
                 elif v is not None and v.text is not None:
                     val = v.text
-                    if t is None and int(c.get("s", "0")) in date_styles:
+                    s_attr = c.get("s", "0")
+                    if t is None and str(s_attr).isdigit() and int(s_attr) in date_styles:
                         try:
                             dt = datetime(1899, 12, 30) + timedelta(days=float(val))
                             val = dt.strftime("%Y-%m-%d %H:%M:%S") if dt.time() != datetime.min.time() else dt.strftime("%Y-%m-%d")

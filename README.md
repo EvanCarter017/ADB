@@ -12,10 +12,10 @@
 
 ```powershell
 cd "D:\Ad Brain"
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8890
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8890
 ```
 
-浏览器打开：`http://127.0.0.1:8890/`
+本机打开：`http://127.0.0.1:8890/`（局域网同网段通过主机 IP `:8890` 访问，严禁仅监听环回地址）
 
 ### 出厂演示角色与默认登录凭证
 

@@ -31,7 +31,16 @@ from ..engines.bayes_creative_recommender import (
 )
 from ..engines.horse_race_engine import build_horse_race_war_room
 from ..utils.image_hash import resolve_creative_media_urls
+from .copy_diversifier import build_lightweight_opener_fingerprint_block
 from .llm_router import LLMRouter
+from .memory_vault import build_domain_rules_prompt_block
+from .prompt_guardrails import (
+    GUARD_EPISTEMIC_HONESTY_CN,
+    GUARD_OPERABILITY_AND_48H_CN,
+    GUARD_PEPTIDE_AD_COMPLIANCE_CN,
+    GUARD_PLAIN_CHINESE_CN,
+    build_role_finance_guard,
+)
 from .visual_exclusivity_lock import (
     CAMERA_ANGLE_LABELS_CN,
     CAP_PALETTE_LABELS_CN,
@@ -249,6 +258,7 @@ def diagnose_horse_race_reuse_plan(
     ai_out: dict[str, Any] | None = None
 
     if router and router.public_status()["active"]:
+        visitor_purity_cn = "高净值直购客群纯度偏高" if persona_score >= 65.0 else ("客群纯度中等" if persona_score >= 45.0 else "客群纯度偏低或样本不足")
         seed_truth = {
             "global_cr_id": seed_global_cr_id,
             "store_cr_code": cv.get("store_cr_code"),
@@ -257,13 +267,14 @@ def diagnose_horse_race_reuse_plan(
             "spend_usd": round(spend_usd, 2),
             "paid_orders_cnt": paid_cnt,
             "paid_revenue_usd": round(paid_rev, 2),
+            "gross_roas": round(paid_rev / spend_usd, 2) if spend_usd > 0 else 0.0,
             "realized_cpa_usd": cpa_usd,
-            "breakeven_cpa_usd": round(be_cpa, 2),
-            **({"cash_poas_ratio": poas_val} if str(viewer_role or "").upper() == "ADMIN" else {}),
-            "cpqi_usd": cpqi_usd,
+            "warning_cpa_usd": round(be_cpa, 2),
+            **({"cash_poas_ratio": poas_val} if is_admin else {}),
+            "qualified_intent_cost_usd": cpqi_usd,
             "qualified_intent_actions": ic_cnt + wa_cnt,
             "frequency": round(freq_val, 2),
-            "b2b_persona_score": round(persona_score, 1),
+            "visitor_purity_tier_cn": visitor_purity_cn,
             "pixel_lifecycle_stage": pixel_stage_cn,
             "origin_site_winners_count": origin_winners_cnt,
             "already_tested_in_pr": has_pr_run,
@@ -297,21 +308,40 @@ def diagnose_horse_race_reuse_plan(
                     }
                 )
 
+        domain_rule_block = build_domain_rules_prompt_block(con, limit=8)
+        light_opener_block = build_lightweight_opener_fingerprint_block(con, origin_sid, lang_tag=("西语" if origin_cc == "PR" else "英文"))
+        role_fin_guard = build_role_finance_guard(viewer_role)
+        win_cond_cn = (
+            "若已出首单跑赢预警线（或现金毛利回报比 POAS >= 1.0x / 单次合格高意向成本 <= $35）且频次健康"
+            if is_admin
+            else "若已出首单跑赢预警线（或账面 ROAS 达标 / 单次合格高意向成本 <= $35）且频次健康"
+        )
+        diag_summary_hint = (
+            "结合像素阶段、首单单均成本相对预警线与现金回报（POAS）、进站客群纯度与频次，2~3句直白中文说明为何选该复用动作最优"
+            if is_admin
+            else "结合像素阶段、首单单均成本相对预警线优势、账面 ROAS、进站客群纯度与频次，2~3句直白中文说明为何选该复用动作最优（严禁提及 POAS/COGS/内部打分字段）"
+        )
         sys_same = (
-            "你是跨境多肽独立站矩阵的【首席赛马复用与防关联扩量架构师】。\n"
-            "请结合输入的赛马素材画面与真实转化漏斗，严格按《双层像素生命周期状态机》独立决策本命站复用方式，并提炼 3 条纯抽象爆款基因 `core_winning_dna`：\n"
+            "你是跨境多肽独立站矩阵的赛马复用与防关联扩量顾问。\n"
+            "请结合输入的赛马素材画面与真实首单转化漏斗，严格按双层像素生命周期决策本命站复用方式，并提炼 3 条纯抽象爆款基因 `core_winning_dna`：\n"
             "- 若频次 `frequency >= 2.35` 出现疲劳苗头：选 `SAME_SITE_DERIVATIVE`（锁死出单钩子与报价逻辑，换新机位载体生成接力图）；\n"
-            "- 若已出单跑赢预警线（或 Cash POAS >= 1.0x / CPQI <= $35）且频次健康：选 `POST_ID_MAIN_SCALE`（在 Meta 选『使用现有帖子』锁死原帖 Post ID 保留点赞评论背书，且严禁更换 ?cr=Cxxxx 追踪码；Stage A 或单赢家保持独立 1-1-1 扩量 <=20%，>=2 条赢家合入 70% 主力 CBO）；\n"
-            "- 若美区已验证稳跑、尚未投过波多黎各 (`already_tested_in_pr = false`) 且副仓预算充足：可推荐 `CROSS_GEO_PR_FEEDER`（单独建波多黎各系列突出价格优势与 5-8 天物流时效，沿用原 ?cr=Cxxxx）；\n"
-            "- 若花费尚浅未满测试窗且零转化信号：选 `OBSERVE_HOLD`；\n"
-            "- 【全站文案双禁令铁律】：① 所有生成文案（主文案/标题/副标题）严禁出现任何站点域名或网址（.com/.net/.org/.shop/.store/.io 或 http/www，行动号召统一改为引导点击广告下方按钮如 Tap 'Shop Now' below）；② 我方独立站无分期付款选项，严禁出现 Klarna / Afterpay / Affirm / Clearpay / Sezzle / Zip Pay / Pay in 4 / 4-Pay / 4 pagos / installment / BNPL / 分期付款等词汇。"
+            f"- {win_cond_cn}：选 `POST_ID_MAIN_SCALE`（在同账户内选『使用现有帖子』延续原帖互动，严禁跨广告户硬搬原帖编号，且严禁更换 ?cr=Cxxxx 追踪码；Stage A 或单赢家保持独立 1-1-1 扩量 <=20%，>=2 条赢家合入 70% 主力 CBO）；\n"
+            "- 若美区已验证稳跑、尚未投过波多黎各 (`already_tested_in_pr = false`) 且副仓预算充足：可推荐 `CROSS_GEO_PR_FEEDER`（单独建波多黎各系列突出岛内平价与 5-8 天直邮时效，沿用原 ?cr=Cxxxx）；\n"
+            "- 若花费尚浅未满 48 小时测试窗且无软风控惩罚：选 `OBSERVE_HOLD`。\n\n"
+            f"{GUARD_PLAIN_CHINESE_CN}\n\n"
+            f"{role_fin_guard}\n\n"
+            f"{GUARD_OPERABILITY_AND_48H_CN}\n\n"
+            f"{GUARD_PEPTIDE_AD_COMPLIANCE_CN}\n\n"
+            f"{GUARD_EPISTEMIC_HONESTY_CN}\n\n"
+            f"{domain_rule_block}"
+            + (f"\n\n{light_opener_block}" if light_opener_block else "")
         )
         usr_same = (
-            f"待诊断赛马素材真值：{json.dumps(seed_truth, ensure_ascii=False)}\n"
-            "请严格返回简洁精准的 JSON（零处方药全称、零针头人体）：\n"
+            f"待诊断赛马素材真值（成交仅计首单实付，不含回购）：{json.dumps(seed_truth, ensure_ascii=False)}\n"
+            "请严格返回简洁精准的 JSON：\n"
             "{\n"
             '  "recommended_primary_mode": "POST_ID_MAIN_SCALE | CROSS_GEO_PR_FEEDER | SAME_SITE_DERIVATIVE | OBSERVE_HOLD",\n'
-            '  "ai_diagnosis_summary_cn": "结合像素阶段、CPA/POAS/CPQI、14D B2B人群画像分与频次，2~3句直白中文拍板为什么现在选这个复用动作最优",\n'
+            f'  "ai_diagnosis_summary_cn": "{diag_summary_hint}",\n'
             '  "post_id_scale_steps_cn": ["步骤1...", "步骤2...", "步骤3..."],\n'
             '  "pr_feeder_pack": {"should_expand_pr": true, "rationale_cn": "...", "primary_text": "...", "headline": "...", "description": "..."},\n'
             '  "anti_fatigue_derivative": {\n'
@@ -326,8 +356,14 @@ def diagnose_horse_race_reuse_plan(
 
         if is_admin and sibling_briefs:
             sys_cross = (
-                "你是跨境多肽矩阵【跨 BM 防关联基因克隆总监】。铁律：只传抽象爆款配方、绝对严禁传原图（严禁写上传原图改图）！\n"
-                "请针对输入的目标兄弟站，严格按其 `mandatory_disjoint_skin`（机位/载体/精确瓶数/瓶盖色 100% 匹配）、专属品牌名与真实促销，生成独立英文 `1:1 (1024x1024)` 商业广告海报文生图提示词（含 1~6 六段结构）与三槽位英文文案（双禁令铁律：严禁出现任何站点域名/网址，且严禁出现 Klarna / Afterpay / Affirm / Pay in 4 / 4-Pay / installment / 分期等字样）。"
+                "你是多站点矩阵防关联裂变专家。铁律：只传抽象爆款配方、绝对严禁传原图（严禁写上传原图改图）！\n"
+                "请针对输入的目标兄弟站，严格按其 `mandatory_disjoint_skin`（更换机位视角 + 前景载体道具 + 瓶数排布与瓶盖色 100% 匹配，严禁仅加边框/水平镜像/微调折扣数字）、专属品牌名与真实促销，生成独立英文 `1:1 (1024x1024)` 商业广告海报文生图提示词（含 1~6 六段结构）与三槽位英文文案。\n"
+                "- 严禁泄露友站真实域名或内部站点代号，严禁照抄源素材首句开头。\n\n"
+                f"{GUARD_PLAIN_CHINESE_CN}\n\n"
+                f"{role_fin_guard}\n\n"
+                f"{GUARD_PEPTIDE_AD_COMPLIANCE_CN}\n\n"
+                f"{domain_rule_block}"
+                + (f"\n\n{light_opener_block}" if light_opener_block else "")
             )
             seed_hook_meta = {
                 k: seed_truth[k]

@@ -204,6 +204,18 @@ def pt_date_range(days: int, now_utc: datetime | None = None) -> tuple[str, str]
     return start_d.isoformat(), end_d.isoformat()
 
 
+def yesterday_pt_str(now_utc: datetime | None = None) -> str:
+    """Latest fully settled US-West (UTC-8) settlement date (`T-1`)."""
+    return (pt_now(now_utc).date() - timedelta(days=1)).isoformat()
+
+
+def pt_settled_date_range(days: int, now_utc: datetime | None = None) -> tuple[str, str]:
+    """Settled rolling N-day window ending on `yesterday_pt` (`T-1`), excluding unsettled intraday `today_pt`."""
+    end_d = pt_now(now_utc).date() - timedelta(days=1)
+    start_d = end_d - timedelta(days=max(0, days - 1))
+    return start_d.isoformat(), end_d.isoformat()
+
+
 def pt_week_bounds(period_key: str | None = None, now_utc: datetime | None = None) -> tuple[str, str, str]:
     if period_key and "-W" in period_key:
         yr_s, wk_s = period_key.split("-W", 1)
@@ -354,6 +366,7 @@ def get_dual_clock_status(now_utc: datetime | None = None) -> dict[str, Any]:
         "pt_utc_offset_hours": -8,
         "utc_epoch_ms": int(base_utc.timestamp() * 1000),
         "pt_date": dt_pt.strftime("%Y-%m-%d"),
+        "settled_pt_date": (dt_pt.date() - timedelta(days=1)).isoformat(),
         "pt_time": dt_pt.strftime("%H:%M:%S"),
         "pt_display": dt_pt.strftime("%m-%d %H:%M 美西(UTC-8)"),
         "bjt_date": dt_bjt.strftime("%Y-%m-%d"),

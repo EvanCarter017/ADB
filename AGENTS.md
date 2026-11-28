@@ -36,3 +36,4 @@
 1. **仓库目录红线**：本项目唯一可修改代码根目录为 `D:\Ad Brain`；**严禁**修改或写入 `D:\peptides-ad-brain` 或 `D:\Ad Brain\_legacy_v21`。
 2. **数据与权限红线**：严守站点与角色 RBAC 隔离（`BUYER` / `TECH` / `ADMIN` 越权一律 `403`）；结算日口径固定遵循美西 `UTC-8`；严禁出现 Meta 敏感 API 字面量；AI 与界面文案坚持大白话业务指标，不使用晦涩打分/评级黑话。
 3. **前端静态版本一致**：凡修改 `app/static/app.js` 或 `app/static/styles.css`，必须同步递增 `app/static/index.html` 中两处 `?v=` 缓存版本号并保持一致，且运行 `node --check app/static/app.js` 通过。
+4. **服务监听地址红线**：每次更新、启动或重启 Ad Brain 后端服务（`uvicorn` 及任何服务入口）**必须显式监听 `0.0.0.0`**（如 `--host 0.0.0.0 --port 8890`），**严禁**监听环回地址（`127.0.0.1` / `localhost` / `::1`）或省略 `--host` 参数（`uvicorn` 默认会回落到 `127.0.0.1`），确保本机与局域网多台投手机始终可直连访问。

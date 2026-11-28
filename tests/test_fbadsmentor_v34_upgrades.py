@@ -79,7 +79,7 @@ def test_v34_1_31col_csv_cbo_fatigue_payment_drop_shield_and_9sec_diagnosis(v34_
     assert gh.post("/api/ad-accounts/FS_V34_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     up = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "ad_account_id": "FS_V34_01", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_V34_01", "snapshot_kind": "DAILY_CANONICAL", "allow_incomplete_columns": "1"},
         files={"file": ("meta_32col.csv", csv_32col.encode("utf-8-sig"), "text/csv")},
     )
     assert up.status_code == 200, up.text
@@ -134,7 +134,7 @@ def test_v34_1_31col_csv_cbo_fatigue_payment_drop_shield_and_9sec_diagnosis(v34_
     ai_msg = [m for m in sess["messages"] if m["sender_role"] == "ASSISTANT"][-1]
     prompt_snap = ai_msg["prompt_snapshot_text"]
     assert "【一、账户与财务基准锚点】" in prompt_snap
-    assert "【二、全链路 6 步转化漏斗实测】" in prompt_snap
+    assert "【二、全链路 6 步转化漏斗实测" in prompt_snap
     assert "R_PLAYBOOK_" not in prompt_snap
     # Raw JSON keys from mounted_ctx must NOT be dumped into user_prompt_body
     user_part = prompt_snap.split("\n---\n", 1)[1]
@@ -143,17 +143,16 @@ def test_v34_1_31col_csv_cbo_fatigue_payment_drop_shield_and_9sec_diagnosis(v34_
 
     md = ai_msg["content_md"]
     for sec_title in (
-        "一、数据层级说明",
-        "二、核心指标总览",
-        "三、层级化分析",
-        "四、异常识别与诊断",
-        "五、转化漏斗分析",
-        "六、核心问题诊断",
-        "七、接下来的优化",
-        "八、命名规范建议",
-        "九、优化潜力评估",
+        "一、活户盘面总览与 48h 保护清点",
+        "二、全链路漏斗与 14 维客群纯度体检",
+        "三、在投系列与重点广告裁决表",
+        "四、赢家异构防撞扩量与收银台协同路线",
+        "五、历史死户遗珠提取与避坑归档",
     ):
-        assert sec_title in md, f"Missing section {sec_title} in 9-sec diagnosis"
+        assert sec_title in md, f"Missing section {sec_title} in 5-sec diagnosis"
+    assert "/10" not in md
+    assert "8%~12%" not in md
+    assert "70%~80%" not in md
 
 
 def test_v34_2_creative_lab_20dim_formulas_4para_copy_and_roas_sandbox_rbac(v34_env):

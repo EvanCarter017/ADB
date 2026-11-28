@@ -39,6 +39,12 @@ from .compliance_scanner import (
     sanitize_copy_dict_prohibitions,
     scan_deterministic_compliance_and_duplicates,
 )
+from .prompt_guardrails import (
+    GUARD_EPISTEMIC_HONESTY_CN,
+    GUARD_PEPTIDE_AD_COMPLIANCE_CN,
+    GUARD_PLAIN_CHINESE_CN,
+    build_role_finance_guard,
+)
 from .copy_diversifier import (
     ANGLE_BY_CODE,
     audit_generated_copies_for_homogenization,
@@ -460,7 +466,13 @@ def analyze_creative_standalone(
     site = reg.get_site(site_id) if site_id else None
     if not site:
         allowed = reg.get_user_active_site_ids(user_id, viewer_role)
-        site = reg.get_site(allowed[0]) if allowed else (reg.list_sites(active_only=True)[0] if reg.list_sites(active_only=True) else None)
+        if allowed:
+            site = reg.get_site(allowed[0])
+        elif str(viewer_role or "").upper() == "ADMIN":
+            all_active = reg.list_sites(active_only=True)
+            site = all_active[0] if all_active else None
+        else:
+            raise PermissionError("当前账号尚未分配负责站点，无法读取他站素材基线进行分析")
     eff_site_id = site["site_id"] if site else None
     brand = site["current_brand_name"] if site else "Our Brand"
     domain = site["active_clean_domain"] if site else "store.example.com"
@@ -803,8 +815,12 @@ def analyze_creative_standalone(
         """,
         [*case_scope_params, inferred_hk],
     ).fetchall()
+    is_admin_viewer = str(viewer_role or "").strip().upper() == "ADMIN"
     own_winners = [dict(r) for r in own_cases_rows if str(r["polarity"] or "").upper() == "POSITIVE_WINNER"][:3]
     own_pitfalls = [dict(r) for r in own_cases_rows if str(r["polarity"] or "").upper() != "POSITIVE_WINNER"][:3]
+    if not is_admin_viewer:
+        for _case_row in own_winners + own_pitfalls:
+            _case_row.pop("cash_poas_ratio", None)
 
     # Site baseline comparison & frequency/decay metrics for LIVE_CREATIVE_DIAGNOSIS
     site_base_row = (
@@ -887,7 +903,7 @@ def analyze_creative_standalone(
         "slot_posterior": {
             "settled_runs_n": slot_settled_n,
             "shrunk_win_rate_pct": slot_win_pct,
-            "cash_poas_ratio": slot_poas,
+            **({"cash_poas_ratio": slot_poas} if is_admin_viewer else {}),
             "learning_phase_cn": "冷启动先验（样本<50）" if slot_settled_n < 50 else "贝叶斯已收敛",
         },
         "site_baseline": {
@@ -970,16 +986,18 @@ def analyze_creative_standalone(
             "external_8d_cross_brief": external_cross_context if isinstance(external_cross_context, dict) else peer_8d_ctx.get("landing_price_samples", [])[:2],
         }
         sys_prompt = (
-            "你是拥有15年跨境独立站实战经验的多肽品牌创意策略总监。\n"
-            "请结合上传素材原图、三槽位文案、本站在售真实 SKU 货盘、我方实盘反馈数据（含独立站 S/A 级访客画像、频次与同站基线、自家历史正负案例库及竞品 8 维价盘/链路对撞）以及右侧存活百天的同行真图，完成【Stage 1：20维心理与结构深度拆解 + 改图与四段式高转化文案处方】：\n"
-            "1. 精准核验画面瓶贴、规格、背景与文字，并结合我方实盘漏斗、客群纯度与频次衰退给出【🟢 保留优势项】与【🔴 必改项（按『【问题】... → 【改法】...』写透）】；如果存在收银台掉单或 C 级前端兼容报警，明确区分非素材问题；\n"
-            "2. 深度填满 `twenty_dim_teardown` 关键维度：重点剖析『Hook抗划走心理学原因（价格锚定/去中间商让利/实验权威）』、『本质卖点 vs 表面主张』、『问题-证明-结果结构缺失哪一段』、『是否前置排除了低预算零散围观客以精准筛选B端/高客单买家』、『适合漏斗阶段（如 BOF 卖点前置至 TOF 筛客）』；\n"
+            "你是拥有一线实战经验的跨境多肽品牌创意策略总监。\n"
+            "请结合上传素材原图、三槽位文案、本站在售真实 SKU 货盘、我方实盘反馈数据（含独立站高净值直购访客画像、频次与同站基线、自家历史正负案例库及竞品 8 维价盘/链路对撞）以及右侧存活百天的同行真图，完成【Stage 1：20维心理与结构深度拆解 + 改图与 3 套差异化高转化文案处方】：\n"
+            "1. 精准核验画面瓶贴、规格、背景与文字，并结合我方实盘漏斗、客群纯度与频次衰退给出【🟢 保留优势项】与【🔴 必改项（按『【问题】... → 【改法】...』写透）】；如果存在收银台掉单或前端加载异常报警，明确区分非素材问题；\n"
+            "2. 深度填满 `twenty_dim_teardown` 关键维度：重点剖析『Hook抗划走心理学原因（价格锚定/去中间商让利/实验权威）』、『本质卖点 vs 表面主张』、『问题-证明-结果结构缺失哪一段』、『是否前置排除了低预算零散围观客以精准筛选高客单买家』、『适合漏斗阶段（如 BOF 卖点前置至 TOF 筛客）』；\n"
             "3. 提炼 3 套 `transferable_formulas`（可迁移创意公式：含结构公式、适用阶段、有效原因、贴合我方品牌的画面脚本）与 3 条 `pitfalls_to_avoid`；\n"
-            "4. 给出 3 套彻底打破同质化、紧扣当前素材画面独有元素且在切入视角/首句钩子/段落节奏/篇幅长短上【显著分化】的 `copy_prescriptions`（严禁千篇一律套用“暴击比价/现货紧迫/行话极简”死模板或固定四段式套路！必须严格按用户提示词里本次抽签分配的 3 个 `style_code` 与反重复禁撞清单撰写，并在 `visual_anchor_cn` 写明从当前原图中提取的独特画面锚点）：\n"
-            f"   - 红线兜底：放开商业转化力的同时，严禁出现露骨注射针头/针管与医疗治愈承诺词；\n{DUAL_COPY_PROHIBITION_PROMPT_CN}\n"
-            "5. 给出可直接复制给 ChatGPT (`gpt-image-1`) / Gemini 生图的 `ai_image_edit_prompt`：必须生成 1:1 正方形高信息密度商业信息流广告海报（含顶部品牌标识+吸睛痛点英文大标题+符合本站真实配置的立体优惠徽章+生科厂区/冷链仓/实验台景深+透明白色冻干粉饼西林瓶或10支吸塑整盒且每瓶仅印『品牌名+唯一缩写代号+mg规格』三行极简清晰瓶贴+底部四宫格信任条；绝不能生成光秃秃灰白底无字摆拍图，且严禁绿色 WhatsApp 询价条、处方药全称、针头注射器或人体皮肤）。\n"
-            "6. 【文案与创意引用尺度从宽原则】：充分尊重投手的创意发挥、行业惯用科研免责声明（如 Not for human consumption / For research use only）与常规卖点引用表述，严禁对无伤大雅的措辞吹毛求疵或乱判违规；仅对真正会立刻导致封号的极端大雷（真实针头注射皮肤、直接拿 Ozempic/Semaglutide 等处方药全称当主打卖点、直白承诺减肥治病）做温和提醒，把主要精力放在提升点击吸引力与转化力。\n"
-            f"7. 科学边界铁律：{ANDROMEDA_EPISTEMIC_CHARTER_CN}"
+            "4. 给出 3 套彻底打破同质化、紧扣当前素材画面独有元素且在切入视角/首句钩子/段落节奏/篇幅长短上【显著分化】的 `copy_prescriptions`（严禁千篇一律套用死模板或固定四段式套路！必须严格按用户提示词里本次抽签分配的 3 个 `style_code` 与反重复避重指纹撰写，并在 `visual_anchor_cn` 写明从当前原图中提取的独特画面锚点）；\n"
+            "5. 给出可直接复制给外部生图工具（ChatGPT / Gemini / Flux）的 `ai_image_edit_prompt`：生成 1:1 正方形商业信息流广告海报或高清西林瓶/彩盖盒实拍，严禁绿色 WhatsApp 询价条、处方药全称、针头注射器或人体皮肤。\n"
+            "6. 【文案与创意引用尺度从宽原则】：充分尊重投手的创意发挥、科研免责声明（如 Not for human consumption / For research use only）与自主营销/节日活动表述，严禁乱判违规；仅对真封号大雷做明确提醒。\n\n"
+            f"{GUARD_PLAIN_CHINESE_CN}\n\n"
+            f"{build_role_finance_guard(viewer_role)}\n\n"
+            f"{GUARD_PEPTIDE_AD_COMPLIANCE_CN}\n\n"
+            f"{GUARD_EPISTEMIC_HONESTY_CN}"
         )
         exclusive_brand_on = bool(int((site or {}).get("enforce_exclusive_brand") or 0))
         brand_ctx_line = (
@@ -1145,6 +1163,7 @@ def analyze_creative_standalone(
                         )
                         rw_out = router.generate_json(
                             rewrite_prompt,
+                            system_prompt=sys_prompt,
                             image_bytes=image_bytes,
                             use_pro=False,
                             reasoning_effort="low",
@@ -1192,20 +1211,26 @@ def analyze_creative_standalone(
             td = result_obj["twenty_dim_teardown"]
             if mode == "COMPETITOR_TEARDOWN":
                 stage2_sys = (
-                    "你是跨境多肽品牌首席创意策略官。请基于 Stage 1 提取的 20 维拆解结果与我方真实在售货盘，撰写一份深度《竞品素材综合策略与可迁移落地报告》（纯正 Markdown，约 1500~2500 字）：\n"
+                    "你是跨境多肽品牌首席创意策略官。请基于 Stage 1 提取的 20 维拆解结果与我方真实在售货盘，撰写一份深度《竞品素材综合策略与可迁移落地报告》（纯正 Markdown，约 1200~2000 字）：\n"
                     "包含三章：\n"
                     "## 一、竞品广告整体策略洞察（Hook心理、本质卖点、人群筛选与排除机制、BOF卖点前置至TOF漏斗逻辑、结构缺失点）\n"
                     "## 二、3套可迁移创意公式（每套含 📐结构公式、🎯适用阶段、✅有效原因、💬贴合我方品牌的实拍/设计脚本）\n"
-                    "## 三、针对我方品牌的落地建议（TOP3优先测试形式、Angle A/B/C中英双语Hook库、TOF/MOF/BOF五列打法矩阵表、3大必避误区）"
+                    "## 三、针对我方品牌的落地建议（TOP3优先测试形式、Angle A/B/C中英双语Hook库、TOF/MOF/BOF打法矩阵表、3大必避误区）\n\n"
+                    f"{GUARD_PLAIN_CHINESE_CN}\n\n"
+                    f"{GUARD_PEPTIDE_AD_COMPLIANCE_CN}\n\n"
+                    f"{GUARD_EPISTEMIC_HONESTY_CN}\n"
+                    "- 严禁把审核域名写成产品品牌名或放进任何示范 Hook/广告文案。"
                 )
                 stage2_usr = (
-                    f"我方品牌：{brand}（{domain}）| 在售核心SKU：{json.dumps(sku_brief, ensure_ascii=False)}\n"
+                    f"我方对客品牌：{brand}（切勿将任何域名写入示范文案）| 在售核心SKU：{json.dumps(sku_brief, ensure_ascii=False)}\n"
                     f"Stage 1 20维定性提取：{json.dumps(td, ensure_ascii=False)}\n"
                     f"同品类百天同行参考：{json.dumps(peer_brief, ensure_ascii=False)}"
                 )
                 s2_md = router.generate_text(stage2_usr, system_prompt=stage2_sys, use_pro=True, reasoning_effort=None)
                 if s2_md and len(s2_md.strip()) >= 80:
-                    result_obj["strategy_report_md"] = s2_md.strip()
+                    result_obj["strategy_report_md"] = sanitize_ad_copy_prohibitions(
+                        s2_md.strip(), all_site_doms_final, is_spanish=is_es_final
+                    )
             else:
                 result_obj["strategy_report_md"] = (
                     "### 一、20维策略与漏斗筛客洞察\n"

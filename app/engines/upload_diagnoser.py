@@ -205,11 +205,11 @@ def build_post_upload_joint_diagnosis(
         breakeven_cpa_usd=be_cpa,
         limit=60,
     )
-    if not cited_orders:
+    if not cited_orders and not (start_pt or end_pt):
         cited_orders = build_cited_orders(con, viewer_role=viewer_role, site_ids=[site_id], breakeven_cpa_usd=be_cpa, limit=40)
 
     visitors = build_cited_visitors(con, site_ids=[site_id], start_date_pt=start_pt, end_date_pt=end_pt)
-    if visitors["total_n"] == 0:
+    if visitors["total_n"] == 0 and not (start_pt or end_pt):
         visitors = build_cited_visitors(con, site_ids=[site_id])
 
     # Aggregate Meta front-end metrics & attribution coverage
@@ -257,14 +257,28 @@ def build_post_upload_joint_diagnosis(
         breakeven_cpa_usd=be_cpa,
     )
 
-    # Per-ad/creative actionable breakdown (top 8 by spend)
+    # Single-Source-of-Truth authoritative cumulative horse-race verdicts (prevents same-page contradiction!)
+    from .horse_race_engine import build_horse_race_war_room
+
+    war_cum = build_horse_race_war_room(reg, site_ids=[site_id], viewer_role=viewer_role)
+    hr_by_cr: dict[str, dict[str, Any]] = {}
+    for x in (war_cum.get("tab1_personal_horse_race") or []) + (war_cum.get("tab3_main_and_legacy_winners") or []):
+        cid_k = x.get("global_cr_id")
+        if cid_k and cid_k not in hr_by_cr:
+            hr_by_cr[str(cid_k)] = x
+
+    # Per-ad/creative actionable breakdown (top 10 by spend, day metrics aligned to [start_pt..end_pt], verdicts unified with horse_race_engine!)
     ad_diagnostics: list[dict[str, Any]] = []
     action_counts = {"STOP_BLEED": 0, "CASHIER_SHIELD": 0, "SCALE_WINNER": 0, "BIND_PROBE": 0}
     for a in cited_ads[:10]:
         cr_id = a.get("global_cr_id")
         cr_orders = [o for o in cited_orders if cr_id and o.get("global_cr_id") == cr_id]
         cr_paid = sum(1 for o in cr_orders if str(o.get("payment_status") or "").upper() == "PAID")
-        cr_vis = build_cited_visitors(con, global_cr_ids=[cr_id]) if cr_id else None
+        cr_vis = (
+            build_cited_visitors(con, global_cr_ids=[cr_id], start_date_pt=start_pt, end_date_pt=end_pt)
+            if cr_id
+            else None
+        )
         cr_sf = (cr_vis or {}).get("store_funnel") or {}
         cr_clicks = int(a.get("link_clicks") or 0)
         cr_lpv = int(cr_sf.get("valid_visitors") or 0) or int(a.get("landing_page_views") or 0)
@@ -272,27 +286,41 @@ def build_post_upload_joint_diagnosis(
         cr_chk = max(int(a.get("checkouts_initiated") or 0), int(cr_sf.get("checkout") or 0), len(cr_orders))
         cr_cash = max(int(cr_sf.get("cashier") or 0), len(cr_orders))
         cr_tot_paid = max(cr_paid, int(a.get("fb_purchases") or 0), int(cr_sf.get("orders") or 0))
+        hr_card = hr_by_cr.get(str(cr_id)) if cr_id else None
+        eff_be_cpa = float(hr_card.get("breakeven_cpa_usd") or be_cpa) if hr_card else be_cpa
         f = classify_4stage_fault(
-            spend_usd=float(a.get("spend_usd") or 0.0),
+            spend_usd=float(hr_card["spend_usd"]) if hr_card else float(a.get("spend_usd") or 0.0),
             impressions=int(a.get("impressions") or 0),
             link_clicks=cr_clicks,
             ctr_pct=float(a.get("ctr_pct") or 0.0),
             clean_visit_rate_pct=cr_cvr_visit,
             flagship_pct=(cr_vis or {}).get("flagship_device_pct") if (cr_vis and cr_vis["total_n"] > 0) else None,
             b2b_score=((cr_vis or {}).get("tier_a") or {}).get("b2b_persona_score") if (cr_vis and cr_vis["total_n"] > 0) else None,
-            checkouts=cr_chk,
-            cashier_entries=cr_cash,
-            paid_orders=cr_tot_paid,
+            checkouts=int(hr_card.get("store_checkout") or cr_chk) if hr_card else cr_chk,
+            cashier_entries=int(hr_card.get("store_cashier") or cr_cash) if hr_card else cr_cash,
+            paid_orders=int(hr_card.get("paid_orders_cnt") or cr_tot_paid) if hr_card else cr_tot_paid,
             stage1_spend_usd=stage1_spend,
-            breakeven_cpa_usd=be_cpa,
+            breakeven_cpa_usd=eff_be_cpa,
         )
         is_operable = bool(a.get("is_operable", True))
         is_legacy = normalize_attribution_mode(a.get("attribution_mode")) == "LEGACY_UNBOUND"
+        hr_verdict_code = str(hr_card.get("verdict_code") or "") if hr_card else ""
+        hr_verdict_badge = str(hr_card.get("verdict_badge_cn") or "") if hr_card else ""
+        hr_verdict_style = str(hr_card.get("verdict_style") or "") if hr_card else ""
         if not is_operable:
             next_act = "历史死户只读（仅提炼经验，勿操作）"
         elif is_legacy:
             next_act = "老站未绑码记录（新开计划请先领 ?cr=Cxxxx 链接）"
             action_counts["BIND_PROBE"] += 1
+        elif hr_card:
+            # 100% single-source-of-truth verdict synced with `老广告需要处理` & `计划与赛马表现`!
+            next_act = str(hr_card.get("action_guide_cn") or hr_verdict_badge or "继续观察")
+            if hr_verdict_code in ("FALSIFIED_STOP", "EARLY_LOW_CTR_FUSE"):
+                action_counts["STOP_BLEED"] += 1
+            elif hr_verdict_code == "GATEWAY_HOLD_PROTECT":
+                action_counts["CASHIER_SHIELD"] += 1
+            elif hr_verdict_code in ("CHAMPION_PROMOTE", "MAIN_SERVING"):
+                action_counts["SCALE_WINNER"] += 1
         elif f["fault_stage_code"] == "CASHIER_DROP_SHIELD":
             next_act = "暂缓关停 · 优先排查收银台通道"
             action_counts["CASHIER_SHIELD"] += 1
@@ -312,6 +340,11 @@ def build_post_upload_joint_diagnosis(
                 "is_operable": is_operable,
                 "attribution_mode": a.get("attribution_mode"),
                 "spend_usd": a.get("spend_usd"),
+                "cum_spend_usd": hr_card.get("spend_usd") if hr_card else a.get("spend_usd"),
+                "cum_paid_orders": hr_card.get("paid_orders_cnt") if hr_card else cr_tot_paid,
+                "cum_checkouts": hr_card.get("store_checkout") if hr_card else cr_chk,
+                "hours_elapsed": hr_card.get("hours_elapsed") if hr_card else None,
+                "breakeven_cpa_usd": eff_be_cpa,
                 "cpm_usd": round(float(a["spend_usd"]) * 1000.0 / int(a["impressions"]), 2) if int(a.get("impressions") or 0) > 0 else 0.0,
                 "ctr_pct": a.get("ctr_pct"),
                 "frequency": a.get("frequency"),
@@ -322,6 +355,9 @@ def build_post_upload_joint_diagnosis(
                 "paid_orders": cr_tot_paid,
                 "fault_stage_code": f["fault_stage_code"],
                 "fault_stage_cn": f["fault_stage_cn"],
+                "verdict_code": hr_verdict_code or f["fault_stage_code"],
+                "verdict_badge_cn": hr_verdict_badge or f["fault_stage_cn"],
+                "verdict_style": hr_verdict_style,
                 "next_action_cn": next_act,
             }
         )
@@ -429,9 +465,10 @@ def generate_post_upload_ai_verdict(
             "你是跨境多肽独立站投放总监。用户刚刚上传了最新 Meta 广告报表并同步了独立站真值。\n"
             "请结合【Meta 前端指标 + 独立站真实访客质量（设备/地区/语言/浏览深度） + 站内实付/收银台掉单/CAPI 差值】输出一份精炼、直击要害的中文研判（Markdown，约 300~450 字）：\n"
             "1. **四段式核心病灶定位**（明确指出卡在①钩子、②进站/斗篷、③图站/客群错配、还是④收银台掉单）；\n"
-            "2. **具体计划处理建议**（严禁对已封禁/停用的历史死户下达关停或调预算指令；有结账 0 实付优先保护素材查通道）；\n"
+            "2. **具体计划处理建议**（严禁对已封禁/停用的历史死户下达关停或调预算指令）；\n"
             "3. **给下一轮素材拍摄与选品的 2 条反哺建议**。\n"
-            "铁律：全程说人话，严禁输出任何抽象字母分级（如 S级/A级/B级/C级）或自造评分（如 B2B 50分、纯度 22.5分），只用真实业务数字说话；不泄露字段名；如推断涉及 Meta 算法检索/精排黑箱机制，必须标注【业务工作假设】；绝不伪造数据。"
+            "【单一真值一致性铁律（最高优先级）】`ad_diagnostics` 中每条素材的 `verdict_badge_cn`、`cum_spend_usd`（累计花费）、`hours_elapsed`（真实跑龄）、`breakeven_cpa_usd`（该素材所属国家预警线）与 `next_action_cn` 均来自系统唯一权威赛马引擎（与同页上方「老广告需要处理」和「计划与赛马表现」100% 同源）。你的处理建议**必须严格服从每条素材的 `verdict_badge_cn` 与 `next_action_cn`**：严禁对已判「建议关停」的老图改口说「继续观察/跑满48h」，也严禁对「48h 保护期 / 有进结账待出单 / 成本偏贵」的计划擅自喊「立即关停」或「立即扩量」；引用花费时须明确区分「当日花费」与「累计花费」。\n"
+            "文案铁律：全程说人话，严禁输出任何抽象字母分级（如 S级/A级/B级/C级）或自造评分（如 B2B 50分、纯度 22.5分），只用真实业务数字说话（金额保留两位小数）；不泄露字段名；如推断涉及 Meta 算法检索/精排黑箱机制，必须标注【业务工作假设】；绝不伪造数据。"
         )
         ai_txt = router.generate_text(
             f"请对以下【Meta × 独立站】刚上传的联合数据做多维研判：\n{json.dumps(scrub_pii_payload(diag), ensure_ascii=False)}",

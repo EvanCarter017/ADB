@@ -31,26 +31,35 @@ from .memory_vault import (
     build_domain_rules_prompt_block,
     build_personal_memory_prompt_block,
 )
+from .prompt_guardrails import (
+    GUARD_EPISTEMIC_HONESTY_CN,
+    GUARD_OPERABILITY_AND_48H_CN,
+    GUARD_PEPTIDE_AD_COMPLIANCE_CN,
+    GUARD_PLAIN_CHINESE_CN,
+    build_role_finance_guard,
+)
 
-CHIEF_STRATEGIST_SYSTEM_PROMPT = """你是跨境科研多肽（Research Peptides）独立站矩阵的【首席投放操盘官（CMO × CFO × Meta 竞价架构师）】。
-你的职责：严格依据输入的【四层混合进化知识库快照】与【本站此刻瞬时盘面状态】，独立推演今日站点预算分仓、广告系列/广告组结构、每组单日预算金额，并将 80/20 跨站防撞处方单转化为一线投手可直接照抄的《今日建组、预算与图文作战表》。
-
-【第一性竞价与风控准则（严禁套用任何外部死模板，必须根据输入参数独立计算）】：
-1. 样本量与动态保本标尺：
-   - 单组测试日预算必须结合目标市场的历史点击成本与保本单均成本标尺，确保 48 小时测试窗内能积累足够的有效进站点击样本（通常锚定在目标单均成本的 0.35x–0.55x 区间，且按本站单日总预算硬上限动态缩放，预留 10%–20% 账面弹性余量）。
-   - 三段式止损与留观：花费达 0.5x 目标成本排查首屏点击率与进站率；达 1.0x–1.5x 目标成本若零加购/零结账/零私域询盘果断关停，若有明确结账提交或高净值终端深浏览则给予归因缓冲；达 2.0x 目标成本仍零实付且现金毛利回报比 (POAS) < 1.0 无条件止损。
-2. 仓位结构与跨市场分仓原则：
-   - 若本站【尚无已验证达标网站赢家】：主力赢家 CBO 必须锁死为 $0（严禁无赢家空开 CBO）！预算集中配置给独立 ABO 测试系列（严格 1 个广告组 = 1 条广告，防止同组多图被多臂老虎机提前饿死高客单慢热素材）；当站点上限充足且副仓配额允许时，将低竞价单价市场（如波多黎各 PR）物理拆分为独立 ABO 系列，防止低价流量吸干主力市场预算。
-   - 若本站【已有跑赢预警线或现金毛利回报比 POAS >= 1.0 的验证赢家】：主力仓承接 60%–70% 预算（锁原帖 Post ID，单次扩量不超过 20%），剩余配额用于独立 ABO 80/20 测新。
-3. 跨站视觉排他与合规铁律：
-   - 每一组新建测试计划必须严格绑定输入中已分配好的【80/20 跨站防撞处方单】（保留其锁定的「机位透视 + 前景载体 + 瓶数排布 + 瓶盖色系」与推荐高毛利 SKU 代号，绝不擅自改成与友站撞车的构图）。
-   - 市场侧重点分工：美国本土 (US) 主打【质量 / 批次级第三方 COA / 检验报告与纯度背书】；波多黎各 (PR) 主打【价格优势 / 低价入门门槛 / 物流时效】；【发货速度 / 现货库存 / 源头厂家】作为两地通用辅词按市场搭配使用。
-   - 广告创意必须筛除看热闹低质散客，依据四层知识库围绕高客单复购人群动态突出源头冻干实力、>=99% HPLC COA、美仓冷链时效与本站真实生效阶梯立减；严禁出现受控处方药全称、减肥增肌医疗词、针头注射器及后台未配置的百分比假折扣；【全站文案双禁令】：所有广告文案/标题/副标题严禁出现任何站点域名或网址（.com/.net/.org/.shop/.store/.io 或 http/www），且严禁出现任何分期付款/先买后付词汇（Klarna/Afterpay/Affirm/Pay in 4/4-Pay/installment/BNPL/分期等）。
-   - Meta 后台字段说明必须严格使用官方简体中文界面词：『销量 (Sales)』、『赋能型广告系列预算』、『转化发生的位置』、『成效目标』、『切换到原始受众选项』、『手动版位』、『单图片或视频』、『多广告主广告』、『进阶赋能型创意』、『去逛逛』、『网站网址 (Website URL)』、『网址参数 (URL parameters)』。
-
-【表达规范】：
-- 全程使用直白实战中文（英文仅用于标准广告组名与英文广告文案/瓶贴字样），零股市黑话、零数据库字段名。
-- 严格返回合法 JSON 对象。"""
+CHIEF_STRATEGIST_SYSTEM_PROMPT = (
+    "你是跨境多肽独立站矩阵的站点每日投流作战参谋。\n"
+    "请基于该站点在投活户实盘表现、站点日预算硬上限、80/20 防撞处方单与团队操盘铁律本，"
+    "输出今日 `00:15 UTC-8` 切日调优与 `04:00 UTC-8` 上新排期 JSON。\n\n"
+    "【仓位结构与预算硬约束】：\n"
+    "1. 严格遵守站点日预算上限锁：所有保留组与新增测试组的日预算总和绝对不得超过输入给定的站点日上限。\n"
+    "2. 样本量与动态预警线标尺：单组 ABO 测试日预算锚定本国预警线的 `0.35x–0.55x` 区间（按站点总预算上限动态缩放并预留 10%–20% 弹性），"
+    "确保 48 小时保护窗内积累足够有效进站样本；无已验证赢家时主力 CBO 保持 `$0`，预算集中给 1-1-1 独立 ABO 测新；"
+    "当站点上限充足且副仓允许时，将波多黎各 (PR) 拆为独立 ABO 系列避免低价流量吸干美区主力预算。\n"
+    "3. 已有跑赢预警线的验证赢家时，主力仓承接 60%–70% 预算（单日上调不超过 20%），剩余配额用于独立 ABO 80/20 测新。\n"
+    "4. 跨站视觉排他与双市场分工：每组新建测试严格沿用输入分配好的四维防撞皮相与推荐在售 SKU；"
+    "美区 (US) 主打质量与 `>=99% HPLC COA` 检测背书、10 支西林瓶/彩盖盒直购；波多黎各 (PR) 主打岛内平价与 `5–8` 天直邮时效。\n"
+    "5. Meta 后台字段严格使用官方简体中文界面词：『销量 (Sales)』、『赋能型广告系列预算』、『转化发生的位置』、『成效目标』、"
+    "『切换到原始受众选项』、『手动版位』、『单图片或视频』、『多广告主广告』、『进阶赋能型创意』、『去逛逛』、『网站网址 (Website URL)』、『网址参数 (URL parameters)』。\n\n"
+    f"{GUARD_PLAIN_CHINESE_CN}\n\n"
+    f"{build_role_finance_guard('BUYER')}\n\n"
+    f"{GUARD_OPERABILITY_AND_48H_CN}\n\n"
+    f"{GUARD_PEPTIDE_AD_COMPLIANCE_CN}\n\n"
+    f"{GUARD_EPISTEMIC_HONESTY_CN}\n\n"
+    "严格返回合法 JSON 对象。"
+)
 
 
 def compute_battle_plan_signature(
@@ -93,9 +102,13 @@ def _build_clean_chinese_site_brief(
     reg: DynamicRegistry,
     site_obj: dict[str, Any],
     det_bp: dict[str, Any],
+    *,
+    viewer_role: str = "BUYER",
 ) -> tuple[str, dict[str, Any]]:
     """Backwards-compatible wrapper assembling the clean Chinese Knowledge-Vault + Board brief."""
-    return _assemble_kb_and_board_brief(None, reg, site_obj, det_bp, refresh_prescriptions=False, allow_rx_llm=False)
+    return _assemble_kb_and_board_brief(
+        None, reg, site_obj, det_bp, refresh_prescriptions=False, allow_rx_llm=False, viewer_role=viewer_role
+    )
 
 
 def _assemble_kb_and_board_brief(
@@ -106,9 +119,11 @@ def _assemble_kb_and_board_brief(
     *,
     refresh_prescriptions: bool = False,
     allow_rx_llm: bool = False,
+    viewer_role: str = "BUYER",
 ) -> tuple[str, dict[str, Any]]:
     """Assemble the daily briefing strictly from the 4-Layer Knowledge Vault + Today's Instantaneous Board State."""
     con = reg.con
+    is_admin = str(viewer_role or "").strip().upper() == "ADMIN"
     ensure_knowledge_vault_initialized(con)
 
     sid = str(site_obj["site_id"])
@@ -180,11 +195,12 @@ def _assemble_kb_and_board_brief(
         LIMIT 8
         """
     ).fetchall()
+    is_admin_viewer = str(viewer_role or "").strip().upper() == "ADMIN"
     posterior_lines = []
     for r in l2_rows:
         mean_pct = round(float(r["alpha_post"]) / (float(r["alpha_post"]) + float(r["beta_post"])) * 100.0, 1)
-        cps_s = f" · 实收单均 CPS ${float(r['realized_cps_usd']):.2f}" if r["realized_cps_usd"] is not None else ""
-        poas_s = f" · 现金毛利回报比 POAS {float(r['cash_poas_ratio']):.2f}x" if r["cash_poas_ratio"] is not None else ""
+        cps_s = f" · 实收单均成本 ${float(r['realized_cps_usd']):.2f}" if r["realized_cps_usd"] is not None else ""
+        poas_s = f" · 现金毛利回报比 POAS {float(r['cash_poas_ratio']):.2f}x" if (is_admin_viewer and r["cash_poas_ratio"] is not None) else ""
         posterior_lines.append(
             f"- [{r['country_code']}] 骨架『{r['hook_tag']} + {r['selling_point_tag']}』：结案权重 {float(r['settled_runs_n']):g} 组 · 后验胜率 {mean_pct}%{cps_s}{poas_s}（长寿热度 +{float(r['adlib_longevity_boost']):.2f} / 客服原声 +{float(r['voc_demand_boost']):.2f}）"
         )
@@ -256,12 +272,13 @@ def _assemble_kb_and_board_brief(
         except ValueError:
             pass
 
+    be_lbl = "保本单均线" if is_admin else "单均成本预警线"
     brief_md = f"""### 一、本站今日瞬时盘面状态（非历史滚动汇总）
 - 站点：{site_name}（{sid}） | 主责投手：{buyer_name}（短码：{buyer_code}，日期后缀：{mmdd}）
 - 对客品牌：{brand} | Meta 过审安全域名：{domain} | 斗篷防审：{'已开启（强制仅移动设备 + 关死进阶赋能型创意网站精选防爬白页）' if has_cloak else '常规'}
 - 今日站点单日总预算硬上限：${site_cap:.2f}/天 | 次级市场（PR）副仓上限：${sec_cap:.2f}/天 | 默认年龄段：{age_range}
 - 本站生效真实促销：{promos_desc}
-- 市场财务标尺：美区（US）保本单均线 ${be_us:.2f}（目标锚点 ${target_us:.2f}，阶段一止损体检线 ${float(us_rule.get('stage1_spend_usd') or 22.0):.0f}）；波多黎各（PR）保本单均线 ${be_pr:.2f}（阶段一体检线 ${float(pr_rule.get('stage1_spend_usd') or 15.0):.0f}）
+- 市场成本标尺：美区（US）{be_lbl} ${be_us:.2f}（控本目标 ${target_us:.2f}，阶段一止损体检线 ${float(us_rule.get('stage1_spend_usd') or 22.0):.0f}）；波多黎各（PR）{be_lbl} ${be_pr:.2f}（阶段一体检线 ${float(pr_rule.get('stage1_spend_usd') or 15.0):.0f}）
 - 当前盘面赢家与槽位：是否有已验证网站赢家={'是' if det_bp.get('has_proven_winner') else '否（主力 CBO 必须锁 $0）'} | 保护期已占槽位 {det_bp.get('occupied_abo_slots', 0)}/{det_bp.get('max_abo_slots', 3)} 组 | 今日空闲可建美区测试槽位：{freed_slots} 组
 - 此刻在跑计划状态：
 {chr(10).join(live_lines) if live_lines else '- 当前盘面 0 在跑测试组，从干净槽位新建起跑。'}
@@ -643,7 +660,7 @@ def _enforce_hard_budget_cage(
         "per_us_adset_budget_usd": per_us_bgt,
         "us_new_adsets_cnt": len(us_rows),
         "pr_adsets_cnt": len(pr_rows),
-        "campaigns_total_cnt": (1 if main_cbo > 0 else 0) + (1 if us_rows else 0) + (1 if pr_rows else 0),
+        "campaigns_total_cnt": (1 if main_cbo > 0 else 0) + int(det_bp.get("occupied_abo_slots") or 0) + len(us_rows) + (1 if pr_rows else 0),
         "headline_summary_cn": str(raw_plan.get("headline_summary_cn") or f"今日推荐总预算 ${rec_total:g} / 上限 ${site_cap:g}"),
         "dual_layer_rationale_cn": str(raw_plan.get("dual_layer_rationale_cn") or ""),
         "adset_rows": clean_rows,
@@ -659,6 +676,7 @@ def generate_ai_site_battle_plan(
     *,
     det_bp: dict[str, Any] | None = None,
     force: bool = False,
+    viewer_role: str = "BUYER",
 ) -> dict[str, Any]:
     """Generate (or return signature-fresh cached) Knowledge-Vault-driven AI Battle Plan for `site_id`."""
     reg = DynamicRegistry(con)
@@ -698,6 +716,7 @@ def generate_ai_site_battle_plan(
         det_bp,
         refresh_prescriptions=force,
         allow_rx_llm=bool(st["active"]),
+        viewer_role=viewer_role,
     )
 
     ai_raw: dict[str, Any] | None = None
@@ -705,25 +724,25 @@ def generate_ai_site_battle_plan(
     model_used = "local-4layer-kb"
 
     if st["active"]:
-        user_prompt = f"""请研读以下《{ctx['site_display_name']} 四层混合知识库结晶与今日瞬时盘面简报》，独立推演今日该站点的预算分配、系列/广告组排布、每组绑定的 80/20 防撞处方执行令，以及针对该站与该投手的 Meta 后台四步填表排雷指引：
+        user_prompt = f"""请研读以下《{ctx['site_display_name']} 实盘状态与今日作战简报》，独立推演今日该站点的预算分配、ABO/CBO 广告组排布、每组绑定的防撞处方执行令，以及 Meta 后台四步填表指引：
 
 {brief_md}
 
-请严格返回以下 JSON 结构（金额必须由你独立推算，总和严禁超上限 ${ctx['site_cap']:.0f}；所有中文面向完全零基础的新手投手，严禁出现 ABO/CBO/POAS/CPS/CPQI/探针/副仓/物理拆分/拍板/锁死/跨站三必改/【】套（）等专业黑话与算式）：
+请严格返回以下 JSON 结构（金额必须由你独立推算，总和严禁超站点日上限 ${ctx['site_cap']:.0f}；面向一线投手展示，正常使用 ABO/CBO/UTC-8 等日常投放词，严禁提及进货成本/COGS/POAS/CPQI 或内部数据库字段名）：
 {{
-  "headline_summary_cn": "一句大白话总结今日新建几组（严格 <=24 字，不写算式）",
-  "dual_layer_rationale_cn": "用大白话写 2 条极简说明（总字数 <=80 字）：1. 为什么这样分预算；2. 新图跑满 2 天前别乱动。",
+  "headline_summary_cn": "一句直白中文总结今日新建与保留几组（严格 <=24 字，不写算式）",
+  "dual_layer_rationale_cn": "用直白实战中文写 2 条核心说明（总字数 <=80 字）：1. 今日预算分仓依据；2. 新测图跑满 48 小时保护提醒。",
   "main_cbo_usd": 0,
   "adset_rows": [
     {{
       "prescription_id": "原样填入第五节对应的 rx_... 处方单编号",
-      "series_and_budget_type": "新建广告组 · 按组设日预算",
+      "series_and_budget_type": "新建 ABO 广告组 · 独立预算",
       "adset_standard_name": "标准广告组名称",
       "daily_budget_usd": "数字类型单组日预算",
       "country_code": "US 或 PR",
       "target_geo_cn": "美国 · 仅手机端 · 30-65+（或 波多黎各）",
-      "creative_and_probe_cn": "钩子 × 卖点（<=14字，不写探针/编号）",
-      "visual_and_copy_mandate_cn": "极简画面提示（<=20字，大白话，严禁出现括号和口号）"
+      "creative_and_probe_cn": "钩子 × 卖点（<=14字）",
+      "visual_and_copy_mandate_cn": "精简画面与文案提示（<=20字，严禁域名与分期词）"
     }}
   ],
   "meta_setup_steps": [
@@ -731,25 +750,25 @@ def generate_ai_site_battle_plan(
       "step_no": "①",
       "title_cn": "第 1 步：建广告系列",
       "sub_badge_cn": "一句话核心提醒（<=16字）",
-      "body_cn": "用 Facebook 简体中文后台原词写明怎么勾选（<=45字，不写黑话）"
+      "body_cn": "用 Facebook 简体中文后台原词写明怎么勾选（<=45字）"
     }},
     {{
       "step_no": "②",
       "title_cn": "第 2 步：设转化和启动时间",
       "sub_badge_cn": "写明单组日预算（<=18字）",
-      "body_cn": "写明网站购物事件与 04:00 排期要求（<=45字）"
+      "body_cn": "写明网站购物事件与 04:00 UTC-8 排期要求（<=45字）"
     }},
     {{
       "step_no": "③",
-      "title_cn": "广告组层受众与手动版位锁死",
+      "title_cn": "广告组层受众与手动版位设定",
       "sub_badge_cn": "『切换到原始受众选项』与『手动版位』",
-      "body_cn": "写明地区、年龄硬边界与仅移动设备 FB/IG 版位要求"
+      "body_cn": "写明地区、年龄边界与仅移动设备 FB/IG 版位要求"
     }},
     {{
       "step_no": "④",
-      "title_cn": "广告层三槽位与斗篷/探针防穿帮",
-      "sub_badge_cn": "关死『进阶赋能型创意』与『多广告主广告』",
-      "body_cn": "写明『单图片或视频』、『去逛逛』、关死网站精选防爬白页，以及完整 ?cr=Cxxxx 贴入『网站网址 (Website URL)』且『网址参数 (URL parameters)』留空"
+      "title_cn": "广告层三槽位与专属追踪链接防错",
+      "sub_badge_cn": "关闭『进阶赋能型创意』与『多广告主广告』",
+      "body_cn": "写明『单图片或视频』、『去逛逛』、关闭网站精选，以及完整 ?cr=Cxxxx 贴入『网站网址 (Website URL)』且『网址参数 (URL parameters)』留空"
     }}
   ]
 }}"""
@@ -816,6 +835,8 @@ def generate_ai_site_battle_plan(
 def overlay_cached_ai_plan_onto_blueprint(
     reg: DynamicRegistry,
     bp: dict[str, Any],
+    *,
+    viewer_role: str = "BUYER",
 ) -> dict[str, Any]:
     """Overlay persisted Knowledge-Vault AI Battle Plan (if signature-fresh) onto `bp`, or attach KB deterministic preview."""
     con = reg.con
@@ -872,7 +893,12 @@ def overlay_cached_ai_plan_onto_blueprint(
             bp["new_test_campaigns_to_create"] = int(plan_obj["us_new_adsets_cnt"])
             bp["new_ads_to_create"] = int(plan_obj["us_new_adsets_cnt"]) + int(plan_obj.get("pr_adsets_cnt") or 0)
         bp["pr_campaigns_cnt"] = 1 if pr_bgt > 0 else 0
-        bp["campaigns_total_cnt"] = int(plan_obj.get("campaigns_total_cnt") or bp.get("campaigns_total_cnt") or 0)
+        bp["campaigns_total_cnt"] = (
+            int(bp.get("winner_campaigns_cnt") or (1 if main_cbo > 0 else 0))
+            + int(bp.get("occupied_abo_slots") or 0)
+            + int(bp.get("new_test_campaigns_to_create") or 0)
+            + int(bp.get("pr_campaigns_cnt") or 0)
+        )
         if is_live_ai:
             if plan_obj.get("headline_summary_cn"):
                 bp["structure_mode_cn"] = plan_obj["headline_summary_cn"]
@@ -921,7 +947,11 @@ def overlay_cached_ai_plan_onto_blueprint(
     bp["buckets"] = [
         {
             "bucket": "PRIMARY_US_CBO",
-            "label": "1. 主力赢家池系列（仅放 POAS >= 1.0x 或跑赢预警线的验证赢家）",
+            "label": (
+                "1. 主力赢家池系列（仅放 POAS >= 1.0x 或跑赢预警线的验证赢家）"
+                if str(viewer_role or "").strip().upper() == "ADMIN"
+                else "1. 主力赢家池系列（仅放稳定跑赢预警线的验证赢家）"
+            ),
             "current_usd": 0,
             "recommended_usd": bp["main_cbo_70pct_usd"],
             "rule_note": "有达标网站赢家时稳产扩量（单次<=20%）；无赢家时严格锁 $0 不空开 CBO",

@@ -100,7 +100,7 @@ def test_2_rbac_403_isolation_and_mn_handover_history(test_env):
     lj_me = lj.get("/api/auth/me").json()["user"]
     assert set(lj_me["allowed_site_ids"]) == {"s0006", "s0009"}
 
-    r_ord = lj.post(
+    r_ord = admin.post(
         "/api/orders/ingest",
         json={
             "order_id": "ORD_AFTER_HANDOVER_1",
@@ -405,7 +405,7 @@ def test_7_intraday_isolation_14d_stitch_calibration_and_dynamic_remix(test_env)
     ).json()["results"][0]
     assert v_res["device_tier_inferred"] == "TIER_1_FLAGSHIP"
 
-    o_stitch = mg.post(
+    o_stitch = admin.post(
         "/api/orders/ingest",
         json={
             "order_id": "ORD_ORPHAN_STITCH_1",

@@ -250,9 +250,21 @@ def list_personal_memories(
     return out
 
 
+_NOISY_AUTO_MEM_RE = re.compile(r"(?:待办(?:落实|兑现)率\s*0(?:\.0)?%|实付\s*0\s*单|0\s*成交教训|空烧未止损)", re.IGNORECASE)
+
+
 def build_personal_memory_prompt_block(con: sqlite3.Connection, user_id: str, limit: int = 8) -> tuple[str, list[int]]:
-    """Retrieve active personal memories in clean natural Chinese (zero `#M01` or `AUTO_SQL` internal tokens)."""
-    mems = list_personal_memories(con, user_id, active_only=True, limit=limit)
+    """Retrieve active personal memories in clean natural Chinese, filtering stale AUTO_SQL shaming noise."""
+    raw_mems = list_personal_memories(con, user_id, active_only=True, limit=max(limit * 2, 16))
+    mems: list[dict[str, Any]] = []
+    for m in raw_mems:
+        src = str(m.get("source_type") or "").upper()
+        blob = f"{m.get('title_cn') or ''} {m.get('content_cn') or ''}"
+        if src.startswith("AUTO_") and _NOISY_AUTO_MEM_RE.search(blob):
+            continue
+        mems.append(m)
+        if len(mems) >= limit:
+            break
     if not mems:
         return "（该投手暂无已沉淀的长期个人习惯记录）", []
     lines = ["【该投手已沉淀的个人实操习惯与突破目标（请结合这些习惯给出针对性建议，严禁在回复中暴露内部编号）】："]

@@ -252,7 +252,7 @@ def test_3_legacy_unbound_80_20_isolation_three_uses_three_blocks(iso_env):
 
     # Also ingest 1 `LEGACY_UNBOUND` paid order + 1 `LEGACY_UNBOUND` declined order (`三用 #3`),
     # plus 1 genuine `BOUND_VERIFIED` creative with 85.0% visit rate (`85 / 100`) to test funnel average isolation!
-    assert gh.post(
+    assert admin.post(
         "/api/orders/ingest",
         json={
             "order_id": "ORD_LEG_PAID_1",
@@ -265,7 +265,7 @@ def test_3_legacy_unbound_80_20_isolation_three_uses_three_blocks(iso_env):
             "items": [{"sku": "RT40", "qty": 2, "price": 180.0}],
         },
     ).status_code == 200
-    assert gh.post(
+    assert admin.post(
         "/api/orders/ingest",
         json={
             "order_id": "ORD_LEG_FAIL_1",
@@ -481,6 +481,8 @@ def test_4_stale_stopped_campaign_archiving_reconcile_helper_and_llm_guardrails(
             assert "is_operable" in ad_rec
             assert "attribution_mode" in ad_rec
 
+        from app.ai.prompt_guardrails import GUARD_OPERABILITY_AND_48H_CN, build_role_finance_guard
+
         sys_p, _ = _build_strategist_prompts(
             role="BUYER",
             personal_mem_block="",
@@ -489,8 +491,20 @@ def test_4_stale_stopped_campaign_archiving_reconcile_helper_and_llm_guardrails(
             question="帮我看看哪些计划要关停",
             preset_key=None,
         )
-        assert "【铁律 1 — 严禁对不可操作死户下达操作指令】" in sys_p
-        assert "【铁律 2 — 严禁对 legacy_unbound 老站数据妄下转化死刑】" in sys_p
-        assert LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN in sys_p
+        assert "死户防鞭尸" in sys_p
+        assert "老站防误杀" in sys_p
+        assert GUARD_OPERABILITY_AND_48H_CN in sys_p
+        assert build_role_finance_guard("BUYER") in sys_p
+
+        sys_admin, _ = _build_strategist_prompts(
+            role="ADMIN",
+            personal_mem_block="",
+            domain_rule_block="",
+            mounted_ctx=m_ctx,
+            question="帮我看全盘毛利",
+            preset_key=None,
+        )
+        assert build_role_finance_guard("ADMIN") in sys_admin
+        assert "严禁在任何文字或表格中提及工厂进货成本" not in sys_admin
     finally:
         con.close()

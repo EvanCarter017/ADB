@@ -210,7 +210,7 @@ def test_3_buyer_workbench_sanitized_ad_accounts_and_stop_loss_account_id(env_00
     )
     up = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL", "ad_account_id": "FS_S0008_02"},
+        data={"site_id": "s0008", "snapshot_kind": "DAILY_CANONICAL", "ad_account_id": "FS_S0008_02", "allow_incomplete_columns": "1"},
         files={"file": ("s0008_a2.csv", csv_stop.encode("utf-8"), "text/csv")},
     )
     assert up.status_code == 200, up.text

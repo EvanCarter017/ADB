@@ -35,7 +35,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as cf_wait
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -1451,6 +1451,87 @@ def _save_deep_cache(con: sqlite3.Connection, kind: str, target_id: str, payload
     )
     if commit:
         con.commit()
+
+
+def prune_expired_adlib_cache_and_media(
+    settings: AppSettings,
+    con: sqlite3.Connection,
+    *,
+    ttl_days: int = 30,
+) -> dict[str, int]:
+    """Safe TTL pruner for `adlib_deep_cache` and orphaned `data/intel_media` files (`F-19`).
+
+    Strictly preserves:
+    - Any `ext_ad_id` / `intel_id` currently starred in `site_adlib_favorites`;
+    - Any media file still referenced by an unarchived `intel_creatives` row or under `seed/`.
+    """
+    eff_days = max(7, int(ttl_days or 30))
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=eff_days)
+    cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff_ts = cutoff_dt.timestamp()
+
+    starred_ext_ids = {
+        str(r["ext_ad_id"])
+        for r in con.execute(
+            "SELECT DISTINCT ext_ad_id FROM site_adlib_favorites WHERE starred = 1 AND COALESCE(ext_ad_id, '') != ''"
+        ).fetchall()
+    }
+    cache_deleted = 0
+    old_rows = con.execute(
+        "SELECT cache_key, target_id FROM adlib_deep_cache WHERE fetched_at < ?",
+        (cutoff_iso,),
+    ).fetchall()
+    del_keys = [str(r["cache_key"]) for r in old_rows if str(r["target_id"] or "") not in starred_ext_ids]
+    if del_keys:
+        for i in range(0, len(del_keys), 200):
+            chunk = del_keys[i : i + 200]
+            con.execute(f"DELETE FROM adlib_deep_cache WHERE cache_key IN ({','.join('?' * len(chunk))})", chunk)
+        con.commit()
+        cache_deleted = len(del_keys)
+
+    # Referenced relative media paths (all unarchived intel_creatives + all starred favorites)
+    keep_rel_paths: set[str] = set()
+    for r in con.execute(
+        """
+        SELECT image_path FROM intel_creatives WHERE COALESCE(archived, 0) = 0 AND COALESCE(image_path, '') != ''
+        UNION
+        SELECT ic.image_path
+        FROM site_adlib_favorites sf
+        JOIN intel_creatives ic ON ic.id = sf.intel_id
+        WHERE sf.starred = 1 AND COALESCE(ic.image_path, '') != ''
+        """
+    ).fetchall():
+        keep_rel_paths.add(str(r["image_path"]).replace("\\", "/").lstrip("/"))
+
+    media_deleted = 0
+    bytes_freed = 0
+    media_root = settings.intel_media_dir
+    if media_root.exists():
+        for p in list(media_root.rglob("*")):
+            if not p.is_file():
+                continue
+            try:
+                rel = str(p.relative_to(media_root)).replace("\\", "/")
+            except ValueError:
+                continue
+            if rel.startswith("seed/") or rel in keep_rel_paths:
+                continue
+            try:
+                st = p.stat()
+                if st.st_mtime < cutoff_ts:
+                    sz = st.st_size
+                    p.unlink(missing_ok=True)
+                    media_deleted += 1
+                    bytes_freed += sz
+            except OSError:
+                continue
+
+    return {
+        "cache_rows_pruned": cache_deleted,
+        "orphan_media_pruned": media_deleted,
+        "bytes_freed": bytes_freed,
+        "ttl_days": eff_days,
+    }
 
 
 # =========================================================================

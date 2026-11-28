@@ -35,8 +35,14 @@ from ..engines.margin_and_breakeven import dynamic_breakeven_cpa
 from ..settings import AppSettings
 from ..utils.tz_clock import is_legacy_plus8_timezone, pt_date_range, today_pt_str
 from .llm_router import LLMRouter, scrub_pii_payload
-from .memory_vault import build_personal_memory_prompt_block
-from .periodic_reporter import LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN, compute_commitment_fulfillment_stats
+from .memory_vault import build_domain_rules_prompt_block, build_personal_memory_prompt_block
+from .periodic_reporter import compute_commitment_fulfillment_stats
+from .prompt_guardrails import (
+    GUARD_EPISTEMIC_HONESTY_CN,
+    GUARD_OPERABILITY_AND_48H_CN,
+    GUARD_PLAIN_CHINESE_CN,
+    build_role_finance_guard,
+)
 
 
 def _assemble_7d_buyer_dossier(reg: DynamicRegistry, user_id: str, viewer_role: str = "BUYER") -> dict[str, Any]:
@@ -281,7 +287,7 @@ def _evaluate_five_dimensions_contextual(dossier: dict[str, Any], viewer_role: s
     deep_pct = float(vis.get("deep_browse_pct") or 0.0)
     probed_ads = [a for a in ads if a.get("landing_page_views") is not None]
     avg_visit_pct = (
-        round(sum(int(a["landing_page_views"] or 0) for a in probed_ads) * 100.0 / max(1, sum(int(a["link_clicks"] or 0) for a in probed_ads)), 1)
+        min(100.0, round(sum(int(a["landing_page_views"] or 0) for a in probed_ads) * 100.0 / max(1, sum(int(a["link_clicks"] or 0) for a in probed_ads)), 1))
         if probed_ads
         else 78.0
     )
@@ -434,30 +440,36 @@ def evaluate_buyer_growth_contextual(
 
     router = LLMRouter(settings)
     if router.public_status()["active"]:
-        prompt = (
-            "你是跨境广告带教老师，面对的是完全零基础的新手投手。请全程用大白话（严禁出现 `is_operable`、`LEGACY_UNBOUND`、`BOUND_VERIFIED`、`CPQI`、`POAS`、`ABO`、`CBO`、`探针`、`UTC-8`、股市词或一长串 18 位广告 ID），"
-            "基于以下近 7 天真实实盘数据，对 5 个维度打分并输出极简总结与详细说明（若已有站内实付订单但广告花费为 $0，说明还没上传报表，提醒按时导表即可，严禁写单均成本 $0.00）。\n"
-            f"{LLM_OPERABILITY_AND_LEGACY_GUARDRAILS_CN}\n\n"
-            f"{dossier['memory_block']}\n"
-            f"实盘数据 JSON: {json.dumps(scrub_pii_payload({k: v for k, v in dossier.items() if k != 'memory_block'}), ensure_ascii=False)[:6000]}\n"
-            f"基准初评: {json.dumps([{'dimension_key': d['dimension_key'], 'label_cn': d['label_cn'], 'score': d['score']} for d in dims], ensure_ascii=False)}\n"
-            "请返回严格 JSON: {\"dimensions\": [{\"dimension_key\":..., \"score\": 0-100, "
-            "\"short_summary_cn\": \"1句极简大白话说明好在哪或差在哪（严格<=18字，不堆数字和缩写）\", "
-            "\"short_action_cn\": \"1句极简大白话说明天第一步干啥（严格<=18字）\", "
-            "\"why_high_analysis\": \"简明原因（<=60字）\", \"why_low_analysis\": \"简明问题（<=60字）\", "
-            "\"actionable_next_steps\": [\"步骤1（<=36字）\", \"步骤2（<=36字）\"]}]}"
+        domain_rule_block = build_domain_rules_prompt_block(con, limit=8)
+        coach_sys = (
+            "你是并肩作战的资深多肽投流复盘搭档，正在帮一线实操投手梳理近 7 天最值得保持的优势动作和最能省钱多出首单的改进抓手。\n\n"
+            f"{GUARD_PLAIN_CHINESE_CN}\n\n"
+            f"{build_role_finance_guard(viewer_role)}\n\n"
+            f"{GUARD_OPERABILITY_AND_48H_CN}\n\n"
+            f"{GUARD_EPISTEMIC_HONESTY_CN}\n\n"
+            "【搭档沟通原则】：\n"
+            "- 尊重专业一线投手：自然使用 `ABO`、`CBO`、`UTC-8`、点击率、进站率等日常投放词，严禁居高临下说教，严禁在任何中文点评里输出分数（如 `X分` / `0-100`）或等级字母。\n"
+            "- 若有站内首单实付但花费为 `$0`，温和提示上传对应账户最新 CSV 即可，严禁写出单均成本 `$0.00`。\n\n"
+            f"{domain_rule_block}"
         )
-        ai_res = router.generate_json(prompt, use_pro=True, reasoning_effort="low")
+        prompt = (
+            f"{dossier['memory_block']}\n"
+            f"近 7 天实盘数据（仅计首单实付）：{json.dumps(scrub_pii_payload({k: v for k, v in dossier.items() if k != 'memory_block'}), ensure_ascii=False)[:6000]}\n"
+            f"待撰写点评的 5 个维度键：{json.dumps([{'dimension_key': d['dimension_key'], 'label_cn': d['label_cn']} for d in dims], ensure_ascii=False)}\n"
+            "请返回严格 JSON（不要在文本里提任何打分或等级，数字进度由后端固定算法维持）：\n"
+            '{"dimensions": [{"dimension_key": "...", '
+            '"short_summary_cn": "1句干练实战中文点明优势或卡点（<=20字）", '
+            '"short_action_cn": "1句明确可执行动作（<=20字）", '
+            '"why_high_analysis": "做对了什么（<=60字）", '
+            '"why_low_analysis": "可优化的实操卡点（<=60字）", '
+            '"actionable_next_steps": ["下一步动作1（<=36字）", "下一步动作2（<=36字）"]}]}'
+        )
+        ai_res = router.generate_json(prompt, system_prompt=coach_sys, use_pro=False, reasoning_effort="low")
         if ai_res and isinstance(ai_res.get("dimensions"), list):
             by_k = {x.get("dimension_key"): x for x in ai_res["dimensions"] if isinstance(x, dict) and x.get("dimension_key")}
             for d in dims:
                 upd = by_k.get(d["dimension_key"])
                 if upd:
-                    if upd.get("score") is not None:
-                        try:
-                            d["score"] = round(max(0.0, min(100.0, float(upd["score"]))), 1)
-                        except (TypeError, ValueError):
-                            pass
                     if upd.get("short_summary_cn"):
                         d["short_summary_cn"] = str(upd["short_summary_cn"]).strip()[:24]
                     if upd.get("short_action_cn"):

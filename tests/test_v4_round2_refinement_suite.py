@@ -527,7 +527,7 @@ def test_r2_universal_meta_csv_adset_campaign_and_tchinese_exports(r2_app):
     ).encode("utf-8")
     r1 = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "ad_account_id": acc_id, "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": acc_id, "snapshot_kind": "DAILY_CANONICAL", "allow_incomplete_columns": "1"},
         files={"file": ("ZHT11231706-Ad-sets-v1.csv", adset_csv_v1, "text/csv")},
     )
     assert r1.status_code == 200, r1.text
@@ -540,7 +540,7 @@ def test_r2_universal_meta_csv_adset_campaign_and_tchinese_exports(r2_app):
     ).encode("utf-8")
     r2 = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "ad_account_id": acc_id, "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": acc_id, "snapshot_kind": "DAILY_CANONICAL", "allow_incomplete_columns": "1"},
         files={"file": ("ZHT11231706-Ad-sets-full.csv", adset_csv_v2, "text/csv")},
     )
     assert r2.status_code == 200, r2.text
@@ -566,7 +566,7 @@ def test_r2_universal_meta_csv_adset_campaign_and_tchinese_exports(r2_app):
     ).encode("utf-8-sig")
     r3 = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "ad_account_id": acc_id, "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": acc_id, "snapshot_kind": "DAILY_CANONICAL", "allow_incomplete_columns": "1"},
         files={"file": ("tc_ads.csv", tc_csv, "text/csv")},
     )
     assert r3.status_code == 200, r3.text
@@ -603,7 +603,7 @@ def test_r2_active_zero_spend_abo_slots_and_budget_single_source_of_truth(r2_app
     ).encode("utf-8")
     up = mg.post(
         "/api/csv/upload",
-        data={"site_id": "s0010", "ad_account_id": acc_id, "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0010", "ad_account_id": acc_id, "snapshot_kind": "DAILY_CANONICAL", "allow_incomplete_columns": "1"},
         files={"file": ("mg_live.csv", csv_live, "text/csv")},
     )
     assert up.status_code == 200, up.text

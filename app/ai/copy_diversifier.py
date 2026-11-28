@@ -467,32 +467,73 @@ def build_anti_homogenization_prompt_block(
                 f"5. 本站真实在售货盘参考（仅优先写图片里实际展示的 SKU；若图上无具体型号，可从以下真实在售品中按落地页匹配挑选，严禁编造不存在的赠品或价格）：{sku_lines}"
             )
 
-    # Inject cross-site + same-site + previous-self negative memory
+    # Inject concise cross-site + same-site + previous-self negative opener memory (trimmed to prevent context bloat)
     neg_lines: list[str] = []
     prev_self = mem.get("previous_self") or []
     if prev_self:
-        neg_lines.append("【本素材上一版已生成文案（本次重生成严禁复写、严禁仅换几个同义词）】：")
-        for it in prev_self[:4]:
-            neg_lines.append(f"   - [旧版] 标题: {it.get('headline', '')} | 首句: {it.get('opener', '')}")
+        neg_lines.append("【本素材上一版已用标题/开头（重生成严禁复写）】：")
+        for it in prev_self[:3]:
+            neg_lines.append(f"   - [旧版] 标题: {str(it.get('headline', ''))[:48]} | 开头: {' '.join(str(it.get('opener', '')).split()[:8])}")
 
     same_items = mem.get("same_site") or []
     if same_items:
-        neg_lines.append("【本站近期其他素材已用标题与首句（严禁撞头、严禁沿用相同句型）】：")
-        for it in same_items[:10]:
-            neg_lines.append(f"   - [{it.get('source_id', '')}] 标题: {it.get('headline', '')} | 首句: {it.get('opener', '')}")
+        neg_lines.append("【本站近期已用开头（严禁撞句）】：")
+        for it in same_items[:5]:
+            neg_lines.append(f"   - 标题: {str(it.get('headline', ''))[:44]} | 开头: {' '.join(str(it.get('opener', '')).split()[:8])}")
 
     cross_items = mem.get("cross_site") or []
     if cross_items:
-        neg_lines.append("【兄弟站近期已用标题与首句（跨站防同质化，严禁出现高度相似表达）】：")
-        for it in cross_items[:10]:
-            neg_lines.append(f"   - [{it.get('site_id', '')}/{it.get('source_id', '')}] 标题: {it.get('headline', '')} | 首句: {it.get('opener', '')}")
+        neg_lines.append("【兄弟站近期已用开头（跨站避重）】：")
+        for it in cross_items[:5]:
+            neg_lines.append(f"   - 标题: {str(it.get('headline', ''))[:44]} | 开头: {' '.join(str(it.get('opener', '')).split()[:8])}")
 
     if neg_lines:
-        lines.append("6. 【全盘跨站反重复禁撞清单（最高警戒）】：")
+        lines.append("6. 【跨站反重复避重指纹（最高警戒）】：")
         lines.extend(neg_lines)
-        lines.append("   -> 铁律：新生成的 3 套文案中，每一套的首句前 10 个词、核心标题结构和段落骨架都必须与上述清单以及彼此之间明显不同！")
+        lines.append("   -> 铁律：新生成的 3 套文案中，每一套的首句前 8 个词、核心标题结构和段落骨架都必须与上述指纹及彼此明显不同！")
 
     return "\n".join(lines)
+
+
+def build_lightweight_opener_fingerprint_block(
+    con: sqlite3.Connection,
+    site_id: str,
+    *,
+    lang_tag: str = "英文",
+    max_items: int = 6,
+) -> str:
+    """Ultra-compact (~250 chars) recent-14d opener fingerprint block for recommender & reuse advisor."""
+    try:
+        mem = collect_recent_copy_memory(con, site_id=site_id)
+    except sqlite3.Error:
+        return ""
+    openers: list[str] = []
+    seen: set[str] = set()
+    for bucket in (mem.get("same_site") or [], mem.get("cross_site") or []):
+        for it in bucket:
+            raw_op = str(it.get("opener") or it.get("headline") or "").strip()
+            if not raw_op:
+                continue
+            words = raw_op.split()[:8]
+            fp = " ".join(words).strip(" ,.;:!?\"'")
+            key = fp.lower()
+            if fp and len(fp) >= 8 and key not in seen:
+                seen.add(key)
+                openers.append(f'"{fp}..."')
+                if len(openers) >= max_items:
+                    break
+        if len(openers) >= max_items:
+            break
+    if not openers:
+        return ""
+    is_es = "西" in str(lang_tag or "") or str(lang_tag or "").strip().upper() == "ES"
+    cliches = (CLICHE_BAN_ES if is_es else CLICHE_BAN_EN)[:4]
+    fp_str = " | ".join(f"{i}. {op}" for i, op in enumerate(openers, 1))
+    cl_str = " / ".join(f'"{c}"' for c in cliches)
+    return (
+        f"【近 14 天已用开头句避重指纹（新文案首句严禁与以下句式雷同）】：{fp_str}\n"
+        f"【禁用陈词】：{cl_str}"
+    )
 
 
 # ---- 6. Post-Generation Lexical Overlap & Cliché Audit ----
@@ -628,12 +669,19 @@ def build_targeted_dedup_rewrite_prompt(
         ensure_ascii=False,
     )
     trio_codes = ", ".join(f"{a['style_code']}({a['style_badge']})" for a in selected_trio[:3])
+    compact_orig = str(original_prompt or "")
+    if len(compact_orig) > 1400:
+        compact_orig = (
+            compact_orig[:650].rstrip()
+            + "\n...（中段示例已压缩，务必严格保留以下输出约束与 JSON 结构）...\n"
+            + compact_orig[-550:].lstrip()
+        )
     return (
-        f"{original_prompt}\n\n"
-        f"【紧急纠偏重写要求（你刚才的初稿发生同质化撞句，必须彻底重写）】：\n"
+        f"{compact_orig}\n\n"
+        f"【紧急纠偏重写要求（初稿发生撞句，请彻底换开头与句型重写）】：\n"
         f"初稿问题：\n{issues_txt}\n"
         f"刚才的初稿摘要（严禁再沿用这些开头和标题）：{prev_json}\n"
-        f"请严格使用视角 [{trio_codes}] 重新撰写 3 套完全不同开头、不同句型、不同标题切入点的全新高质量文案，并保持原有严格 JSON 格式输出。"
+        f"请严格使用视角 [{trio_codes}] 重新撰写 3 套完全不同开头、不同句型、不同标题切入点的全新合规文案，并保持原有严格 JSON 格式输出。"
     )
 
 

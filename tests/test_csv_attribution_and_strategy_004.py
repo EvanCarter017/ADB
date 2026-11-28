@@ -74,7 +74,7 @@ def test_1_blank_result_indicator_zero_fake_purchases_and_nan_inf_guard(env_004)
     assert gh.post("/api/ad-accounts/FS_004_01/status", json={"site_id": "s0008", "account_status": "ACTIVE"}).status_code == 200
     resp = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "ad_account_id": "FS_004_01", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_004_01", "snapshot_kind": "DAILY_CANONICAL", "allow_incomplete_columns": "1"},
         files={"file": ("traffic_blank_ind.csv", csv_blank_ind.encode("utf-8-sig"), "text/csv")},
     )
     assert resp.status_code == 200, resp.text
@@ -200,7 +200,7 @@ def test_2_reactivated_ad_latest_status_adset_hierarchy_and_account_isolation(en
     )
     r_as = gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "ad_account_id": "GH_ACC_A", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "GH_ACC_A", "snapshot_kind": "DAILY_CANONICAL", "allow_incomplete_columns": "1"},
         files={"file": ("GH_ACC_A_adsets.csv", adset_csv.encode("utf-8"), "text/csv")},
     )
     assert r_as.status_code == 200, r_as.text
@@ -377,7 +377,7 @@ def test_3_empty_fingerprint_guard_anon_hash_timestamp_norm_and_unpaid_enums(env
         assert roi["unpaid_checkout_usd"] == 456.0
 
         be = dynamic_breakeven_cpa(reg, "US", "s0008")
-        assert be["sample_paid_orders_30d"] == 1  # `STORE_REPEAT` included!
+        assert be["sample_paid_orders_30d"] == 0  # `STORE_REPEAT` excluded (`STORE_1ST` first-order only per Phase 2A!)
     finally:
         con.close()
 
@@ -427,7 +427,7 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
     )
     assert gh.post(
         "/api/csv/upload",
-        data={"site_id": "s0008", "ad_account_id": "FS_004_04", "snapshot_kind": "DAILY_CANONICAL"},
+        data={"site_id": "s0008", "ad_account_id": "FS_004_04", "snapshot_kind": "DAILY_CANONICAL", "allow_incomplete_columns": "1"},
         files={"file": ("msg_3usd.csv", msg_csv.encode("utf-8"), "text/csv")},
     ).status_code == 200
 
@@ -451,17 +451,30 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
     assert bp_8["recommended_total_usd"] == 0.0
 
     # Verify `net_poas`, 48h `UTC-8` launch-day protection, and `>=72h` exit out of `SETTLING_72H`
+    from datetime import timedelta as _td
+    from app.utils.tz_clock import to_settlement_date_pt as _to_pt
+
+    ref_now = datetime.now(timezone.utc).replace(microsecond=0)
+    c431_iso = (ref_now - _td(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    c432_iso = (ref_now - _td(hours=96)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    c433_iso = (ref_now - _td(hours=130)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ord_432_iso = (ref_now - _td(hours=72)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    wa_433_iso = (ref_now - _td(hours=125)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    d0 = _to_pt(c431_iso)
+    d1 = _to_pt((ref_now - _td(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    d4 = _to_pt(c432_iso)
+    d5 = _to_pt(c433_iso)
+
     con = connect_db(app.state.settings.db_path)
     try:
         reg = DynamicRegistry(con)
-        ref_now = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
-        # 1) Launch-day creative created at 16:00 UTC (`08:00 UTC-8`) on `2026-11-22` with `first_spend_date = '2026-11-22'` -> `hours_elapsed == 2.0` (`hours_left_48h == 46`)
+        # 1) Launch-day creative created 2h ago with `first_spend_date = d0` -> `hours_elapsed == 2.0` (`hours_left_48h == 46`)
         # 2) Mature 96h creative (`s0008_C0432`) with `$140` spend and 1 paid order (`CPA $140 > breakeven`, `net_poas` exact) -> `COST_OVER_CAP_TRIM`
         # 3) Mature 130h creative (`s0008_C0433`) with `$80` spend, 0 paid orders, and an unclosed `$500` VIP WA lead -> `FALSIFIED_STOP` (past 120h)
         for cid, code, created_iso in (
-            ("s0008_C0431", "C0431", "2026-11-22T16:00:00Z"),
-            ("s0008_C0432", "C0432", "2026-11-18T18:00:00Z"),
-            ("s0008_C0433", "C0433", "2026-11-17T06:00:00Z"),
+            ("s0008_C0431", "C0431", c431_iso),
+            ("s0008_C0432", "C0432", c432_iso),
+            ("s0008_C0433", "C0433", c433_iso),
         ):
             con.execute(
                 """
@@ -478,9 +491,9 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
 
         verdict_csv = (
             "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Delivery,Ad set budget,Ad set budget type,Amount spent (USD),Impressions,Link clicks,Landing page views\n"
-            "2026-11-22,2026-11-22,Camp_Launch,ad_431,Ad_C0431,active,20,daily,20.00,500,15,14\n"
-            "2026-11-18,2026-11-22,Camp_Over,ad_432,Ad_C0432,active,25,daily,140.00,2800,70,62\n"
-            "2026-11-17,2026-11-22,Camp_StaleVIP,ad_433,Ad_C0433,active,25,daily,80.00,1900,45,40\n"
+            f"{d0},{d0},Camp_Launch,ad_431,Ad_C0431,active,20,daily,20.00,500,15,14\n"
+            f"{d4},{d0},Camp_Over,ad_432,Ad_C0432,active,25,daily,140.00,2800,70,62\n"
+            f"{d5},{d0},Camp_StaleVIP,ad_433,Ad_C0433,active,25,daily,80.00,1900,45,40\n"
         ).encode("utf-8")
         ingest_meta_csv_bytes(con, verdict_csv, site_id="s0008", filename="verdict.csv")
     finally:
@@ -497,7 +510,7 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
             "country_code": "US",
             "items": [{"sku": "RT40", "qty": 2, "price": 198.0}],
             "gross_paid_usd": 396.0,
-            "created_at_gmt": "2026-11-19T12:00:00Z",
+            "created_at_gmt": ord_432_iso,
         },
     ).json()
     expected_profit_432 = ord_432["acct_net_profit_usd"]
@@ -509,14 +522,14 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
             "store_cr_code": "C0433",
             "is_qualified_wholesale": True,
             "estimated_order_usd": 500.0,
-            "created_at_gmt": "2026-11-17T12:00:00Z",
+            "created_at_gmt": wa_433_iso,
         },
     )
 
     con = connect_db(app.state.settings.db_path)
     try:
         reg = DynamicRegistry(con)
-        war = build_horse_race_war_room(reg, site_ids=["s0008"], now_utc=datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc))
+        war = build_horse_race_war_room(reg, site_ids=["s0008"], now_utc=ref_now)
         by_id = {c["global_cr_id"]: c for c in war["all_scored_creatives"]}
 
         assert by_id["s0008_C0431"]["verdict_code"] == "PROTECTED_48H"
@@ -535,7 +548,7 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
     # checking the exact cent sum invariant across ALL sites at every stage!
     win1_csv = (
         "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Delivery,Ad set budget,Ad set budget type,Amount spent (USD),Impressions,Link clicks,Landing page views,Checkouts initiated,Purchases\n"
-        "2026-11-21,2026-11-22,Camp_Win1,ad_440,Ad_C0440,active,25,daily,50.00,1400,35,32,3,2\n"
+        f"{d1},{d0},Camp_Win1,ad_440,Ad_C0440,active,25,daily,50.00,1400,35,32,3,2\n"
     )
     assert gh.post(
         "/api/csv/upload",
@@ -558,7 +571,7 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
 
     win2_csv = (
         "Reporting starts,Reporting ends,Campaign name,Ad ID,Ad name,Delivery,Ad set budget,Ad set budget type,Amount spent (USD),Impressions,Link clicks,Landing page views,Checkouts initiated,Purchases\n"
-        "2026-11-21,2026-11-22,Camp_Win2,ad_441,Ad_C0441,active,25,daily,48.00,1300,34,31,3,2\n"
+        f"{d1},{d0},Camp_Win2,ad_441,Ad_C0441,active,25,daily,48.00,1300,34,31,3,2\n"
     )
     assert gh.post(
         "/api/csv/upload",
