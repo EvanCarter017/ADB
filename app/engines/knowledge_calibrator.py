@@ -525,7 +525,7 @@ def evaluate_creative_runs_for_knowledge_vault(
     cv_map: dict[str, dict[str, Any]] = {
         str(r["global_cr_id"]): dict(r)
         for r in con.execute(
-            "SELECT * FROM creatives_vault WHERE lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')"
+            "SELECT * FROM creatives_vault WHERE lifecycle_state NOT IN ('DRAFT', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')"
         ).fetchall()
     }
 
@@ -631,7 +631,47 @@ def evaluate_creative_runs_for_knowledge_vault(
             f_skus = []
         sku_tier = infer_sku_bundle_tier(f_skus, avg_aov, paid_n)
 
-        # ---- GATE 3: Early Account-Ban Censoring (`spend < stage1_spend_usd` & 0 conversions inside BANNED/DISABLED) ----
+        # ---- GATE 3: Early Account-Ban Censoring & P3-4 `COMPLIANCE_REJECTED` Capture ----
+        lc_upper = str(cv.get("lifecycle_state") or "").upper()
+        is_compliance_rejected = bool(
+            panel_sp <= 1.0
+            and paid_n == 0
+            and vso_n == 0
+            and (
+                all_in_banned_or_disabled
+                or lc_upper in ("HARD_BLOCKED", "REJECTED", "DISAPPROVED")
+            )
+        )
+        if is_compliance_rejected:
+            censored_early_ban_ids.append(cid)
+            norm_hk_rej = normalize_hook_tag(cv.get("hook_tag"), "价格优势")
+            norm_sp_rej = normalize_selling_point_tag(cv.get("selling_point_tag"), "纯度")
+            distilled_cases.append(
+                {
+                    "case_id": f"case_comp_rej_{cid}",
+                    "source_cr_id": cid,
+                    "site_id": cv.get("site_id"),
+                    "country_code": cc,
+                    "polarity": "COMPLIANCE_REJECTED",
+                    "hook_tag": norm_hk_rej,
+                    "selling_point_tag": norm_sp_rej,
+                    "camera_angle_tag": str(cv.get("camera_angle_tag") or "UNKNOWN"),
+                    "scene_carrier_tag": str(cv.get("scene_carrier_tag") or "UNKNOWN"),
+                    "cash_poas_ratio": None,
+                    "realized_cps_usd": None,
+                    "failure_stage": "COMPLIANCE_PRE_DELIVERY",
+                    "attribution_mode": attr_mode,
+                    "title_cn": f"极速拒登/封停合规负样本 ({cc} · 花费 ${panel_sp:.2f})",
+                    "lesson_summary_cn": f"该素材起量前花费 <= $1.00（${panel_sp:.2f}）即触发封停或合规拒登，已豁免后验胜率惩罚并记入合规避坑负样本库，后续严禁复用其文案与画面元素。",
+                    "copy_snippet": str(cv.get("primary_text") or "")[:160],
+                    "keyword_tokens_json": json.dumps(_tokenize_keywords(f"拒登 合规 {norm_hk_rej} {norm_sp_rej} {cv.get('primary_text')}"), ensure_ascii=False),
+                }
+            )
+            continue
+
+        if lc_upper == "HARD_BLOCKED":
+            continue
+
         if all_in_banned_or_disabled and panel_sp < stage1_spend and paid_n == 0 and vso_n == 0:
             censored_early_ban_ids.append(cid)
             continue
@@ -1149,12 +1189,81 @@ def refresh_live_boosts_on_posteriors(con: sqlite3.Connection) -> None:
     con.commit()
 
 
-def stage_weekly_knowledge_sync(con: sqlite3.Connection, *, now_utc: datetime | None = None) -> dict[str, Any]:
+def _distill_cases_with_fast_llm(
+    settings: Any | None,
+    cases: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """P3-4 Controlled Fast-LLM distillation for `POSITIVE_WINNER` / `NEGATIVE_PITFALL` / `COMPLIANCE_REJECTED` cases.
+
+    Gracefully falls back to deterministic Python templates when `settings` is absent or LLM is disabled/unconfigured.
+    """
+    if not settings or not cases:
+        return cases, False
+    try:
+        from ..ai.llm_router import LLMRouter
+
+        router = LLMRouter(settings)
+        if not router.public_status().get("active"):
+            return cases, False
+
+        subset = cases[:12]
+        brief = [
+            {
+                "case_id": c["case_id"],
+                "polarity": c["polarity"],
+                "country_code": c["country_code"],
+                "hook_tag": c["hook_tag"],
+                "selling_point_tag": c["selling_point_tag"],
+                "failure_stage": c["failure_stage"],
+                "cash_poas_ratio": c.get("cash_poas_ratio"),
+                "realized_cps_usd": c.get("realized_cps_usd"),
+                "fallback_lesson_cn": c["lesson_summary_cn"],
+                "copy_snippet": str(c.get("copy_snippet") or "")[:140],
+            }
+            for c in subset
+        ]
+        prompt = (
+            "请为以下已通过防污染门控的多肽投放正负案例提炼高信息密度经验，每条 1-2 句直白中文（<=65字）并给出 3-6 个检索词元。\n"
+            f"输入案例：{json.dumps(brief, ensure_ascii=False)}\n"
+            '严格输出 JSON：{"cases":[{"case_id":"...","lesson_summary_cn":"...","keywords":["词1","词2"]}]}'
+        )
+        llm_res = router.generate_fast_json(
+            prompt,
+            system_prompt="你是跨境多肽投放知识库蒸馏专家，仅输出精准 JSON，不编造输入中没有的数字。",
+        )
+        if not isinstance(llm_res, dict) or not isinstance(llm_res.get("cases"), list):
+            return cases, False
+        by_id = {str(x.get("case_id") or ""): x for x in llm_res["cases"] if isinstance(x, dict)}
+        enriched = False
+        for c in subset:
+            hit = by_id.get(c["case_id"])
+            if not hit:
+                continue
+            new_lesson = str(hit.get("lesson_summary_cn") or "").strip()
+            if len(new_lesson) >= 12:
+                c["lesson_summary_cn"] = new_lesson[:180]
+                enriched = True
+            kws = hit.get("keywords")
+            if isinstance(kws, list) and kws:
+                merged_toks = list(dict.fromkeys([str(k).strip() for k in kws if str(k).strip()] + json.loads(c.get("keyword_tokens_json") or "[]")))[:16]
+                c["keyword_tokens_json"] = json.dumps(merged_toks, ensure_ascii=False)
+        return cases, enriched
+    except Exception:
+        return cases, False
+
+
+def stage_weekly_knowledge_sync(
+    con: sqlite3.Connection,
+    *,
+    now_utc: datetime | None = None,
+    settings: Any | None = None,
+) -> dict[str, Any]:
     """Generate a Gate-4 `PENDING_APPROVAL` staging batch with readable Chinese diffs without mutating live posteriors."""
     ensure_knowledge_vault_initialized(con)
     reg = DynamicRegistry(con)
     prev_snap = _snapshot_current_knowledge_tables(con)
     eval_res = evaluate_creative_runs_for_knowledge_vault(reg, now_utc=now_utc)
+    eval_res["cases"], llm_distilled = _distill_cases_with_fast_llm(settings, eval_res["cases"])
 
     old_post_map = {p["slot_key"]: p for p in prev_snap["creative_slot_posteriors"]}
     slot_diffs_cn: list[dict[str, Any]] = []
@@ -1230,6 +1339,7 @@ def stage_weekly_knowledge_sync(con: sqlite3.Connection, *, now_utc: datetime | 
         "held_intraday_cnt": eval_res["held_intraday_cnt"],
         "excluded_legacy_zero_cnt": eval_res["excluded_legacy_zero_cnt"],
         "slot_diffs_cn": slot_diffs_cn,
+        "llm_distilled": llm_distilled,
         "distilled_cases_preview": eval_res["cases"][:20],
     }
 

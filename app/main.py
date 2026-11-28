@@ -137,6 +137,8 @@ from .engines.knowledge_calibrator import (
     stage_weekly_knowledge_sync,
     submit_voc_quick_tag,
 )
+from .engines.door_opener_matrix import build_door_opener_matrix
+from .engines.evidence_builder import build_unpaid_three_bucket_radar
 from .engines.margin_and_breakeven import (
     compute_company_scaling_roas_sandbox,
     compute_dual_roi_ledger,
@@ -145,6 +147,7 @@ from .engines.margin_and_breakeven import (
     dynamic_breakeven_cpa,
     get_available_cost_basis_keys,
     inspect_sku_catalog_anomalies,
+    recalculate_fallback_orders_costs,
 )
 from .engines.rubric_calibrator import (
     approve_proposed_weights,
@@ -1222,6 +1225,8 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             "bridge_alerts": load_site_bridge_alerts(con, scoped_sites),
             "store_sync_status": app.state.auto_lifecycle.get_store_sync_status(),
             "persisted_upload_diagnoses": _load_persisted_upload_diagnoses(con, scoped_sites),
+            "door_opener_matrix": build_door_opener_matrix(reg, site_ids=scoped_sites, viewer_role=role),
+            "unpaid_three_bucket_radar": build_unpaid_three_bucket_radar(con, site_ids=scoped_sites),
         }
 
         if role == "ADMIN":
@@ -1535,6 +1540,11 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
         if not isinstance(body, dict):
             body = {}
+        if body.get("bridge_payload") is not None and user["role"] != "ADMIN":
+            raise HTTPException(
+                status_code=403,
+                detail="仅主管可注入自定义桥接同步数据；一线投手请直接触发正常独立站同步",
+            )
         try:
             res = await _run_db_worker(
                 lambda wcon: StoreLinkAPIClient(app.state.settings, wcon).pull_adbrain_bridge(
@@ -3403,7 +3413,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
     @app.post("/api/knowledge/stage-weekly-sync")
     def api_stage_weekly_sync(user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN")
-        return stage_weekly_knowledge_sync(con)
+        return stage_weekly_knowledge_sync(con, settings=app.state.settings)
+
+    @app.post("/api/admin/orders/recalc-fallback-costs")
+    def api_admin_recalc_fallback_orders(user=Depends(current_user), con=Depends(get_db)):
+        enforce_roles(user, "ADMIN")
+        return recalculate_fallback_orders_costs(DynamicRegistry(con))
 
     @app.post("/api/knowledge/batches/{batch_id}/apply")
     def api_apply_knowledge_batch(batch_id: str, user=Depends(current_user), con=Depends(get_db)):
@@ -4293,6 +4308,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             "account_hub": get_account_hub_public_config(app.state.settings),
             "scrm": get_scrm_public_config(app.state.settings),
         }
+        data["unpaid_three_bucket_radar"] = build_unpaid_three_bucket_radar(con, include_financials=False)
         return data
 
     @app.get("/api/tech/integrations-config")

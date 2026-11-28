@@ -1130,14 +1130,90 @@ def compute_site_dynamic_priors(reg: DynamicRegistry, site_ids: list[str] | None
 
 
 def detect_gateway_outage_shield(con: sqlite3.Connection) -> dict[str, Any]:
-    """Detect fleet-wide checkout-to-paid drop > 50% vs prior 7d average (3rd/4th-hand gateway风控波动保护)."""
+    """Dual-trigger Payment Gateway Outage Shield (P3-3):
+    1) Relative drop trigger: fleet-wide checkout-to-paid drop > 50% vs prior 7d average;
+    2) Absolute site-level trigger: per-site latest 48h real checkout orders (`PAID + UNPAID_CHECKOUT`) >= 5
+       AND (`paid_completion_rate < 30%` OR `gateway_failure_rate >= 40%`).
+    """
     latest_row = con.execute(
-        "SELECT MAX(settlement_date_pt) AS d FROM unified_orders WHERE is_internal_test = 0"
+        "SELECT MAX(COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10))) AS d FROM unified_orders WHERE is_internal_test = 0 AND payment_status IN ('PAID', 'UNPAID_CHECKOUT')"
     ).fetchone()
     latest_d = latest_row["d"] if (latest_row and latest_row["d"]) else None
     if not latest_d:
-        return {"active": False, "today_rate": None, "prior_7d_rate": None, "note": "收银台转化率正常"}
+        return {
+            "active": False,
+            "fleet_active": False,
+            "today_rate": None,
+            "prior_7d_rate": None,
+            "site_shields": {},
+            "protected_site_ids": [],
+            "note": "收银台转化率正常",
+        }
 
+    # 1. Per-site 48h absolute low-completion / high-gateway-failure shield
+    site_shields: dict[str, dict[str, Any]] = {}
+    protected_site_ids: list[str] = []
+    per_site_rows = con.execute(
+        """
+        SELECT site_id,
+               payment_status,
+               payment_status_norm,
+               last_attempt_state,
+               gateway_error_code,
+               failure_reason,
+               COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) AS d_pt
+        FROM unified_orders
+        WHERE is_internal_test = 0
+          AND payment_status IN ('PAID', 'UNPAID_CHECKOUT')
+        """
+    ).fetchall()
+    by_sid: dict[str, list[dict[str, Any]]] = {}
+    for r in per_site_rows:
+        by_sid.setdefault(str(r["site_id"]), []).append(dict(r))
+
+    for sid, s_ords in by_sid.items():
+        s_dates = sorted({str(o.get("d_pt") or "")[:10] for o in s_ords if o.get("d_pt")})
+        if not s_dates:
+            continue
+        s_max_dt = _parse_iso_utc(s_dates[-1])
+        s_cut_48h = (s_max_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+        recent_48h = [o for o in s_ords if not o.get("d_pt") or str(o["d_pt"])[:10] >= s_cut_48h]
+        tot_48 = len(recent_48h)
+        paid_48 = sum(1 for o in recent_48h if str(o.get("payment_status") or "").upper() == "PAID")
+        fail_48 = sum(
+            1
+            for o in recent_48h
+            if str(o.get("payment_status") or "").upper() != "PAID"
+            and (
+                str(o.get("payment_status_norm") or "").upper() == "FAILED"
+                or str(o.get("last_attempt_state") or "").lower() in ("failed", "declined", "error", "rejected")
+                or "fail" in str(o.get("failure_reason") or "").lower()
+                or bool(str(o.get("gateway_error_code") or "").strip())
+            )
+        )
+        paid_rate_48 = round(paid_48 * 100.0 / tot_48, 1) if tot_48 > 0 else None
+        fail_rate_48 = round(fail_48 * 100.0 / tot_48, 1) if tot_48 > 0 else None
+        s_active = bool(tot_48 >= 5 and ((paid_rate_48 is not None and paid_rate_48 < 30.0) or (fail_rate_48 is not None and fail_rate_48 >= 40.0)))
+        if s_active:
+            protected_site_ids.append(sid)
+            s_note = (
+                f"🛡️ 站点 {sid} 触发收银台通道异常保护态：近48h共 {tot_48} 笔结账单，实付率仅 {paid_rate_48:.1f}%"
+                f"（网关失败 {fail_48} 笔 / {fail_rate_48:.1f}%），已有结账新图一律留观禁砍！"
+            )
+        else:
+            s_note = "收银台转化率正常"
+        site_shields[sid] = {
+            "active": s_active,
+            "trigger_mode": "ABSOLUTE_48H_SHIELD" if s_active else "NONE",
+            "orders_48h_total": tot_48,
+            "paid_48h_cnt": paid_48,
+            "gateway_fail_48h_cnt": fail_48,
+            "paid_rate_48h_pct": paid_rate_48,
+            "gateway_fail_rate_48h_pct": fail_rate_48,
+            "note": s_note,
+        }
+
+    # 2. Fleet-wide relative 7-day drop > 50% trigger (backward-compatible)
     d0 = _parse_iso_utc(latest_d)
     d_prev_start = (d0 - timedelta(days=7)).strftime("%Y-%m-%d")
     d_prev_end = (d0 - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -1147,7 +1223,7 @@ def detect_gateway_outage_shield(con: sqlite3.Connection) -> dict[str, Any]:
         SELECT COUNT(DISTINCT customer_hash) AS ic_n,
                COUNT(DISTINCT CASE WHEN payment_status = 'PAID' THEN customer_hash END) AS paid_n
         FROM unified_orders
-        WHERE is_internal_test = 0 AND settlement_date_pt = ?
+        WHERE is_internal_test = 0 AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) = ?
         """,
         (latest_d,),
     ).fetchone()
@@ -1156,7 +1232,7 @@ def detect_gateway_outage_shield(con: sqlite3.Connection) -> dict[str, Any]:
         SELECT COUNT(DISTINCT customer_hash) AS ic_n,
                COUNT(DISTINCT CASE WHEN payment_status = 'PAID' THEN customer_hash END) AS paid_n
         FROM unified_orders
-        WHERE is_internal_test = 0 AND settlement_date_pt BETWEEN ? AND ?
+        WHERE is_internal_test = 0 AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?
         """,
         (d_prev_start, d_prev_end),
     ).fetchone()
@@ -1166,18 +1242,36 @@ def detect_gateway_outage_shield(con: sqlite3.Connection) -> dict[str, Any]:
     prev_ic = int(prev["ic_n"] or 0)
     prev_paid = int(prev["paid_n"] or 0)
 
+    fleet_active = False
+    today_rate_out: float | None = None
+    prior_7d_rate_out: float | None = None
+    rel_note = ""
     if cur_ic >= 3 and prev_ic >= 4 and prev_paid > 0:
         cur_rate = cur_paid / cur_ic
         prev_rate = prev_paid / prev_ic
         if cur_rate < prev_rate * 0.50:
-            return {
-                "active": True,
-                "date_pt": latest_d,
-                "today_rate": round(cur_rate * 100, 1),
-                "prior_7d_rate": round(prev_rate * 100, 1),
-                "note": f"检测到当日全盘结账转实付率 ({cur_rate*100:.0f}%) 较近7日均值 ({prev_rate*100:.0f}%) 暴跌超 50%，已激活外部收银台抽风保护（今日不因 0 实付扣减有结账新图分）",
-            }
-    return {"active": False, "today_rate": None, "prior_7d_rate": None, "note": "收银台转化率稳定"}
+            fleet_active = True
+            today_rate_out = round(cur_rate * 100, 1)
+            prior_7d_rate_out = round(prev_rate * 100, 1)
+            rel_note = f"检测到当日全盘结账转实付率 ({cur_rate*100:.0f}%) 较近7日均值 ({prev_rate*100:.0f}%) 暴跌超 50%，已激活外部收银台抽风保护（今日不因 0 实付扣减有结账新图分）"
+
+    if fleet_active:
+        final_note = rel_note
+    elif protected_site_ids:
+        final_note = "；".join(site_shields[s]["note"] for s in protected_site_ids[:3])
+    else:
+        final_note = "收银台转化率稳定"
+
+    return {
+        "active": bool(fleet_active or bool(protected_site_ids)),
+        "fleet_active": fleet_active,
+        "date_pt": latest_d,
+        "today_rate": today_rate_out,
+        "prior_7d_rate": prior_7d_rate_out,
+        "site_shields": site_shields,
+        "protected_site_ids": sorted(protected_site_ids),
+        "note": final_note,
+    }
 
 
 def _intent_score_from_shrunk_lambda(lambda_hat: float, mu_0: float) -> float:
@@ -1638,6 +1732,42 @@ def build_horse_race_war_room(
     be_cache: dict[tuple[str, str], dict[str, Any]] = {}
     rule_cache: dict[str, dict[str, Any]] = {}
 
+    # P3-2: Per-(account, country) & country-level robust MEDIAN benchmark CPM for soft-throttle vs high-value precision split
+    acct_cc_cpm_samples: dict[tuple[str, str], list[float]] = {}
+    cc_cpm_samples: dict[str, list[float]] = {}
+    for br in reg.con.execute(
+        """
+        SELECT ad_account_id, UPPER(COALESCE(country_code, 'US')) AS cc,
+               COALESCE(NULLIF(ad_id,''), ad_name) AS ad_key,
+               SUM(spend_usd) AS sp, SUM(impressions) AS impr
+        FROM v_ad_canonical_latest
+        WHERE impressions >= 300 AND spend_usd > 0 AND country_code IN ('US', 'PR')
+        GROUP BY ad_account_id, UPPER(COALESCE(country_code, 'US')), COALESCE(NULLIF(ad_id,''), ad_name)
+        """
+    ).fetchall():
+        impr_v = int(br["impr"] or 0)
+        sp_v = float(br["sp"] or 0.0)
+        if impr_v >= 300 and sp_v > 0:
+            ad_cpm = round(sp_v * 1000.0 / impr_v, 2)
+            acc_k = (str(br["ad_account_id"] or ""), str(br["cc"]))
+            acct_cc_cpm_samples.setdefault(acc_k, []).append(ad_cpm)
+            cc_cpm_samples.setdefault(str(br["cc"]), []).append(ad_cpm)
+
+    def _median_cpm(vals: list[float]) -> float:
+        sv = sorted(vals)
+        n = len(sv)
+        if n == 0:
+            return 0.0
+        mid = n // 2
+        return round(sv[mid] if (n % 2 == 1) else (sv[mid - 1] + sv[mid]) / 2.0, 2)
+
+    acct_cc_cpm_bench: dict[tuple[str, str], float] = {
+        k: _median_cpm(vs) for k, vs in acct_cc_cpm_samples.items() if len(vs) >= 2
+    }
+    cc_cpm_bench: dict[str, float] = {
+        k: _median_cpm(vs) for k, vs in cc_cpm_samples.items() if vs
+    }
+
     all_evaluated: list[dict[str, Any]] = []
     tab1_personal: list[dict[str, Any]] = []
     tab2_candidates: list[dict[str, Any]] = []
@@ -1664,8 +1794,10 @@ def build_horse_race_war_room(
         cpa_ladder = build_dynamic_target_cpa_ladder(b_cpa)
         if eff_cc not in rule_cache:
             rule_cache[eff_cc] = reg.get_country_rule(eff_cc)
+        s1_spend = float(rule_cache[eff_cc].get("stage1_spend_usd") or (18.0 if eff_cc == "PR" else 22.0))
         s2_spend = float(rule_cache[eff_cc].get("stage2_spend_usd") or (35.0 if eff_cc == "PR" else 45.0))
         min_stage1_ctr = float(rule_cache[eff_cc].get("stage1_min_ctr_pct") or 1.5)
+        min_be_roas = float(be_cache[(sid, eff_cc)].get("min_breakeven_roas") or 2.82)
 
         sp_info = spend_by_cr.get(cr_id, {})
         cv_attr_raw = normalize_attribution_mode(cv.get("attribution_mode"))
@@ -1878,15 +2010,29 @@ def build_horse_race_war_room(
         lift_i = round(lambda_hat_i / mu_s, 2) if mu_s > 0 else 1.0
         lift_norm_score = _lift_normalized_score(lift_i)
 
-        # `Paid_And_VIP_Bonus_i` (`0~100`) — STRICTLY 0% CTR/Visit Weight! Includes Cash POAS >= 1.0x Whale-Order Protection!
+        # P3-2: Whale ROAS Green Shield + Two-Stage Adaptive Weights (45/40/15 for paid>=1; 65/35 for paid==0; 0% CTR/Visit!)
+        avg_aov_cr = round(paid_rev / paid_cnt, 2) if (paid_cnt > 0 and paid_rev > 0.0) else 0.0
+        book_roas = round(paid_rev / spend, 2) if (spend > 0.0 and paid_rev > 0.0) else 0.0
+        whale_roas_threshold = round(min_be_roas * 1.10, 2)
+        whale_roas_green_shield = bool(
+            paid_cnt >= 1 and avg_aov_cr >= 260.0 and book_roas >= whale_roas_threshold
+        )
+
+        # Site-level or fleet-level payment gateway protection status (P3-3)
+        site_gw_info = (gateway_shield.get("site_shields") or {}).get(sid) or {}
+        site_gw_shield_active = bool(site_gw_info.get("active") or gateway_shield.get("fleet_active"))
+
+        # `Paid_And_VIP_Bonus_i` (`0~100`) combining CPA efficiency & book ROAS efficiency
         is_window_mature = (hours_elapsed >= 48.0) or (spend >= 50.0)
-        if has_vip_signal or (qual_wa >= 2) or (cash_poas_ratio is not None and cash_poas_ratio >= 1.0):
+        if whale_roas_green_shield or has_vip_signal or (qual_wa >= 2) or (cash_poas_ratio is not None and cash_poas_ratio >= 1.0):
             paid_vip_bonus = 100.0
         elif paid_cnt >= 1 and (realized_cpa is None or realized_cpa <= b_cpa):
-            paid_vip_bonus = min(95.0, 75.0 + 5.0 * max(0, paid_cnt - 1))
+            roas_lift = min(15.0, max(0.0, (book_roas / max(0.5, min_be_roas) - 0.8) * 15.0)) if book_roas > 0 else 0.0
+            paid_vip_bonus = min(98.0, round(78.0 + 4.0 * max(0, paid_cnt - 1) + roas_lift, 1))
         elif paid_cnt >= 1:
-            paid_vip_bonus = 55.0
-        elif gateway_shield["active"] and intent_cnt >= 1:
+            roas_ratio = (book_roas / max(0.5, min_be_roas)) if book_roas > 0 else 0.5
+            paid_vip_bonus = round(_clamp(45.0 + 35.0 * min(1.0, roas_ratio), 40.0, 80.0), 1)
+        elif site_gw_shield_active and intent_cnt >= 1:
             paid_vip_bonus = 60.0
         elif is_window_mature and intent_cnt == 0:
             paid_vip_bonus = 0.0
@@ -1896,7 +2042,7 @@ def build_horse_race_war_room(
         eff_cpqi_target = round(min(cpqi_target, max(10.0, b_cpa * 0.30)), 2)
 
         # `Wholesale_VIP_Weight_i` (`0~100`) for Cross-Site `Score_Global`
-        if vip_600 >= 1 or (vip_400 + vip_wa) >= 2:
+        if whale_roas_green_shield or vip_600 >= 1 or (vip_400 + vip_wa) >= 2:
             wholesale_vip_weight = 100.0
         elif vip_400 >= 1 or vip_wa >= 1 or qual_wa >= 1:
             wholesale_vip_weight = 90.0
@@ -1907,15 +2053,49 @@ def build_horse_race_war_room(
         else:
             wholesale_vip_weight = 30.0
 
-        # Personal Score & Global Score (0.55 + 0.25 + 0.20; 0% CTR / 0% Visit Rate!)
-        intent_pts = round(0.55 * intent_score_i, 1)
-        persona_pts = round(0.25 * b2b_persona, 1)
-        paid_vip_pts = round(0.20 * paid_vip_bonus, 1)
+        # Two-stage adaptive Personal Score (`paid>=1`: 45% paid/ROAS + 40% intent + 15% 15-D purity; `paid==0`: 65% intent + 35% 15-D purity)
+        if paid_cnt >= 1:
+            score_weight_stage = "PAID_45_40_15"
+            paid_vip_pts = round(0.45 * paid_vip_bonus, 1)
+            intent_pts = round(0.40 * intent_score_i, 1)
+            persona_pts = round(0.15 * b2b_persona, 1)
+        else:
+            score_weight_stage = "ZERO_PAID_65_35"
+            paid_vip_pts = 0.0
+            intent_pts = round(0.65 * intent_score_i, 1)
+            persona_pts = round(0.35 * b2b_persona, 1)
         score_personal = round(intent_pts + persona_pts + paid_vip_pts, 1)
 
         lift_pts = round(0.55 * lift_norm_score, 1)
-        vip_global_pts = round(0.20 * wholesale_vip_weight, 1)
-        score_global = round(lift_pts + persona_pts + vip_global_pts, 1)
+        vip_global_pts = round(0.25 * wholesale_vip_weight, 1)
+        score_global = round(lift_pts + round(0.20 * b2b_persona, 1) + vip_global_pts, 1)
+
+        # P3-2: Soft-Throttle High-CPM vs High-Value Precision Traffic Split
+        primary_acc_id = str(sp_info.get("primary_ad_account_id") or "")
+        bench_cpm = (
+            acct_cc_cpm_bench.get((primary_acc_id, eff_cc))
+            or cc_cpm_bench.get(eff_cc)
+            or (18.0 if eff_cc == "PR" else 42.0)
+        )
+        is_high_cpm_22x = bool(spend >= s1_spend and impr >= 300 and bench_cpm > 0 and cpm >= bench_cpm * 2.2)
+        soft_throttle_risk = bool(
+            attr_mode != "LEGACY_UNBOUND"
+            and is_high_cpm_22x
+            and ctr_pct < 0.7
+            and paid_cnt == 0
+            and intent_cnt == 0
+            and (not is_pure_messaging or msg_conv_cnt == 0)
+        )
+        high_value_precision = bool(is_high_cpm_22x and ctr_pct >= 1.8)
+        if soft_throttle_risk:
+            traffic_regime = "SOFT_THROTTLE_RISK"
+            traffic_regime_badge_cn = "🟠 疑似擦边软降权"
+        elif high_value_precision:
+            traffic_regime = "HIGH_VALUE_PRECISION"
+            traffic_regime_badge_cn = "🟢 高净值精准竞价"
+        else:
+            traffic_regime = "NORMAL"
+            traffic_regime_badge_cn = ""
 
         # ---- Verdict State Machine (with calibrated 1.A Real Page-Load Sentinel, Breakeven/CPQI Guardrails & Legacy Isolation) ----
         meta_lpv_pct = min(100.0, round(raw_lpv * 100.0 / clicks, 1)) if (clicks > 0 and raw_lpv > 0) else None
@@ -1955,6 +2135,7 @@ def build_horse_race_war_room(
         profitable_paid = paid_cnt >= 1 and (
             (realized_cpa is not None and realized_cpa <= b_cpa)
             or (cash_poas_ratio is not None and cash_poas_ratio >= 1.0)
+            or whale_roas_green_shield
         )
         cpqi_beaten = cpqi_usd is not None and cpqi_usd <= eff_cpqi_target
         has_any_delivery_or_traffic = bool(
@@ -2119,6 +2300,15 @@ def build_horse_race_war_room(
             verdict_badge_cn = "⚡ 网页打不开·先别关"
             verdict_style = "warn"
             action_guide_cn = f"真实加载率仅 {effective_load_rate_pct:.0f}%，先找技术排查网页速度"
+        elif soft_throttle_risk:
+            verdict_code = "EARLY_LOW_CTR_FUSE"
+            verdict_badge_cn = "🟠 疑似擦边软降权·建议换图"
+            verdict_style = "warn"
+            falsified_tag = "疑似擦边软降权"
+            action_guide_cn = (
+                f"千展 ${cpm:.1f} 已飙至同国基准 ${bench_cpm:.1f} 的 {cpm / max(1.0, bench_cpm):.1f} 倍且点击率仅 {ctr_pct:.2f}%（<0.7%），"
+                "已豁免 48h 保护，建议立即更换合规门面图"
+            )
         elif early_low_ctr:
             verdict_code = "EARLY_LOW_CTR_FUSE"
             verdict_badge_cn = "🛑 几乎没人点·关停"
@@ -2160,9 +2350,18 @@ def build_horse_race_war_room(
                 verdict_badge_cn = "⏳ 跑满 2 天·再观察 1 天"
                 verdict_style = "tag"
                 action_guide_cn = "等客户延迟回传后再决定去留"
+        elif whale_roas_green_shield and (realized_cpa is not None and realized_cpa > b_cpa):
+            verdict_code = "CHAMPION_PROMOTE"
+            verdict_badge_cn = "🟢 大单盈利主力·绿灯保护"
+            verdict_style = "ok"
+            verdict_sub_tag = f"均单 ${avg_aov_cr:.0f} · 账面ROAS {book_roas:.2f}x"
+            action_guide_cn = (
+                f"首单实收均单 ${avg_aov_cr:.0f} 且账面 ROAS {book_roas:.2f}x 跑赢保护线 {whale_roas_threshold:.2f}x，"
+                "属多盒大单主力，禁止因表层单均成本误砍！"
+            )
         elif profitable_paid:
             verdict_code = "CHAMPION_PROMOTE"
-            verdict_badge_cn = "🏆 跑出来了·可加预算"
+            verdict_badge_cn = "🟢 大单盈利主力·可加预算" if whale_roas_green_shield else "🏆 跑出来了·可加预算"
             verdict_style = "ok"
             action_guide_cn = "已出盈利实付单且成本达标，可升为主力广告或翻拍新图"
         elif hours_elapsed < 48.0 and (spend < 50.0 or intent_cnt > 0 or has_vip_signal):
@@ -2254,6 +2453,23 @@ def build_horse_race_war_room(
                 verdict_style = "tag"
                 action_guide_cn = "等客户延迟付款回传后再决定去留"
 
+        # P3-2: Protect High-Value Precision (`CPM >= 2.2x bench` + `CTR >= 1.8%`) from premature kill
+        if high_value_precision and verdict_code not in ("CHAMPION_PROMOTE", "MAIN_SERVING"):
+            if verdict_code == "FALSIFIED_STOP" and (hours_elapsed < 72.0 or intent_cnt >= 1):
+                verdict_code = "SETTLING_72H"
+                verdict_badge_cn = "🟢 高净值精准竞价·重点保护"
+                verdict_style = "ok"
+            verdict_sub_tag = f"🟢 高净值精准竞价（千展 ${cpm:.0f} · 点击率 {ctr_pct:.2f}%）"
+
+        # P3-3: Site-Level / Fleet Payment Gateway Outage Shield: NEVER tell buyer to kill creatives with `IC >= 2` on a gateway-broken site!
+        if site_gw_shield_active and dedup_ic >= 2 and paid_cnt == 0 and verdict_code in ("FALSIFIED_STOP", "COST_OVER_CAP_TRIM", "SETTLING_72H"):
+            verdict_code = "GATEWAY_HOLD_PROTECT"
+            verdict_badge_cn = "🛡️ 收银台通道异常保护·严禁砍图"
+            verdict_style = "warn"
+            gw_note = str(site_gw_info.get("note") or gateway_shield.get("note") or "本站收银台通道异常")
+            verdict_sub_tag = f"已有 {dedup_ic} 次发起结账 · 优先排障通道"
+            action_guide_cn = f"保留观察并优先排障通道：{gw_note}（本计划已有 {dedup_ic} 次发起结账，严禁催投手砍图！）"
+
         # Two-stage Cashier & Card-Step Bottleneck Shield: NEVER blacklist a creative with high cashier/payment-info drop-off below 2.0x Target CPA!
         if cashier_diagnosis:
             verdict_sub_tag = cashier_diagnosis["label_cn"]
@@ -2276,6 +2492,13 @@ def build_horse_race_war_room(
             elif cashier_diagnosis["label_cn"] not in action_guide_cn:
                 action_guide_cn = f"{action_guide_cn}；{cashier_diagnosis['label_cn']}"
 
+        # Whale ROAS Green Shield final lock: NEVER allow whale-shielded winner into FALSIFIED_STOP or COST_OVER_CAP_TRIM!
+        if whale_roas_green_shield and verdict_code in ("FALSIFIED_STOP", "COST_OVER_CAP_TRIM"):
+            verdict_code = "CHAMPION_PROMOTE"
+            verdict_badge_cn = "🟢 大单盈利主力·绿灯保护"
+            verdict_style = "ok"
+            action_guide_cn = f"实付均单 ${avg_aov_cr:.0f}（账面 ROAS {book_roas:.2f}x >= {whale_roas_threshold:.2f}x），大单绿灯保护严禁误砍！"
+
         cbo_cannibal_alert = cbo_cannibal_by_cr.get(cr_id)
         if cbo_cannibal_alert and verdict_code in ("MAIN_SERVING", "COST_OVER_CAP_TRIM", "SETTLING_72H"):
             verdict_sub_tag = f"🔥 CBO疲劳抢量 ({cbo_cannibal_alert['spend_share_pct']}%预算 · 频次{cbo_cannibal_alert['frequency']})"
@@ -2289,6 +2512,8 @@ def build_horse_race_war_room(
             and verdict_code in ("FALSIFIED_STOP", "EARLY_LOW_CTR_FUSE")
             and lc_state != "BLACKLISTED"
             and cohort == "standard_abo"
+            and not whale_roas_green_shield
+            and not (site_gw_shield_active and dedup_ic >= 2 and paid_cnt == 0)
             and not (cashier_diagnosis and cashier_diagnosis["code"] in ("CASHIER_TO_PAID_DROP", "PAYMENT_INFO_TO_PURCHASE_DROP") and spend < cpa_ladder["tier3_20x_hard_stop_usd"])
         )
         can_retest_with_probe = verdict_code == "LEGACY_UNVERIFIED_POTENTIAL"
@@ -2359,12 +2584,20 @@ def build_horse_race_war_room(
                 f"CPQI {'—' if cpqi_usd is None else '$'+str(cpqi_usd)} vs 目标线 ${eff_cpqi_target:g}），"
                 f"实付 {paid_cnt} 单，洁净进站率 {visit_txt_ev}（外链CTR与进站率正向加分严格=0%）。"
             ),
-            formula_breakdown=[
-                {"label": "收缩高意向效率 (55%)", "raw_value": f"I={intent_cnt} / CPQI={'—' if cpqi_usd is None else '$'+str(cpqi_usd)} / λ̂={lambda_hat_i:.2f}", "weight": 0.55, "contribution": intent_pts},
-                {"label": "A级14维B2B画像 (25%)", "raw_value": persona_badge, "weight": 0.25, "contribution": persona_pts},
-                {"label": "实付转化与大客奖励 (20%)", "raw_value": f"实付{paid_cnt}单 / 大客信号={'是' if has_vip_signal else '否'}", "weight": 0.20, "contribution": paid_vip_pts},
-                {"label": "外链CTR与进站率加分 (硬锁0%)", "raw_value": f"CTR {ctr_pct}% · 洁净进站 {visit_txt_ev}（仅作熔断/哨兵门禁）", "weight": 0.0, "contribution": 0.0},
-            ],
+            formula_breakdown=(
+                [
+                    {"label": "实付成本与账面ROAS效率 (45%)", "raw_value": f"实付{paid_cnt}单 / 均单${avg_aov_cr:.0f} / 账面ROAS {book_roas:.2f}x", "weight": 0.45, "contribution": paid_vip_pts},
+                    {"label": "站内高意向与私域效率 (40%)", "raw_value": f"I={intent_cnt} / CPQI={'—' if cpqi_usd is None else '$'+str(cpqi_usd)}", "weight": 0.40, "contribution": intent_pts},
+                    {"label": "15维真实客群纯度 (15%)", "raw_value": persona_badge, "weight": 0.15, "contribution": persona_pts},
+                    {"label": "外链CTR与进站率加分 (硬锁0%)", "raw_value": f"CTR {ctr_pct}% · 洁净进站 {visit_txt_ev}（仅作熔断/软风控门禁）", "weight": 0.0, "contribution": 0.0},
+                ]
+                if score_weight_stage == "PAID_45_40_15"
+                else [
+                    {"label": "站内高意向与私域效率 (65%)", "raw_value": f"I={intent_cnt} / CPQI={'—' if cpqi_usd is None else '$'+str(cpqi_usd)}", "weight": 0.65, "contribution": intent_pts},
+                    {"label": "15维真实客群纯度 (35%)", "raw_value": persona_badge, "weight": 0.35, "contribution": persona_pts},
+                    {"label": "外链CTR与进站率加分 (硬锁0%)", "raw_value": f"CTR {ctr_pct}% · 洁净进站 {visit_txt_ev}（仅作熔断/软风控门禁）", "weight": 0.0, "contribution": 0.0},
+                ]
+            ),
             cited_ads=cited_ads,
             cited_orders=cited_orders,
             cited_visitors=cited_visitors,
@@ -2429,6 +2662,14 @@ def build_horse_race_war_room(
             # Scores (`0%` CTR / Visit Rate positive weight!)
             "score_personal": score_personal,
             "score_global": score_global,
+            "score_weight_stage": score_weight_stage,
+            "avg_aov_usd": avg_aov_cr,
+            "book_roas": book_roas,
+            "whale_roas_green_shield": whale_roas_green_shield,
+            "traffic_regime": traffic_regime,
+            "traffic_regime_badge_cn": traffic_regime_badge_cn,
+            "benchmark_cpm_usd": bench_cpm,
+            "site_gateway_shield_active": site_gw_shield_active,
             "performance_score": score_personal,
             "alpha_score": score_personal,
             "intent_score": intent_score_i,
@@ -2440,6 +2681,7 @@ def build_horse_race_war_room(
                 "persona_pts": persona_pts,
                 "paid_vip_pts": paid_vip_pts,
                 "ctr_visit_pts": 0.0,
+                "weight_stage": score_weight_stage,
                 # Legacy alias keys for backward-compatible callers
                 "paid_pts": paid_vip_pts,
                 "checkout_pts": intent_pts,

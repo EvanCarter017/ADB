@@ -883,6 +883,15 @@ def _assemble_mounted_context(
         },
     }
 
+    from ..engines.door_opener_matrix import build_door_opener_matrix, format_door_opener_ai_summary
+    from ..engines.evidence_builder import build_unpaid_three_bucket_radar
+    from ..engines.horse_race_engine import detect_gateway_outage_shield
+
+    door_matrix = build_door_opener_matrix(reg, site_ids=site_ids, viewer_role=role)
+    door_summary_cn = format_door_opener_ai_summary(door_matrix, viewer_role=role)
+    gw_shield = detect_gateway_outage_shield(con)
+    unpaid_radar = build_unpaid_three_bucket_radar(con, site_ids=site_ids)
+
     return {
         "capsule_label": capsule_label,
         "site_ids": site_ids,
@@ -897,6 +906,10 @@ def _assemble_mounted_context(
         "cbo_fatigue_cannibals": cbo_cannibals,
         "proven_winner_assets": proven_winner_assets,
         "judgment_baselines": judgment_baselines,
+        "door_opener_matrix": door_matrix,
+        "door_opener_summary_cn": door_summary_cn,
+        "gateway_outage_shield": gw_shield,
+        "unpaid_three_bucket_radar": unpaid_radar,
         "summary_metrics": {
             "ads_count": len(enriched_ads),
             "total_spend_usd": total_spend,
@@ -1090,6 +1103,18 @@ def _render_clean_chinese_executive_brief(mounted_ctx: dict[str, Any], role: str
         my_todo = mounted_ctx.get("my_daily_todo_fulfillment") or {}
         if my_todo.get("daily_todo_status_cn"):
             lines.append(f"\n### 【六、本人近期日报待办兑现率】\n- {my_todo['daily_todo_status_cn']}")
+
+    door_sum = str(mounted_ctx.get("door_opener_summary_cn") or "").strip()
+    if door_sum:
+        lines.append(f"\n### 【门面品 → 主力品跨 SKU 实盘转化矩阵】\n{door_sum}")
+
+    gw_sh = mounted_ctx.get("gateway_outage_shield") or {}
+    if gw_sh.get("active"):
+        lines.append(
+            "\n### 【🛡️ 收银台通道异常保护态（最高防误杀指令）】\n"
+            f"- {gw_sh.get('note') or '检测到收银台通道异常'}\n"
+            "- 凡处于上述受保护站点且站内已有发起结账（IC >= 2）但 0 实付的计划，一律锁定「保留观察并优先排障通道」，严禁催投手砍图！"
+        )
 
     if deg_rules:
         lines.append("\n### 【信号完备度与归因校准说明】")

@@ -508,8 +508,8 @@ def test_4_low_cap_site_messaging_cbo_lock_72h_exit_and_exact_cent_invariant(env
             "payment_status": "PAID",
             "payment_channel": "REPAY_CARD",
             "country_code": "US",
-            "items": [{"sku": "RT40", "qty": 2, "price": 198.0}],
-            "gross_paid_usd": 396.0,
+            "items": [{"sku": "RT40", "qty": 1, "price": 198.0}],
+            "gross_paid_usd": 198.0,
             "created_at_gmt": ord_432_iso,
         },
     ).json()

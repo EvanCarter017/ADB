@@ -139,7 +139,7 @@ def compute_items_cogs_usd(
 ) -> tuple[float, str]:
     """Compute USD COGS for line items under the active global/per-SKU cost basis key."""
     if snapshot_fx_rate <= 0:
-        snapshot_fx_rate = 6.67
+        snapshot_fx_rate = 6.66
     sku_rows = {
         r["sku_code"].upper(): dict(r)
         for r in con.execute(
@@ -159,10 +159,10 @@ def compute_items_cogs_usd(
                 keys_used.add(key_used)
                 total_cogs_usd += (cost_cny / snapshot_fx_rate) * qty
             else:
-                keys_used.add(global_basis_key)
+                keys_used.add("FALLBACK_375")
                 total_cogs_usd += (line_price * qty) * 0.375
         else:
-            keys_used.add(global_basis_key)
+            keys_used.add("FALLBACK_375")
             total_cogs_usd += (line_price * qty) * 0.375
     basis_summary = sorted(keys_used)[0] if len(keys_used) == 1 else ("MIXED:" + ",".join(sorted(keys_used)) if keys_used else global_basis_key)
     return round(total_cogs_usd, 2), basis_summary
@@ -190,7 +190,7 @@ def compute_order_profits(
     frozen_cogs_usd_override: float | None = None,
 ) -> dict[str, Any]:
     """Freeze snapshot FX, effective basis COGS, and country shipping, then compute Acct_Profit & Cash_Profit."""
-    fx = float(snapshot_fx_rate) if snapshot_fx_rate and snapshot_fx_rate > 0 else reg.get_float("fx_usd_cny", 6.67)
+    fx = float(snapshot_fx_rate) if snapshot_fx_rate and snapshot_fx_rate > 0 else reg.get_float("fx_usd_cny", 6.66)
     c_rule = reg.get_country_rule(country_code)
     ship_cost = float(shipping_cost_override) if shipping_cost_override is not None else float(c_rule["shipping_cost_usd"])
     ch = reg.get_payment_channel(payment_channel)
@@ -888,4 +888,99 @@ def compute_company_scaling_roas_sandbox(
             "estimated_payback_month": payback_month,
             "monthly_curve": monthly_curve,
         },
+    }
+
+
+def recalculate_fallback_orders_costs(reg: DynamicRegistry) -> dict[str, Any]:
+    """P3-4 ADMIN-only action: recalculate ONLY historical orders that previously fell back to `0.375` COGS estimation.
+
+    Orders whose original snapshot already locked real catalog SKU costs (non-fallback) are strictly untouched!
+    """
+    con = reg.con
+    fx = reg.get_float("fx_usd_cny", 6.66)
+    active_basis = str(reg.get_hyperparam("active_cogs_basis_key", "cost_100box_cny") or "cost_100box_cny")
+
+    rows = con.execute(
+        """
+        SELECT order_id, country_code, payment_channel, gross_paid_usd, items_json,
+               cogs_basis_key_used, snapshot_cogs_usd, cogs_100box_usd, shipping_cost_usd,
+               acct_net_profit_usd, cash_net_profit_usd
+        FROM unified_orders
+        WHERE is_internal_test = 0 AND payment_status = 'PAID'
+        """
+    ).fetchall()
+
+    scanned = len(rows)
+    recalculated_ids: list[str] = []
+    skipped_locked = 0
+    delta_acct_profit = 0.0
+
+    for r in rows:
+        oid = str(r["order_id"])
+        basis_old = str(r["cogs_basis_key_used"] or "")
+        old_cogs = float(r["snapshot_cogs_usd"] if r["snapshot_cogs_usd"] is not None else (r["cogs_100box_usd"] or 0.0))
+        try:
+            items = json.loads(r["items_json"] or "[]")
+            if not isinstance(items, list):
+                items = []
+        except ValueError:
+            items = []
+
+        # Detect whether this historical order was previously estimated via 0.375 fallback
+        raw_items_gross = sum(float(it.get("price") or 0.0) * float(it.get("qty") or 1.0) for it in items if isinstance(it, dict))
+        est_375_full = round(raw_items_gross * 0.375, 2)
+        is_explicit_fallback = "FALLBACK" in basis_old.upper()
+        is_exact_375_match = bool(raw_items_gross > 0 and abs(old_cogs - est_375_full) <= 0.60)
+        # Also detect partial-fallback orders: compute current COGS under active_basis; if old_cogs matched 0.375 for any item
+        is_fallback_candidate = is_explicit_fallback or is_exact_375_match
+        if not is_fallback_candidate:
+            skipped_locked += 1
+            continue
+
+        new_fin = compute_order_profits(
+            reg,
+            items=items,
+            gross_paid_usd=float(r["gross_paid_usd"] or 0.0),
+            country_code=str(r["country_code"] or "US"),
+            payment_channel=str(r["payment_channel"] or "REPAY_CARD"),
+            snapshot_fx_rate=fx,
+            cogs_basis_key_override=active_basis,
+        )
+        old_acct = float(r["acct_net_profit_usd"] or 0.0)
+        con.execute(
+            """
+            UPDATE unified_orders
+            SET snapshot_fx_rate = ?,
+                cogs_basis_key_used = ?,
+                snapshot_cogs_usd = ?,
+                cogs_100box_usd = ?,
+                shipping_cost_usd = ?,
+                acct_net_profit_usd = ?,
+                cash_net_profit_usd = ?
+            WHERE order_id = ?
+            """,
+            (
+                new_fin["snapshot_fx_rate"],
+                new_fin["cogs_basis_key_used"],
+                new_fin["snapshot_cogs_usd"],
+                new_fin["cogs_100box_usd"],
+                new_fin["shipping_cost_usd"],
+                new_fin["acct_net_profit_usd"],
+                new_fin["cash_net_profit_usd"],
+                oid,
+            ),
+        )
+        recalculated_ids.append(oid)
+        delta_acct_profit += float(new_fin["acct_net_profit_usd"]) - old_acct
+
+    con.commit()
+    return {
+        "ok": True,
+        "scanned_orders_cnt": scanned,
+        "recalculated_orders_cnt": len(recalculated_ids),
+        "skipped_locked_orders_cnt": skipped_locked,
+        "fx_usd_cny": round(fx, 4),
+        "active_cogs_basis_key": active_basis,
+        "delta_acct_profit_usd": round(delta_acct_profit, 2),
+        "updated_order_ids": recalculated_ids[:50],
     }

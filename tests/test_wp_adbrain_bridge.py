@@ -371,7 +371,10 @@ def test_2_report_sample_and_pull_cents_unreg_persona_and_cashier_diagnosis(brid
         ],
     }
 
-    r_pull = gh.post("/api/store/s0008/pull-bridge", json={"bridge_payload": sample_pull_payload})
+    # Phase 3 micro-patch: BUYER cannot inject synthetic `bridge_payload` overrides (403); ADMIN can!
+    assert gh.post("/api/store/s0008/pull-bridge", json={"bridge_payload": sample_pull_payload}).status_code == 403
+    admin = _login(app, "admin", "peptides888")
+    r_pull = admin.post("/api/store/s0008/pull-bridge", json={"bridge_payload": sample_pull_payload})
     assert r_pull.status_code == 200, r_pull.text
     pj = r_pull.json()
     assert pj["catalog_creatives_synced"] == 3

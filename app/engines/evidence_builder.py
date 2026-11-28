@@ -6,6 +6,7 @@ with strict RBAC scrubbing (buyers NEVER see confidential factory unit COGS).
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any
 
@@ -1025,3 +1026,330 @@ def scrub_evidence_for_role(trace: dict[str, Any], viewer_role: str = "BUYER") -
             safe_orders.append({k: v for k, v in o.items() if k not in SENSITIVE_ORDER_FIELDS})
     cleaned["cited_orders"] = safe_orders
     return cleaned
+
+
+def _is_gateway_hard_failure_row(row: dict[str, Any]) -> bool:
+    """Return True if an `UNPAID_CHECKOUT` order reflects an explicit payment gateway decline/failure."""
+    p_norm = str(row.get("payment_status_norm") or "").strip().upper()
+    last_st = str(row.get("last_attempt_state") or "").strip().lower()
+    fail_r = str(row.get("failure_reason") or "").strip().lower()
+    err_c = str(row.get("gateway_error_code") or "").strip()
+    if p_norm == "FAILED" or last_st in ("failed", "declined", "error", "rejected"):
+        return True
+    if any(tok in fail_r for tok in ("fail", "declin", "reject", "gateway", "insufficient", "do_not_honor", "fraud", "risk")):
+        return True
+    if err_c:
+        return True
+    return False
+
+
+def _sanitize_gateway_error_code(raw_code: str | None, raw_reason: str | None) -> str:
+    c = str(raw_code or "").strip()
+    if c:
+        return re.sub(r"[^A-Za-z0-9_.\-/: ]+", "", c)[:48] or "gateway_declined"
+    r = str(raw_reason or "").strip()
+    if r:
+        return re.sub(r"[^A-Za-z0-9_.\-/: ]+", "", r)[:48] or "gateway_reported_failure"
+    return "gateway_attempt_failed"
+
+
+def build_unpaid_three_bucket_radar(
+    con: sqlite3.Connection,
+    *,
+    site_ids: list[str] | None = None,
+    lookback_days: int = 7,
+    include_financials: bool = True,
+) -> dict[str, Any]:
+    """P3-3 Zero-PII 3-Bucket Checkout Loss Radar + Site-Level 48h Gateway Outage Shield.
+
+    Strictly zero customer PII (never reads customer name, email, phone, or hash):
+    - Bucket 1 (`address_step_drop`): initiated checkout minus address-filled sessions from WP Bridge funnel snapshot;
+    - Bucket 2 (`created_abandoned`): `UNPAID_CHECKOUT` orders stuck at `created` (never submitted card / abandoned);
+    - Bucket 3 (`gateway_hard_declined`): `FAILED` / `last_attempt_state='failed'` / `gateway_reported_failure`
+      with sanitized `gateway_error_code` breakdown.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    if site_ids is not None and not site_ids:
+        return {
+            "lookback_days": lookback_days,
+            "fleet_totals": {
+                "paid_cnt": 0,
+                "paid_usd": 0.0,
+                "unpaid_cnt": 0,
+                "unpaid_usd": 0.0,
+                "bucket1_address_drop_cnt": 0,
+                "bucket2_created_cnt": 0,
+                "bucket2_created_usd": 0.0,
+                "bucket3_gateway_fail_cnt": 0,
+                "bucket3_gateway_fail_usd": 0.0,
+                "error_codes": [],
+            },
+            "protected_site_ids": [],
+            "sites": [],
+        }
+
+    s_clauses = ["COALESCE(is_active, 1) = 1"]
+    s_params: list[Any] = []
+    if site_ids is not None:
+        s_clauses = [f"site_id IN ({','.join('?' * len(site_ids))})"]
+        s_params.extend(site_ids)
+
+    site_rows = con.execute(
+        f"""
+        SELECT site_id, site_display_name, current_brand_name, store_funnel_snapshot_json
+        FROM sites
+        WHERE {' AND '.join(s_clauses)}
+        ORDER BY site_id
+        """,
+        s_params,
+    ).fetchall()
+    site_meta = {str(r["site_id"]): dict(r) for r in site_rows}
+    eff_sids = list(site_meta.keys())
+    if not eff_sids:
+        return {
+            "lookback_days": lookback_days,
+            "fleet_totals": {
+                "paid_cnt": 0,
+                "paid_usd": 0.0,
+                "unpaid_cnt": 0,
+                "unpaid_usd": 0.0,
+                "bucket1_address_drop_cnt": 0,
+                "bucket2_created_cnt": 0,
+                "bucket2_created_usd": 0.0,
+                "bucket3_gateway_fail_cnt": 0,
+                "bucket3_gateway_fail_usd": 0.0,
+                "error_codes": [],
+            },
+            "protected_site_ids": [],
+            "sites": [],
+        }
+
+    # Query non-test PAID & UNPAID_CHECKOUT orders (strictly zero PII columns!)
+    ph = ",".join("?" * len(eff_sids))
+    ord_rows = con.execute(
+        f"""
+        SELECT site_id, payment_status, payment_status_norm, last_attempt_state,
+               gateway_error_code, failure_reason, gross_paid_usd,
+               COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) AS d_pt
+        FROM unified_orders
+        WHERE is_internal_test = 0
+          AND payment_status IN ('PAID', 'UNPAID_CHECKOUT')
+          AND site_id IN ({ph})
+        """,
+        eff_sids,
+    ).fetchall()
+
+    by_site_orders: dict[str, list[dict[str, Any]]] = {sid: [] for sid in eff_sids}
+    for r in ord_rows:
+        by_site_orders.setdefault(str(r["site_id"]), []).append(dict(r))
+
+    def _parse_d(ds: str | None) -> datetime | None:
+        if not ds or len(str(ds)) < 10:
+            return None
+        try:
+            return datetime.strptime(str(ds)[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+
+    fleet_err_map: dict[str, dict[str, Any]] = {}
+    fleet_totals = {
+        "paid_cnt": 0,
+        "paid_usd": 0.0,
+        "unpaid_cnt": 0,
+        "unpaid_usd": 0.0,
+        "bucket1_address_drop_cnt": 0,
+        "bucket2_created_cnt": 0,
+        "bucket2_created_usd": 0.0,
+        "bucket3_gateway_fail_cnt": 0,
+        "bucket3_gateway_fail_usd": 0.0,
+    }
+    protected_site_ids: list[str] = []
+    sites_out: list[dict[str, Any]] = []
+
+    for sid in eff_sids:
+        sm = site_meta[sid]
+        ords = by_site_orders.get(sid) or []
+        dates = [dt for dt in (_parse_d(o.get("d_pt")) for o in ords) if dt is not None]
+        max_dt = max(dates) if dates else datetime.now(timezone.utc)
+        cut_window = (max_dt - timedelta(days=max(1, int(lookback_days) - 1))).strftime("%Y-%m-%d")
+        cut_48h = (max_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+
+        # Bucket 1 from WP Bridge `store_funnel_snapshot_json`
+        snap: dict[str, Any] = {}
+        try:
+            loaded = json.loads(sm.get("store_funnel_snapshot_json") or "{}")
+            if isinstance(loaded, dict):
+                snap = loaded
+        except ValueError:
+            snap = {}
+
+        chk_cnt = 0
+        addr_cnt = 0
+        daily_map = snap.get("daily_totals_by_day")
+        if isinstance(daily_map, dict) and daily_map:
+            day_keys = sorted(k for k in daily_map.keys() if len(str(k)) >= 10)
+            recent_days = day_keys[-max(1, int(lookback_days)) :]
+            for dk in recent_days:
+                dv = daily_map.get(dk)
+                if not isinstance(dv, dict):
+                    continue
+                st_tot = dv.get("store_total") or dv.get("total") or {}
+                if isinstance(st_tot, dict):
+                    chk_cnt += int(st_tot.get("checkout") or 0)
+                    addr_cnt += int(st_tot.get("add_address") or 0)
+        if chk_cnt == 0:
+            st_tot = snap.get("store_total") or snap.get("dashboard_funnel") or snap.get("total") or {}
+            if isinstance(st_tot, dict):
+                chk_cnt = int(st_tot.get("checkout") or 0)
+                addr_cnt = int(st_tot.get("add_address") or 0)
+        addr_drop_cnt = max(0, chk_cnt - addr_cnt)
+        addr_drop_rate_pct = round(addr_drop_cnt * 100.0 / chk_cnt, 1) if chk_cnt > 0 else 0.0
+
+        # Bucket 2 & Bucket 3 across lookback window + 48h shield window
+        paid_cnt = 0
+        paid_usd = 0.0
+        b2_cnt = 0
+        b2_usd = 0.0
+        b3_cnt = 0
+        b3_usd = 0.0
+        err_map: dict[str, dict[str, Any]] = {}
+
+        tot_48h = 0
+        paid_48h = 0
+        fail_48h = 0
+
+        for o in ords:
+            d_pt = str(o.get("d_pt") or "")[:10]
+            if d_pt and d_pt < cut_window:
+                continue
+            gross = float(o.get("gross_paid_usd") or 0.0)
+            is_paid = str(o.get("payment_status") or "").upper() == "PAID"
+            is_gw_fail = (not is_paid) and _is_gateway_hard_failure_row(o)
+
+            if not d_pt or d_pt >= cut_48h:
+                tot_48h += 1
+                if is_paid:
+                    paid_48h += 1
+                elif is_gw_fail:
+                    fail_48h += 1
+
+            if is_paid:
+                paid_cnt += 1
+                paid_usd += gross
+            elif is_gw_fail:
+                b3_cnt += 1
+                b3_usd += gross
+                ecode = _sanitize_gateway_error_code(o.get("gateway_error_code"), o.get("failure_reason"))
+                em = err_map.setdefault(ecode, {"code": ecode, "cnt": 0, "usd": 0.0})
+                em["cnt"] += 1
+                em["usd"] = round(em["usd"] + gross, 2)
+                fm = fleet_err_map.setdefault(ecode, {"code": ecode, "cnt": 0, "usd": 0.0})
+                fm["cnt"] += 1
+                fm["usd"] = round(fm["usd"] + gross, 2)
+            else:
+                b2_cnt += 1
+                b2_usd += gross
+
+        unpaid_cnt = b2_cnt + b3_cnt
+        unpaid_usd = round(b2_usd + b3_usd, 2)
+        tot_win = paid_cnt + unpaid_cnt
+        paid_rate_pct = round(paid_cnt * 100.0 / tot_win, 1) if tot_win > 0 else None
+        gw_fail_rate_pct = round(b3_cnt * 100.0 / tot_win, 1) if tot_win > 0 else None
+
+        paid_rate_48h = round(paid_48h * 100.0 / tot_48h, 1) if tot_48h > 0 else None
+        gw_fail_rate_48h = round(fail_48h * 100.0 / tot_48h, 1) if tot_48h > 0 else None
+        shield_active = bool(
+            tot_48h >= 5 and ((paid_rate_48h is not None and paid_rate_48h < 30.0) or (gw_fail_rate_48h is not None and gw_fail_rate_48h >= 40.0))
+        )
+        if shield_active:
+            protected_site_ids.append(sid)
+
+        if b3_cnt >= 2 and (gw_fail_rate_pct or 0.0) >= 35.0:
+            bottleneck = "GATEWAY_HARD_DECLINED"
+            amt_s = f"（${b3_usd:,.2f}，占比 {gw_fail_rate_pct:.0f}%）" if include_financials else f"（占比 {gw_fail_rate_pct:.0f}%）"
+            diag_cn = f"网关硬拒付重灾区：{b3_cnt} 笔失败{amt_s}，优先切备选收款通道/查发卡行风控"
+        elif chk_cnt >= 3 and addr_drop_rate_pct >= 75.0:
+            bottleneck = "ADDRESS_STEP_DROP"
+            diag_cn = f"结账地址步硬断层：{chk_cnt} 人发起结账仅 {addr_cnt} 人填地址（流失 {addr_drop_rate_pct:.0f}%），优先拿真机排查表单/运费展示"
+        elif b2_cnt >= 3 and (paid_rate_pct is None or paid_rate_pct < 45.0):
+            bottleneck = "CREATED_ABANDONED"
+            amt_s = f"（${b2_usd:,.2f}）" if include_financials else ""
+            diag_cn = f"建单未付弃购偏高：{b2_cnt} 笔停留 created{amt_s}，检查免邮凑单提示、信任背书与弃购邮件召回"
+        else:
+            bottleneck = "HEALTHY"
+            diag_cn = "收银台各环节转化平稳"
+
+        err_list = sorted(err_map.values(), key=lambda x: (-int(x["cnt"]), -float(x["usd"])))[:6]
+        if not include_financials:
+            err_list = [{"code": x["code"], "cnt": x["cnt"]} for x in err_list]
+        site_entry: dict[str, Any] = {
+            "site_id": sid,
+            "site_display_name": sm.get("site_display_name") or sid,
+            "brand_name": sm.get("current_brand_name") or "",
+            "paid_cnt": paid_cnt,
+            "unpaid_cnt": unpaid_cnt,
+            "paid_completion_rate_pct": paid_rate_pct,
+            "gateway_failure_rate_pct": gw_fail_rate_pct,
+            "orders_48h_total": tot_48h,
+            "paid_rate_48h_pct": paid_rate_48h,
+            "gateway_fail_rate_48h_pct": gw_fail_rate_48h,
+            "shield_active": shield_active,
+            "primary_bottleneck": bottleneck,
+            "diagnosis_cn": diag_cn,
+            "bucket1_address_step": {
+                "checkout_cnt": chk_cnt,
+                "add_address_cnt": addr_cnt,
+                "drop_cnt": addr_drop_cnt,
+                "drop_rate_pct": addr_drop_rate_pct,
+            },
+            "bucket2_created_abandoned": (
+                {"cnt": b2_cnt, "usd": round(b2_usd, 2)} if include_financials else {"cnt": b2_cnt}
+            ),
+            "bucket3_gateway_declined": (
+                {"cnt": b3_cnt, "usd": round(b3_usd, 2), "error_codes": err_list}
+                if include_financials
+                else {"cnt": b3_cnt, "error_codes": err_list}
+            ),
+        }
+        if include_financials:
+            site_entry["paid_usd"] = round(paid_usd, 2)
+            site_entry["unpaid_usd"] = unpaid_usd
+        sites_out.append(site_entry)
+
+        fleet_totals["paid_cnt"] += paid_cnt
+        fleet_totals["paid_usd"] = round(fleet_totals["paid_usd"] + paid_usd, 2)
+        fleet_totals["unpaid_cnt"] += unpaid_cnt
+        fleet_totals["unpaid_usd"] = round(fleet_totals["unpaid_usd"] + unpaid_usd, 2)
+        fleet_totals["bucket1_address_drop_cnt"] += addr_drop_cnt
+        fleet_totals["bucket2_created_cnt"] += b2_cnt
+        fleet_totals["bucket2_created_usd"] = round(fleet_totals["bucket2_created_usd"] + b2_usd, 2)
+        fleet_totals["bucket3_gateway_fail_cnt"] += b3_cnt
+        fleet_totals["bucket3_gateway_fail_usd"] = round(fleet_totals["bucket3_gateway_fail_usd"] + b3_usd, 2)
+
+    sites_out.sort(
+        key=lambda x: (
+            -int(x["shield_active"]),
+            -float(x.get("unpaid_usd", x["unpaid_cnt"])),
+            -int(x["bucket1_address_step"]["drop_cnt"]),
+            x["site_id"],
+        )
+    )
+    f_errs = sorted(fleet_err_map.values(), key=lambda x: (-int(x["cnt"]), -float(x["usd"])))[:8]
+    if not include_financials:
+        fleet_totals = {
+            "paid_cnt": fleet_totals["paid_cnt"],
+            "unpaid_cnt": fleet_totals["unpaid_cnt"],
+            "bucket1_address_drop_cnt": fleet_totals["bucket1_address_drop_cnt"],
+            "bucket2_created_cnt": fleet_totals["bucket2_created_cnt"],
+            "bucket3_gateway_fail_cnt": fleet_totals["bucket3_gateway_fail_cnt"],
+            "error_codes": [{"code": x["code"], "cnt": x["cnt"]} for x in f_errs],
+        }
+    else:
+        fleet_totals["error_codes"] = f_errs
+    return {
+        "lookback_days": lookback_days,
+        "fleet_totals": fleet_totals,
+        "protected_site_ids": protected_site_ids,
+        "sites": sites_out,
+    }

@@ -835,6 +835,7 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
     _ensure_column(con, "creatives_vault", "post_id_locked", "TEXT")
     _ensure_column(con, "creatives_vault", "promoted_at_gmt", "TEXT")
     _ensure_column(con, "creatives_vault", "falsified_reason", "TEXT")
+    _ensure_column(con, "creatives_vault", "is_forced_issue", "INTEGER NOT NULL DEFAULT 0")
 
     _ensure_column(con, "ad_insights_snapshots", "cohort_mode", "TEXT NOT NULL DEFAULT 'standard_abo'")
     _ensure_column(con, "ad_insights_snapshots", "reach", "INTEGER NOT NULL DEFAULT 0")

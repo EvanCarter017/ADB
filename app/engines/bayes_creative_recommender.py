@@ -636,6 +636,16 @@ def generate_creative_prescriptions(
             "negative_pitfall_cases": [{"title": c["title_cn"], "lesson": c["lesson_summary_cn"]} for c in neg_cases],
             "external_30d_benchmarks": adlib_30d_rows,
             "buyer_personal_habits": [f"{m['title_cn']}: {m['content_cn']}" for m in pitfall_mems[:2]],
+            "door_opener_matrix_summary": (
+                lambda: (
+                    __import__("app.engines.door_opener_matrix", fromlist=["format_door_opener_ai_summary"]).format_door_opener_ai_summary(
+                        __import__("app.engines.door_opener_matrix", fromlist=["build_door_opener_matrix"]).build_door_opener_matrix(
+                            reg, site_ids=[site_id], viewer_role=viewer_role
+                        ),
+                        viewer_role=viewer_role,
+                    )
+                )
+            )(),
         }
         sys_creative_director = (
             "你是跨境多肽独立站矩阵的高转化素材处方主理人。\n"
@@ -653,7 +663,7 @@ def generate_creative_prescriptions(
             + (f"\n\n{light_opener_block}" if light_opener_block else "")
         )
         market_note = (
-            "目标市场为波多黎各 (PR)：主打【岛内免额外附加费 / 低价门槛 / 5-8 天直飞稳定妥投】，采用地道波多黎各西语或西英混排，行动号召引导 `Toca 'Comprar ahora' abajo`（严禁域名与任何分期词）。"
+            "目标市场为波多黎各 (PR)：主打【直航波多黎各免岛屿附加费 / 满 $285 免运费 / 全程冷链保护 / 7-11 个工作日（7–11 días）稳定妥投】，采用地道波多黎各西语或西英混排，严禁承诺偏激进的 5-8 天时效，行动号召引导 `Toca 'Comprar ahora' abajo`（严禁域名与任何分期词）。"
             if cc == "PR"
             else "目标市场为美国 (US)：主打【质量背书 / 批次级第三方 COA / >=99% HPLC 纯度 / 10 支装整盒冷链直购】，干练科研直购语态，行动号召引导 `Tap 'Shop Now' below`（严禁域名与任何分期词）。"
         )
@@ -779,19 +789,19 @@ def generate_creative_prescriptions(
         if cc == "PR":
             default_primary = (
                 f"{voc_hook_line + ' ' if voc_hook_line else ''}"
-                f"{brand_name} Verified >=99% HPLC Lyophilized 10-Vial Kits ({sku_join}) — Shipped direct to Puerto Rico at standard mainland flat-rate shipping! "
-                f"5-8 day tracked island delivery with zero island surcharges and zero customs delays. {promo_en}. Order directly on our website."
+                f"{brand_name} Verified >=99% HPLC Lyophilized 10-Vial Kits ({sku_join}) — Envío directo a Puerto Rico sin recargos de isla, "
+                f"envío gratis en pedidos desde $285 y cadena de frío completa (entrega estimada 7–11 días hábiles). {promo_en}. Toca 'Comprar ahora' abajo."
             )
-            default_headline = f"{brand_name} · Puerto Rico Flat-Rate 5-8D Delivery ({sku_join})"
-            default_desc = "Zero Island Surcharges · >=99% HPLC COA · Instant Online Checkout"
+            default_headline = f"{brand_name} · Puerto Rico Directo 7–11 Días · Envío Gratis $285+ ({sku_join})"
+            default_desc = "Sin Recargos de Isla · Cadena de Frío · >=99% HPLC COA"
         else:
             default_primary = (
                 f"{voc_hook_line + ' ' if voc_hook_line else ''}"
                 f"{brand_name} Factory-Direct Supply — Batch-verified >=99% HPLC purity 10-vial lyophilized kits ({sku_join}) stocked in climate-controlled US fulfillment. "
-                f"Discreet 5-8 day tracked delivery for labs, clinics & bulk buyers. {promo_en}."
+                f"Discreet 7-11 business day tracked cold-chain delivery for labs, clinics & bulk buyers. {promo_en}."
             )
             default_headline = f"{brand_name} · >=99% COA 10-Vial Kits ({sku_join}) · US Stock"
-            default_desc = "Factory-Direct Tiered Pricing · 5-8 Day Tracked US Dispatch"
+            default_desc = "Factory-Direct Tiered Pricing · Cold-Chain Tracked Dispatch"
 
         from ..ai.compliance_scanner import collect_all_site_domains, sanitize_copy_dict_prohibitions
 

@@ -434,7 +434,7 @@ def _http_request_with_optional_proxy(
     if client is not None:
         return client.request(method, url, headers=headers, content=content, timeout=float(timeout_sec))
     try:
-        with httpx.Client(timeout=float(timeout_sec), follow_redirects=True) as c:
+        with httpx.Client(timeout=float(timeout_sec), follow_redirects=False) as c:
             return c.request(method, url, headers=headers, content=content)
     except httpx.RequestError:
         if "127.0.0.1" in url or "localhost" in url:
@@ -447,7 +447,7 @@ def _http_request_with_optional_proxy(
             proxy_u = None
         if not proxy_u:
             raise
-        with httpx.Client(proxy=proxy_u, timeout=float(timeout_sec), follow_redirects=True) as pc:
+        with httpx.Client(proxy=proxy_u, timeout=float(timeout_sec), follow_redirects=False) as pc:
             return pc.request(method, url, headers=headers, content=content)
 
 
@@ -458,11 +458,28 @@ def ping_spend_webhook(
     override_token: str | None = None,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
+    from urllib.parse import urlparse
+
     cfg = load_spend_webhook_config(settings)
-    ping_url = str(override_ping_url or cfg["ping_url"] or DEFAULT_SPEND_PING_URL).strip()
-    token = str(override_token if (override_token is not None and str(override_token).strip()) else cfg["token"]).strip()
+    saved_url = str(cfg["ping_url"] or DEFAULT_SPEND_PING_URL).strip()
+    ping_url = str(override_ping_url or saved_url).strip()
     if not ping_url:
         return {"ok": False, "error": "未配置 Ping 自检地址"}
+    pu = urlparse(ping_url)
+    su = urlparse(saved_url)
+    if pu.scheme.lower() not in ("http", "https") or not pu.netloc:
+        return {"ok": False, "error": "Ping 自检地址仅支持有效的 http/https 链接"}
+    has_explicit_token = bool(override_token is not None and str(override_token).strip())
+    if override_ping_url and (pu.scheme.lower(), pu.netloc.lower()) != (su.scheme.lower(), su.netloc.lower()) and not has_explicit_token and str(cfg.get("token") or "").strip():
+        return {
+            "ok": False,
+            "http_status": None,
+            "latency_ms": 0,
+            "ping_url": ping_url,
+            "response": None,
+            "error": "安全拦截：测试地址域名与已保存配置不一致，禁止自动携带库内旧 Token，请显式输入新 Token 后重试",
+        }
+    token = str(override_token if has_explicit_token else cfg["token"]).strip()
     headers = {"Accept": "application/json"}
     if token:
         headers["X-AAB-Token"] = token

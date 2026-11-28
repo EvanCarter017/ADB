@@ -782,7 +782,7 @@ def _fetch_searchapi(
     kw_clean = keyword.strip()
     mtype_clean = str(media_type or "all").strip().lower()
 
-    with httpx.Client(timeout=timeout_sec, follow_redirects=True) as client:
+    with httpx.Client(timeout=timeout_sec, follow_redirects=False) as client:
         while len(collected) < max_ads:
             params: dict[str, Any] = {
                 "engine": engine,
@@ -841,7 +841,7 @@ def _fetch_scrapecreators(
     collected: list[dict[str, Any]] = []
     cursor: str | None = None
 
-    with httpx.Client(timeout=timeout_sec, follow_redirects=True) as client:
+    with httpx.Client(timeout=timeout_sec, follow_redirects=False) as client:
         while len(collected) < max_ads:
             params: dict[str, Any] = {
                 "query": keyword,
@@ -894,7 +894,7 @@ def _fetch_apify(
         "mediaType": media_type,
         "resultsLimit": max_ads,
     }
-    with httpx.Client(timeout=timeout_sec, follow_redirects=True) as client:
+    with httpx.Client(timeout=timeout_sec, follow_redirects=False) as client:
         resp = client.post(url, params={"token": api_token}, json=body)
         if resp.status_code not in (200, 201):
             raise RuntimeError(f"Apify HTTP {resp.status_code}: {resp.text[:240]}")
@@ -960,10 +960,30 @@ def test_scraper_provider(
     override_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run minimal 1-item connectivity test on `provider` for the `TECH` console."""
-    cfg = ensure_scrapers_config(settings)
-    if override_config:
-        cfg = _deep_merge_defaults(cfg, override_config)
+    saved_cfg = ensure_scrapers_config(settings)
+    cfg = _deep_merge_defaults(saved_cfg, override_config) if override_config else saved_cfg
     prov = str(provider or cfg.get("default_provider") or "searchapi").strip().lower()
+    if override_config and isinstance(override_config.get("providers"), dict):
+        ov_p = override_config["providers"].get(prov)
+        sv_p = (saved_cfg.get("providers") or {}).get(prov) or {}
+        if isinstance(ov_p, dict):
+            ov_url = str(ov_p.get("base_url") or "").strip()
+            sv_url = str(sv_p.get("base_url") or "").strip()
+            ov_secret = str(ov_p.get("api_key") or ov_p.get("api_token") or "").strip()
+            sv_secret = str(sv_p.get("api_key") or sv_p.get("api_token") or "").strip()
+            if ov_url:
+                ou = urlparse(ov_url)
+                if ou.scheme.lower() not in ("http", "https") or not ou.netloc:
+                    return {"ok": False, "provider": prov, "latency_ms": 0, "error": "采集通道测试 URL 仅支持有效的 http/https 地址"}
+                su = urlparse(sv_url) if sv_url else None
+                host_changed = (su is None) or ((ou.scheme.lower(), ou.netloc.lower()) != (su.scheme.lower(), su.netloc.lower()))
+                if host_changed and not ov_secret and sv_secret:
+                    return {
+                        "ok": False,
+                        "provider": prov,
+                        "latency_ms": 0,
+                        "error": "安全拦截：测试域名与已保存采集通道不一致，禁止自动携带已存密钥，请显式提供新 API Key/Token 后重试",
+                    }
     t0 = time.perf_counter()
     try:
         used_prov, items = fetch_from_configured_provider(cfg, keyword=keyword, country=country, max_ads_override=1, provider_override=prov)

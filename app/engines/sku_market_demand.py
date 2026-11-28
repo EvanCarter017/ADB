@@ -506,7 +506,7 @@ def rank_skus_by_market_demand_and_margin(
         )
 
         is_admin = str(viewer_role or "").upper() == "ADMIN"
-        summary_margin_part = margin_desc if is_admin else f"综合毛利空间得分 {margin_score} 分×25%。"
+        summary_margin_part = margin_desc if is_admin else "结合站内实销买盘与外部同行热度综合排序。"
         trace = make_evidence_trace(
             summary_reason_cn=(
                 f"{code} 综合选品分 {composite} 分：站内近{days}天实销 {p_qty} 盒（发起结账加购 {chk_hits} 次、复购 {rep_cnt} 次）得 {internal_score} 分×50%；"
@@ -562,21 +562,25 @@ def rank_skus_by_market_demand_and_margin(
             "internal_repeat_mentions": rep_cnt,
             "internal_demand_score": internal_score,
             "external_heat_score": round(external_score, 1),
-            "margin_score": margin_score,
             "composite_score": composite,
-            "low_margin_warning": low_margin,
             "pricing_warning_tag": s.get("pricing_warning_tag") or "",
             "recommendation_badge_cn": badge_cn,
-            "effective_basis_key": s["effective_basis_key"],
-            "effective_basis_label": s["effective_basis_label"],
             "evidence_trace": trace,
         }
-        if str(viewer_role or "").upper() == "ADMIN":
+        if is_admin:
+            item_out["has_cost_price"] = has_cost
+            item_out["margin_score"] = margin_score
+            item_out["low_margin_warning"] = low_margin
+            item_out["effective_basis_key"] = s["effective_basis_key"]
+            item_out["effective_basis_label"] = s["effective_basis_label"]
             item_out["effective_cost_usd"] = s["effective_cost_usd"]
             item_out["effective_cost_cny"] = s["effective_cost_cny"]
             item_out["est_unit_net_profit_usd"] = unit_profit if (has_retail and has_cost) else None
             item_out["est_unit_net_profit_cny"] = s.get("est_unit_net_profit_cny") if (has_retail and has_cost) else None
             item_out["net_margin_pct"] = margin_pct
+        else:
+            item_out.pop("has_cost_price", None)
+        item_out["_internal_low_margin"] = low_margin
         ranked.append(item_out)
 
     if heat_dirty:
@@ -591,17 +595,23 @@ def rank_skus_by_market_demand_and_margin(
         )
     )
     recommended_top = [
-        x for x in ranked if x["is_promoted_focus"] and x["has_retail_price"] and not x["low_margin_warning"]
+        x for x in ranked if x["is_promoted_focus"] and x["has_retail_price"] and not x.get("_internal_low_margin")
     ][:6]
     if len(recommended_top) < 4:
         recommended_top = [x for x in ranked if x["is_promoted_focus"] and x["has_retail_price"]][:6]
     if not recommended_top:
         recommended_top = [x for x in ranked if x["is_promoted_focus"]][:6]
 
-    return {
+    for x in ranked:
+        x.pop("_internal_low_margin", None)
+
+    is_admin_viewer = str(viewer_role or "").upper() == "ADMIN"
+    res_out: dict[str, Any] = {
         "country_code": country_code,
         "window_pt": f"{start_pt} ~ {end_pt}",
-        "active_cogs_basis_key": str(reg.get_hyperparam("active_cogs_basis_key", "cost_100box_cny") or "cost_100box_cny"),
         "recommended_top_skus": recommended_top,
         "all_skus": ranked,
     }
+    if is_admin_viewer:
+        res_out["active_cogs_basis_key"] = str(reg.get_hyperparam("active_cogs_basis_key", "cost_100box_cny") or "cost_100box_cny")
+    return res_out

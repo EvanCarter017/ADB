@@ -1313,6 +1313,12 @@ def confirm_and_issue_store_link(
                     )
             except ValueError:
                 pass
+    is_forced_override = bool(force_issue and (was_hard_blocked or was_soft_hold))
+    if is_forced_override:
+        con.execute(
+            "UPDATE creatives_vault SET is_forced_issue = 1 WHERE global_cr_id = ?",
+            (global_cr_id,),
+        )
     con.commit()
 
     setup_card = build_meta_ads_setup_card(

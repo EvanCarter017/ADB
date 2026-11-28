@@ -2759,6 +2759,134 @@
   // =========================================================================
   // ADMIN TAB 1: 全盘数据总览（AdTech Command Screen · 5 组交互图表 + 1:1 字段守恒）
   // =========================================================================
+  function _renderDoorOpenerMatrixCard(isAdmin = false) {
+    const dm = STATE.wb?.door_opener_matrix;
+    if (!dm) return "";
+    const archs = Array.isArray(dm.by_archetype) ? dm.by_archetype : [];
+    const crs = Array.isArray(dm.by_creative) ? dm.by_creative : [];
+    return `
+      <section class="stage-box" id="door-opener-matrix-box">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 class="section-title">🚪 合规门面品 → 主力大盒跨 SKU 转化矩阵（仅首单实付）</h2>
+            <div class="small muted">${esc(dm.summary_cn || "自动追踪不同过审门面招揽的实收客单与王牌主力大盒连带率")}</div>
+          </div>
+          <span class="pill-tag">已归因首单 ${Number(dm.attributed_first_orders || 0)} / ${Number(dm.total_first_orders || 0)} 笔</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>门面流派</th>
+                <th>素材 / 首单</th>
+                <th>平均实收客单 (升单倍数)</th>
+                <th>主力大盒渗透 / 免邮达标</th>
+                ${isAdmin ? "<th>扣费后净毛利 / 现金 POAS</th>" : ""}
+                <th>实销王牌 SKU</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${archs.map(a => {
+                const topSkus = (a.top_sold_skus || []).map(x => `<span class="${x.is_flagship ? "pill-ok" : "pill-muted"} mono">${esc(x.sku)}×${x.qty}</span>`).join(" ") || '<span class="muted">—</span>';
+                const poasTxt = a.cash_poas_ratio != null ? `${Number(a.cash_poas_ratio).toFixed(2)}x` : "—";
+                return `
+                  <tr>
+                    <td><strong>${esc(a.archetype_short_cn || a.archetype_label_cn)}</strong><div class="small muted">${esc(a.desc_cn || "")}</div></td>
+                    <td class="mono">${Number(a.creatives_cnt || 0)} 套 / <strong>${Number(a.paid_orders_cnt || 0)} 单</strong></td>
+                    <td class="mono">${Number(a.paid_orders_cnt || 0) > 0 ? `<strong>$${fmtUsd(a.avg_aov_usd)}</strong> <span class="pill-tag">${Number(a.upsell_multiple || 0).toFixed(1)}x</span>` : '<span class="muted">—</span>'}</td>
+                    <td class="mono">${Number(a.paid_orders_cnt || 0) > 0 ? `主力 ${Number(a.flagship_sku_penetration_pct || 0).toFixed(0)}% · 免邮 ${Number(a.free_shipping_hit_rate_pct || 0).toFixed(0)}%` : '<span class="muted">—</span>'}</td>
+                    ${isAdmin ? `<td class="mono">${Number(a.paid_orders_cnt || 0) > 0 ? `<strong>$${fmtUsd(a.total_acct_profit_usd)}</strong> · POAS ${poasTxt}` : '<span class="muted">—</span>'}</td>` : ""}
+                    <td><div class="chip-row" style="gap:4px;">${topSkus}</div></td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+        ${crs.length ? `
+          <div class="recessed-box small" style="padding:8px 10px; gap:6px;">
+            <strong>🏆 已归因实付素材明细（门面 → 实销主力款）：</strong>
+            <div class="chip-row" style="gap:6px; flex-wrap:wrap;">
+              ${crs.slice(0, 8).map(c => {
+                const sk = (c.top_sold_skus || []).slice(0, 3).map(x => `${x.sku}×${x.qty}`).join("+") || "-";
+                const prof = isAdmin && c.total_acct_profit_usd != null ? ` · 净利$${fmtUsd(c.total_acct_profit_usd)}` : "";
+                return `<span class="pill-ok mono" translate="no">${esc(c.global_cr_id)} (${esc(c.archetype_short_cn)}) · ${c.paid_orders_cnt}单 均$${fmtUsd(c.avg_aov_usd)} → ${esc(sk)}${prof}</span>`;
+              }).join("")}
+            </div>
+          </div>
+        ` : ""}
+      </section>
+    `;
+  }
+
+  function _renderUnpaidThreeBucketRadarCard(radarObj, isTech = false) {
+    if (!radarObj || !Array.isArray(radarObj.sites)) return "";
+    const ft = radarObj.fleet_totals || {};
+    const sites = radarObj.sites || [];
+    const protIds = Array.isArray(radarObj.protected_site_ids) ? radarObj.protected_site_ids : [];
+    const showUsd = !isTech && ft.unpaid_usd !== undefined;
+    return `
+      <section class="stage-box" id="unpaid-three-bucket-radar">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 class="section-title">🛡️ 收银台三段失血雷达与通道异常保护盾（零客户隐私 · 近 ${Number(radarObj.lookback_days || 7)} 天）</h2>
+            <div class="small muted">将未付流失拆为【地址步断层 / 建单未付弃购 / 网关硬拒付】，凡 48h 实付率 &lt;30% 或网关失败率 &ge;40% 自动触发站级通道保护盾（严禁催投手误砍好图）。</div>
+          </div>
+          <span class="${protIds.length ? "pill-warn" : "pill-ok"}">${protIds.length ? `🛡️ ${protIds.length} 站处于通道保护态 (${esc(protIds.join(", "))})` : "✅ 全站通道运行平稳"}</span>
+        </div>
+        <div class="grid-3">
+          <div class="recessed-box small" style="padding:9px 11px;">
+            <div class="muted">桶 1 · 地址步流失（发起结账未填地址）</div>
+            <div class="mono" style="font-size:18px; font-weight:700; margin-top:2px;">${Number(ft.bucket1_address_drop_cnt || 0)} 人</div>
+            <div class="muted">定位表单脚本 / 运费弹窗劝退卡点</div>
+          </div>
+          <div class="recessed-box small" style="padding:9px 11px;">
+            <div class="muted">桶 2 · 建单未付弃购（停留 created）</div>
+            <div class="mono" style="font-size:18px; font-weight:700; margin-top:2px;">${Number(ft.bucket2_created_cnt || 0)} 笔${showUsd ? ` · $${fmtUsd(ft.bucket2_created_usd)}` : ""}</div>
+            <div class="muted">定位高客单犹豫 / 凑单免邮与召回邮件</div>
+          </div>
+          <div class="recessed-box small" style="padding:9px 11px; border-color:${Number(ft.bucket3_gateway_fail_cnt || 0) > 0 ? "rgba(239,68,68,0.45)" : "var(--border)"};">
+            <div class="muted">桶 3 · 网关硬拒付（FAILED / 通道报错）</div>
+            <div class="mono" style="font-size:18px; font-weight:700; color:${Number(ft.bucket3_gateway_fail_cnt || 0) > 0 ? "var(--signal-err)" : "inherit"}; margin-top:2px;">${Number(ft.bucket3_gateway_fail_cnt || 0)} 笔${showUsd ? ` · $${fmtUsd(ft.bucket3_gateway_fail_usd)}` : ""}</div>
+            <div class="muted">${(ft.error_codes || []).slice(0, 3).map(e => `${esc(e.code)}(${e.cnt})`).join(" · ") || "暂无网关报错码"}</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>站点</th>
+                <th>通道保护盾 (48h)</th>
+                <th>桶 1 · 地址步流失</th>
+                <th>桶 2 · 建单未付</th>
+                <th>桶 3 · 网关硬拒付 &amp; 错误码</th>
+                <th>诊断与动作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sites.map(s => {
+                const b1 = s.bucket1_address_step || {};
+                const b2 = s.bucket2_created_abandoned || {};
+                const b3 = s.bucket3_gateway_declined || {};
+                const errTags = (b3.error_codes || []).slice(0, 3).map(e => `<span class="pill-err mono">${esc(e.code)}×${e.cnt}</span>`).join(" ");
+                return `
+                  <tr>
+                    <td><strong class="mono">${esc(s.site_id)}</strong><div class="small muted">${esc(s.site_display_name || "")}</div></td>
+                    <td>${s.shield_active ? `<span class="pill-warn">🛡️ 保护中 (实付${s.paid_rate_48h_pct ?? 0}% / 拒付${s.gateway_fail_rate_48h_pct ?? 0}%)</span>` : `<span class="pill-ok">正常${s.paid_completion_rate_pct != null ? ` (${s.paid_completion_rate_pct}%)` : ""}</span>`}</td>
+                    <td class="mono">${Number(b1.drop_cnt || 0)} / ${Number(b1.checkout_cnt || 0)} 人${Number(b1.checkout_cnt || 0) > 0 ? ` (${Number(b1.drop_rate_pct || 0).toFixed(0)}%)` : ""}</td>
+                    <td class="mono">${Number(b2.cnt || 0)} 笔${showUsd && b2.usd != null ? ` ($${fmtUsd(b2.usd)})` : ""}</td>
+                    <td><div class="mono">${Number(b3.cnt || 0)} 笔${showUsd && b3.usd != null ? ` ($${fmtUsd(b3.usd)})` : ""}</div>${errTags ? `<div class="chip-row" style="gap:4px; margin-top:3px;">${errTags}</div>` : ""}</td>
+                    <td class="small">${esc(s.diagnosis_cn || "")}</td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
   function renderAdminOverview() {
     const main = document.getElementById("app-main");
     const c = STATE.adminCharts;
@@ -3142,6 +3270,8 @@
             <div class="kpi-sub">美区参考预警线 $${c.breakeven_us_usd} / 单 · 活跃户 ${roi.active_accounts_cnt || 0} 个</div>
           </div>
         </div>
+
+        ${_renderUnpaidThreeBucketRadarCard(STATE.wb?.unpaid_three_bucket_radar, false)}
 
         <!-- Dual-Layer Site Budget Cap Governance + Click-to-Focus 14-Dim Ad Metrics -->
         ${(() => {
@@ -8518,6 +8648,8 @@
     const colVerdictHtml = `
       <div class="chip-row" style="gap:4px;">
         ${badgeHtml}
+        ${it.whale_roas_green_shield && !isBlacklisted ? `<span class="pill-ok" title="高客单多盒大单账面 ROAS 跑赢保护线，禁止误砍">🟢 大单绿灯盾</span>` : ""}
+        ${it.traffic_regime_badge_cn && !isBlacklisted ? `<span class="${it.traffic_regime === "SOFT_THROTTLE_RISK" ? "pill-warn" : "pill-ok"}">${esc(it.traffic_regime_badge_cn)}</span>` : ""}
         ${it.fault_stage_cn && !isBlacklisted ? `<span class="pill-tag" title="${esc(it.fault_stage_detail_cn || "")}">${esc(it.fault_stage_cn)}</span>` : ""}
       </div>
       ${it.verdict_sub_tag && !isBlacklisted ? `<div class="small" style="margin-top:3px; font-weight:600;">${esc(_plainChineseGuide(it.verdict_sub_tag))}</div>` : ""}
@@ -9768,6 +9900,7 @@
 
     main.innerHTML = `
       ${renderHorseRaceWarRoomHtml(false)}
+      ${_renderDoorOpenerMatrixCard(false)}
 
       <!-- RED BOX 2 (图 2): 素材 + CSV 报表 + 独立站 14 维数据 AI 深度分析窗（彻底移除本站今日预算分配） -->
       <div class="stage-box" id="hr-window-ai-box" style="gap:10px;">
@@ -9836,6 +9969,7 @@
 
     main.innerHTML = `
       ${renderHorseRaceWarRoomHtml(true)}
+      ${_renderDoorOpenerMatrixCard(true)}
 
       <div class="grid-2">
         <div class="stage-box">
@@ -12723,6 +12857,7 @@
 
     main.innerHTML = `
       ${topoHtml}
+      ${_renderUnpaidThreeBucketRadarCard(STATE.techOverview?.unpaid_three_bucket_radar, true)}
       ${siteBrandAssignHtml}
       <div class="stage-box">
         <div class="row-between">
@@ -14360,6 +14495,7 @@
               <input id="inp-fx-rate" class="cell-edit" style="width:68px;" type="number" step="0.01" min="0.1" value="${fxRate}">
               <span class="small muted">CNY</span>
               <button type="button" id="btn-save-fx" class="lumi-btn lumi-btn--small">保存汇率</button>
+              <button type="button" id="btn-recalc-fallback-orders" class="lumi-btn lumi-btn--tonal lumi-btn--small" title="仅重算历史曾按 0.375 兜底估算的实付订单（已锁真实目录成本快照的订单绝不改动）">🔄 重算历史兜底估算单</button>
             </div>
             <div class="chip-row">
               <span class="small muted">显示/编辑口径：</span>
@@ -14825,6 +14961,16 @@
         STATE.roasSandboxOverride = null;
         await refreshWorkbenchData();
         toast(`统一折算汇率已更新为 1 USD = ${val} CNY`);
+        renderAdminConfig();
+      } catch (err) { toast(err.message); }
+    });
+
+    document.getElementById("btn-recalc-fallback-orders")?.addEventListener("click", async () => {
+      if (!confirm("确认仅对历史按 0.375 兜底估算的实付订单重算最新货盘成本与专线运费？（已锁真实目录成本快照的订单不会改动）")) return;
+      try {
+        const r = await api("/api/admin/orders/recalc-fallback-costs", { method: "POST" });
+        await refreshWorkbenchData();
+        toast(`重算完成：更新 ${r.recalculated_orders_cnt} 笔兜底估算单（跳过 ${r.skipped_locked_orders_cnt} 笔已锁真实快照单，账面净利变动 ${r.delta_acct_profit_usd >= 0 ? "+" : ""}$${r.delta_acct_profit_usd}）`);
         renderAdminConfig();
       } catch (err) { toast(err.message); }
     });

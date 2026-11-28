@@ -341,7 +341,8 @@ def test_2_full_backbone_e2e_closure_and_five_view_verdict_consistency(topo_env,
             },
         ],
     }
-    pull_res = gh.post("/api/store/s0008/pull-bridge", json={"bridge_payload": bridge_payload})
+    assert gh.post("/api/store/s0008/pull-bridge", json={"bridge_payload": bridge_payload}).status_code == 403
+    pull_res = admin.post("/api/store/s0008/pull-bridge", json={"bridge_payload": bridge_payload})
     assert pull_res.status_code == 200, pull_res.text
     pull_json = pull_res.json()
     assert pull_json["ok"] is True

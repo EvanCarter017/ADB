@@ -24,6 +24,7 @@ from ..utils.tz_clock import (
 from .evidence_builder import (
     build_cited_ads,
     build_cited_orders,
+    build_unpaid_three_bucket_radar,
     make_evidence_trace,
 )
 from .horse_race_engine import (
@@ -1210,6 +1211,8 @@ def build_buyer_cockpit(
         "four_step_funnel": four_step_funnel,
         "store_funnel_bridge": bridge_funnel,
         "unpaid_failure_summary_cn": unpaid_failure_summary_cn,
+        "unpaid_three_bucket_radar": build_unpaid_three_bucket_radar(con, site_ids=site_ids),
+        "gateway_outage_shield": ueval["war_room"].get("gateway_outage_shield"),
         "probe_funnel_averages": ueval["war_room"].get("probe_funnel_averages"),
         "country_market_watermarks": ueval["war_room"].get("country_market_watermarks"),
         "period_board": {
