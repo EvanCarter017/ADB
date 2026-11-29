@@ -518,7 +518,7 @@ def evaluate_creative_runs_for_knowledge_vault(
         FROM v_ad_canonical_latest v
         LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
         WHERE COALESCE(v.ad_objective_kind, 'WEBSITE_CONVERSION') != 'MESSAGING'
-        GROUP BY COALESCE(v.global_cr_id, v.ad_id || ':' || v.country_code), v.country_code, COALESCE(l.account_status, 'ACTIVE')
+        GROUP BY COALESCE(NULLIF(v.global_cr_id, ''), v.ad_id || ':' || v.country_code), v.country_code, COALESCE(l.account_status, 'ACTIVE')
         """
     ).fetchall()
 
@@ -585,6 +585,38 @@ def evaluate_creative_runs_for_knowledge_vault(
             by_bound_cr.setdefault(cid, []).append(d)
         else:
             unbound_legacy_snaps.append(d)
+
+    # Capture $0-spend HARD_BLOCKED / REJECTED creatives directly from `creatives_vault` even before any CSV snapshot exists
+    for cid, cv in cv_map.items():
+        if cid in by_bound_cr:
+            continue
+        lc_u0 = str(cv.get("lifecycle_state") or "").upper()
+        if lc_u0 in ("HARD_BLOCKED", "REJECTED", "DISAPPROVED"):
+            censored_early_ban_ids.append(cid)
+            cc0 = str(cv.get("target_country") or "US").upper()
+            norm_hk0 = normalize_hook_tag(cv.get("hook_tag"), "价格优势")
+            norm_sp0 = normalize_selling_point_tag(cv.get("selling_point_tag"), "纯度")
+            distilled_cases.append(
+                {
+                    "case_id": f"case_comp_rej_{cid}",
+                    "source_cr_id": cid,
+                    "site_id": cv.get("site_id"),
+                    "country_code": cc0,
+                    "polarity": "COMPLIANCE_REJECTED",
+                    "hook_tag": norm_hk0,
+                    "selling_point_tag": norm_sp0,
+                    "camera_angle_tag": str(cv.get("camera_angle_tag") or "UNKNOWN"),
+                    "scene_carrier_tag": str(cv.get("scene_carrier_tag") or "UNKNOWN"),
+                    "cash_poas_ratio": None,
+                    "realized_cps_usd": None,
+                    "failure_stage": "COMPLIANCE_PRE_DELIVERY",
+                    "attribution_mode": str(cv.get("attribution_mode") or "BOUND_VERIFIED").strip().upper(),
+                    "title_cn": f"零花费前置拒登/拦截合规负样本 ({cc0})",
+                    "lesson_summary_cn": "该素材尚未产生消耗即在前置审图或平台初审被硬拒/封停，已豁免后验胜率惩罚并记入合规避坑负样本库，后续严禁复用其违禁文案与画面元素。",
+                    "copy_snippet": str(cv.get("primary_text") or "")[:160],
+                    "keyword_tokens_json": json.dumps(_tokenize_keywords(f"拒登 拦截 合规 {norm_hk0} {norm_sp0} {cv.get('primary_text')}"), ensure_ascii=False),
+                }
+            )
 
     for cid, snaps in by_bound_cr.items():
         cv = cv_map[cid]
@@ -1152,7 +1184,8 @@ def ensure_knowledge_vault_initialized(con: sqlite3.Connection) -> None:
     if cnt > 0:
         return
     eval_res = evaluate_creative_runs_for_knowledge_vault(DynamicRegistry(con))
-    con.execute("BEGIN")
+    if not con.in_transaction:
+        con.execute("BEGIN")
     try:
         _write_posteriors_and_cases_tx(con, eval_res["posteriors"], eval_res["cases"], eval_res["censored_early_ban_ids"])
         con.commit()
@@ -1308,10 +1341,8 @@ def stage_weekly_knowledge_sync(
         "slot_diffs_cn": slot_diffs_cn,
     }
 
-    # Mark `is_censored_early_ban` audit flag on censored creatives so Admin can inspect them immediately
-    for cid in eval_res["censored_early_ban_ids"]:
-        con.execute("UPDATE creatives_vault SET is_censored_early_ban = 1 WHERE global_cr_id = ?", (cid,))
-
+    # Staging preview is strictly side-effect-free on `creatives_vault` so 1-click rollback restores exact pre-apply state;
+    # `is_censored_early_ban = 1` is written only when Admin clicks Apply (`apply_knowledge_sync_batch`).
     con.execute(
         """
         INSERT INTO knowledge_sync_staging (
@@ -1357,7 +1388,8 @@ def apply_knowledge_sync_batch(con: sqlite3.Connection, batch_id: str, approved_
     proposed = json.loads(row["proposed_diff_json"] or "{}")
     now_iso = utc_now_iso()
 
-    con.execute("BEGIN")
+    if not con.in_transaction:
+        con.execute("BEGIN")
     try:
         con.execute(
             "UPDATE knowledge_sync_staging SET previous_snapshot_json = ? WHERE batch_id = ?",
@@ -1393,10 +1425,13 @@ def rollback_knowledge_sync_batch(con: sqlite3.Connection, batch_id: str) -> dic
     row = con.execute("SELECT * FROM knowledge_sync_staging WHERE batch_id = ?", (batch_id,)).fetchone()
     if not row:
         raise ValueError(f"未找到知识库同步批次: {batch_id}")
+    if str(row["status"] or "").upper() != "APPLIED":
+        raise ValueError(f"批次 {batch_id} 当前状态为 {row['status']}，仅已审批写入（APPLIED）的批次允许回滚")
     prev = json.loads(row["previous_snapshot_json"] or "{}")
     now_iso = utc_now_iso()
 
-    con.execute("BEGIN")
+    if not con.in_transaction:
+        con.execute("BEGIN")
     try:
         con.execute("DELETE FROM contrastive_case_vault")
         _write_posteriors_and_cases_tx(

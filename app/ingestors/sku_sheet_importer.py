@@ -389,9 +389,7 @@ def confirm_sku_sheet_import(
     if not sku_col:
         raise TableParseError("请先指定【SKU 简称】对应列")
 
-    fx = float(fx_rate) if (fx_rate is not None and float(fx_rate) > 0) else reg.get_float("fx_usd_cny", 6.67)
-    if persist_fx_rate and fx > 0:
-        reg.set_hyperparam("fx_usd_cny", round(fx, 4))
+    fx = float(fx_rate) if (fx_rate is not None and float(fx_rate) > 0) else reg.get_float("fx_usd_cny", 6.66)
 
     retail_col = str(mapping.get("retail_price") or mapping.get("retail_price_usd") or "").strip()
     full_name_col = str(mapping.get("product_full_name") or "").strip()
@@ -423,6 +421,16 @@ def confirm_sku_sheet_import(
         raise TableParseError("导入前端售价表时，请指定【前端售价列】")
     if scope == "COST_ONLY" and not tier_cols:
         raise TableParseError("未识别到有效的拿货成本列，请检查表头或选择对应价格列")
+
+    valid_sku_rows = [
+        r for r in rows
+        if str(r.get(sku_col) or "").strip().upper() not in {"", "SKU", "简称", "产品简称", "总计", "合计", "TOTAL", "NAN", "NONE"}
+    ]
+    if not valid_sku_rows:
+        raise TableParseError("表格内未检测到任何有效 SKU 数据行，已取消导入以保护现有货盘")
+
+    if persist_fx_rate and fx > 0:
+        reg.set_hyperparam("fx_usd_cny", round(fx, 4))
 
     eff_cost_curr = str(cost_currency or "").strip().upper()
     if eff_cost_curr not in ("CNY", "USD"):
@@ -679,7 +687,7 @@ def rollback_sku_snapshot(reg: DynamicRegistry, snapshot_index: int = 0) -> dict
                 r.get("external_market_heat") or "NORMAL",
                 int(r.get("is_manual_pinned") or 0),
                 r.get("pricing_warning_tag") or "",
-                int(r.get("is_promoted_focus") or 1),
+                1 if r.get("is_promoted_focus") is None else int(r["is_promoted_focus"]),
                 now,
             ),
         )

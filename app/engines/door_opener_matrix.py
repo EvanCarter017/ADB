@@ -273,8 +273,14 @@ def build_door_opener_matrix(
             sc = str(it.get("sku") or "").strip().upper()
             if not sc:
                 continue
-            qty = max(1, int(float(it.get("qty") or 1)))
-            price = float(it.get("price") or 0.0)
+            try:
+                qty = max(1, int(float(str(it.get("qty") or 1).replace(",", "").strip())))
+            except (TypeError, ValueError):
+                qty = 1
+            try:
+                price = float(re.sub(r"[^0-9.\-]", "", str(it.get("price") or 0.0)) or 0.0)
+            except (TypeError, ValueError):
+                price = 0.0
             is_fl = is_flagship_sku(sc)
             if is_fl:
                 order_has_flagship = True
@@ -382,7 +388,7 @@ def build_door_opener_matrix(
         by_archetype.sort(
             key=lambda x: (
                 -int(x["paid_orders_cnt"] > 0),
-                -float(x.get("cash_poas_ratio") or -999.0),
+                -(float(x["cash_poas_ratio"]) if x.get("cash_poas_ratio") is not None else -999.0),
                 -float(x.get("total_acct_profit_usd") or 0.0),
                 -int(x["paid_orders_cnt"]),
             )

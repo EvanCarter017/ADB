@@ -783,11 +783,13 @@ def _sync_wa_ledger_from_legacy_scalar(con: sqlite3.Connection) -> None:
             created_gmt = str(r["created_at"] or now_iso)
             con.execute(
                 """
-                INSERT OR REPLACE INTO whatsapp_inquiries_ledger (
+                INSERT INTO whatsapp_inquiries_ledger (
                     inquiry_id, site_id, global_cr_id, country_code, is_qualified_wholesale,
                     qualified_leads_cnt, estimated_order_usd, customer_tag, note_text,
                     created_at_gmt, settlement_date_pt
                 ) VALUES (?, ?, ?, ?, 1, ?, 0.0, 'SYNC_BASELINE', '历史素材高意向批发询盘基线同步', ?, ?)
+                ON CONFLICT(inquiry_id) DO UPDATE SET
+                    qualified_leads_cnt = whatsapp_inquiries_ledger.qualified_leads_cnt + excluded.qualified_leads_cnt
                 """,
                 (
                     f"WA_SYNC_{r['global_cr_id']}",
@@ -966,12 +968,24 @@ def _run_v31_idempotent_migrations(con: sqlite3.Connection) -> None:
         """
     )
 
-    # Ensure useful indexes on newly added columns
+    # Ensure useful indexes on hot predicates
     con.execute(
         "CREATE INDEX IF NOT EXISTS ix_uo_settlement_pt ON unified_orders(site_id, settlement_date_pt, payment_status)"
     )
     con.execute(
+        "CREATE INDEX IF NOT EXISTS ix_uo_attr_cr ON unified_orders(attributed_cr_id, is_internal_test, payment_status)"
+    )
+    con.execute(
         "CREATE INDEX IF NOT EXISTS ix_ais_settlement_pt ON ad_insights_snapshots(site_id, settlement_date_pt, snapshot_kind)"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS ix_ais_user_id ON ad_insights_snapshots(user_id_at_time)"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS ix_ais_acct_kind_date ON ad_insights_snapshots(ad_account_id, snapshot_kind, country_code, report_end_date)"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS ix_ais_global_cr ON ad_insights_snapshots(global_cr_id)"
     )
     con.execute(
         "CREATE INDEX IF NOT EXISTS ix_vp14_settlement_pt ON visitor_profiles_14d(site_id, settlement_date_pt)"

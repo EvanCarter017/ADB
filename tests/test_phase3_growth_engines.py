@@ -647,7 +647,7 @@ def test_p3_4_compliance_rejected_distillation_shipping_recalc_and_pr_copy(phase
     finally:
         con.close()
     assert float(fb_after["snapshot_cogs_usd"]) == pytest.approx(50.0, abs=0.1)
-    assert float(fb_after["shipping_cost_usd"]) == pytest.approx(63.06, abs=0.05)
+    assert float(fb_after["shipping_cost_usd"]) == pytest.approx(55.0, abs=0.05)  # frozen historical shipping preserved!
     assert float(lk_after["snapshot_cogs_usd"]) == pytest.approx(62.97, abs=0.05)  # strictly untouched!
     assert float(lk_after["shipping_cost_usd"]) == pytest.approx(55.0, abs=0.05)
 

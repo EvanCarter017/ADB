@@ -846,9 +846,11 @@ def resolve_creative_visitor_stats(
                 eff_end = expand_store_daily_end_date(end_date_pt, r["store_timezone"])
                 d_vis = d_val = d_ih = d_im = d_atc = d_chk = d_ord = 0
                 matched_any = False
+                has_valid_day_buckets = False
                 for dk, dm in d_map.items():
                     if dk == "_meta_tz" or not isinstance(dm, dict):
                         continue
+                    has_valid_day_buckets = True
                     d_norm = str(dk)[:10]
                     if start_date_pt and d_norm < start_date_pt:
                         continue
@@ -862,7 +864,7 @@ def resolve_creative_visitor_stats(
                     d_atc += max(0, int(dm.get("add_to_cart") or 0))
                     d_chk += max(0, int(dm.get("checkout") or 0))
                     d_ord += max(0, int(dm.get("orders") or 0))
-                if matched_any:
+                if matched_any or has_valid_day_buckets:
                     vis, val, ih, im, atc, chk, ords = d_vis, d_val, d_ih, d_im, d_atc, d_chk, d_ord
 
         prof: dict[str, Any] = {}
@@ -875,8 +877,8 @@ def resolve_creative_visitor_stats(
                 prof = {}
 
         eff_n = max(vis, val)
-        if eff_n <= 0 and prof:
-            # Infer visitor total from OS/device map when scalar counts are zero in narrow windows
+        if eff_n <= 0 and prof and not (start_date_pt or end_date_pt):
+            # Infer visitor total from OS/device map only on all-time queries (never leak lifetime totals into zero-visit date windows)
             for dim_k in ("os", "device", "country"):
                 if isinstance(prof.get(dim_k), dict):
                     eff_n = max(eff_n, int(round(sum(float(v or 0) for v in prof[dim_k].values()))))
@@ -1028,7 +1030,7 @@ def scrub_evidence_for_role(trace: dict[str, Any], viewer_role: str = "BUYER") -
     return cleaned
 
 
-def _is_gateway_hard_failure_row(row: dict[str, Any]) -> bool:
+def is_gateway_hard_failure_row(row: dict[str, Any]) -> bool:
     """Return True if an `UNPAID_CHECKOUT` order reflects an explicit payment gateway decline/failure."""
     p_norm = str(row.get("payment_status_norm") or "").strip().upper()
     last_st = str(row.get("last_attempt_state") or "").strip().lower()
@@ -1041,6 +1043,9 @@ def _is_gateway_hard_failure_row(row: dict[str, Any]) -> bool:
     if err_c:
         return True
     return False
+
+
+_is_gateway_hard_failure_row = is_gateway_hard_failure_row
 
 
 def _sanitize_gateway_error_code(raw_code: str | None, raw_reason: str | None) -> str:
@@ -1125,7 +1130,7 @@ def build_unpaid_three_bucket_radar(
             "sites": [],
         }
 
-    # Query non-test PAID & UNPAID_CHECKOUT orders (strictly zero PII columns!)
+    # Query non-test PAID & UNPAID_CHECKOUT website orders (strictly zero PII columns!)
     ph = ",".join("?" * len(eff_sids))
     ord_rows = con.execute(
         f"""
@@ -1135,6 +1140,7 @@ def build_unpaid_three_bucket_radar(
         FROM unified_orders
         WHERE is_internal_test = 0
           AND payment_status IN ('PAID', 'UNPAID_CHECKOUT')
+          AND COALESCE(order_source, 'STORE_1ST') IN ('STORE_1ST', 'STORE_REPEAT')
           AND site_id IN ({ph})
         """,
         eff_sids,
@@ -1167,13 +1173,15 @@ def build_unpaid_three_bucket_radar(
     protected_site_ids: list[str] = []
     sites_out: list[dict[str, Any]] = []
 
+    from ..utils.tz_clock import today_pt_str
+
+    anchor_dt = _parse_d(today_pt_str()) or datetime.now(timezone.utc)
+    cut_window = (anchor_dt - timedelta(days=max(0, int(lookback_days) - 1))).strftime("%Y-%m-%d")
+    cut_48h = (anchor_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+
     for sid in eff_sids:
         sm = site_meta[sid]
         ords = by_site_orders.get(sid) or []
-        dates = [dt for dt in (_parse_d(o.get("d_pt")) for o in ords) if dt is not None]
-        max_dt = max(dates) if dates else datetime.now(timezone.utc)
-        cut_window = (max_dt - timedelta(days=max(1, int(lookback_days) - 1))).strftime("%Y-%m-%d")
-        cut_48h = (max_dt - timedelta(days=1)).strftime("%Y-%m-%d")
 
         # Bucket 1 from WP Bridge `store_funnel_snapshot_json`
         snap: dict[str, Any] = {}
@@ -1187,18 +1195,16 @@ def build_unpaid_three_bucket_radar(
         chk_cnt = 0
         addr_cnt = 0
         daily_map = snap.get("daily_totals_by_day")
-        if isinstance(daily_map, dict) and daily_map:
-            day_keys = sorted(k for k in daily_map.keys() if len(str(k)) >= 10)
-            recent_days = day_keys[-max(1, int(lookback_days)) :]
-            for dk in recent_days:
-                dv = daily_map.get(dk)
-                if not isinstance(dv, dict):
+        has_daily_map = isinstance(daily_map, dict) and bool(daily_map)
+        if has_daily_map:
+            for dk, dv in daily_map.items():
+                if len(str(dk)) < 10 or str(dk)[:10] < cut_window or not isinstance(dv, dict):
                     continue
                 st_tot = dv.get("store_total") or dv.get("total") or {}
                 if isinstance(st_tot, dict):
                     chk_cnt += int(st_tot.get("checkout") or 0)
                     addr_cnt += int(st_tot.get("add_address") or 0)
-        if chk_cnt == 0:
+        elif not has_daily_map:
             st_tot = snap.get("store_total") or snap.get("dashboard_funnel") or snap.get("total") or {}
             if isinstance(st_tot, dict):
                 chk_cnt = int(st_tot.get("checkout") or 0)

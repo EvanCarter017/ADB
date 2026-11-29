@@ -23,6 +23,7 @@
     cockpitChatSession: null,
     cockpitFeedbackMap: {},
     adminChartDays: 14,
+    adminRangeKey: "14d_pt",
     adminFocusedSiteId: "",
     admin14dAggMode: "sum",
     admin14dQuickRange: "",
@@ -2282,6 +2283,7 @@
 
   function syncAdminPreviewSelect() {
     const previewSel = document.getElementById("admin-preview-select");
+    const bannerEl = document.getElementById("admin-preview-banner");
     if (!previewSel || !STATE.user) return;
     if (STATE.user.role === "ADMIN") {
       previewSel.classList.remove("is-hidden");
@@ -2295,8 +2297,33 @@
           `<option value="${esc(b.user_id)}" ${STATE.previewUserId === b.user_id ? "selected" : ""}>预览投手：${esc(b.display_name)} (${esc(b.buyer_code)})</option>`
         ).join("") +
         `<option value="__MANAGE__">⚙️ 管理成员与站点…</option>`;
+      if (bannerEl) {
+        const pb = activeBuyers.find(b => b.user_id === STATE.previewUserId);
+        if (pb) {
+          const siteNames = (STATE.wb?.sites || []).map(s => s.site_display_name || s.site_id).join(" / ");
+          bannerEl.classList.remove("is-hidden");
+          bannerEl.innerHTML = `
+            <div>👁️ 当前正在预览投手 <strong>${esc(pb.display_name)} (${esc(pb.buyer_code)})</strong> 视角${siteNames ? ` · 负责站点：${esc(siteNames)}` : ""}（全部页签已同步按该投手站点过滤）</div>
+            <button type="button" id="btn-exit-admin-preview" class="lumi-btn lumi-btn--small">退出预览 · 恢复超管全局</button>
+          `;
+          document.getElementById("btn-exit-admin-preview")?.addEventListener("click", async () => {
+            STATE.previewUserId = "";
+            STATE.activeTab = "overview";
+            await refreshWorkbenchData();
+            renderNavTabs();
+            await switchTab("overview");
+          });
+        } else {
+          bannerEl.classList.add("is-hidden");
+          bannerEl.innerHTML = "";
+        }
+      }
     } else {
       previewSel.classList.add("is-hidden");
+      if (bannerEl) {
+        bannerEl.classList.add("is-hidden");
+        bannerEl.innerHTML = "";
+      }
     }
   }
 
@@ -2487,7 +2514,7 @@
       document.getElementById("admin-preview-select")?.classList.add("is-hidden");
       STATE.techOverview = await api("/api/tech/overview");
       renderNavTabs();
-      await switchTab(bootTargetTab);
+      await switchTab(bootTargetTab, { reuseLoaded: true });
     } else {
       await refreshWorkbenchData();
       renderNavTabs();
@@ -2520,7 +2547,10 @@
       updateTopbarTelemetry();
       return;
     }
-    STATE.wb = await api("/api/workbench");
+    const wbUrl = (STATE.user?.role === "ADMIN" && STATE.previewUserId)
+      ? `/api/workbench?preview_user_id=${encodeURIComponent(STATE.previewUserId)}`
+      : "/api/workbench";
+    STATE.wb = await api(wbUrl);
     // Keep availableAdAccounts strictly synchronized with operable accounts from latest ledger state
     const freshOperable = (STATE.wb?.ad_accounts_all || STATE.wb?.ad_accounts || []).filter(isOperableAdAccount);
     STATE.availableAdAccounts = freshOperable;
@@ -2576,7 +2606,7 @@
     _updateTaskQueueNavBadge();
   }
 
-  async function switchTab(tabKey) {
+  async function switchTab(tabKey, opts = {}) {
     if (tabKey === "review_hub") {
       tabKey = (STATE.user?.role === "ADMIN" && !STATE.previewUserId) ? "review_rules" : "my_review_growth";
     } else if (tabKey === "creative_perf") {
@@ -2596,7 +2626,9 @@
     main.innerHTML = renderSkeletonDashboardHtml(tabKey);
     try {
       if (tabKey.startsWith("tech_")) {
-        STATE.techOverview = await api("/api/tech/overview");
+        if (!opts.reuseLoaded || !STATE.techOverview) {
+          STATE.techOverview = await api("/api/tech/overview");
+        }
         updateTopbarTelemetry();
       } else if (tabKey === "task_queue") {
         await Promise.all([
@@ -2604,7 +2636,8 @@
           api("/api/creative-lab/history").then(h => { STATE.labHistory = h.history || []; }).catch(() => {}),
         ]);
       } else if (tabKey === "overview") {
-        STATE.adminCharts = await api(`/api/admin/overview-charts?days=${STATE.adminChartDays}`);
+        const admRk = STATE.adminRangeKey || `${STATE.adminChartDays || 14}d_pt`;
+        STATE.adminCharts = await api(`/api/admin/overview-charts?range_key=${encodeURIComponent(admRk)}&days=${STATE.adminChartDays || 14}`);
         updateTopbarTelemetry();
       } else if (tabKey === "my_cockpit") {
         const qPrev = STATE.previewUserId ? `&preview_user_id=${encodeURIComponent(STATE.previewUserId)}` : "";
@@ -2671,6 +2704,7 @@
         if (STATE.hrEndDate) qsHr.set("end_date", STATE.hrEndDate);
         if (STATE.hrSiteFilter) qsHr.set("site_id", STATE.hrSiteFilter);
         if (STATE.hrCountryFilter) qsHr.set("country_code", STATE.hrCountryFilter);
+        if (STATE.user?.role === "ADMIN" && STATE.previewUserId) qsHr.set("preview_user_id", STATE.previewUserId);
         const [boardRes, fbRes] = await Promise.all([
           api(`/api/horse-race/board?${qsHr.toString()}`).catch(() => null),
           api("/api/ai/feedback?target_type=HORSE_RACE_WINDOW_AI").catch(() => null),
@@ -2689,8 +2723,11 @@
         if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
         STATE.labHistory = h.history || [];
       } else if (tabKey === "review_rules" || tabKey === "my_review_growth") {
+        const sessUrl = (STATE.user?.role === "ADMIN" && STATE.previewUserId)
+          ? `/api/review/sessions?preview_user_id=${encodeURIComponent(STATE.previewUserId)}`
+          : "/api/review/sessions";
         const [s, rec] = await Promise.all([
-          api("/api/review/sessions"),
+          api(sessUrl),
           api("/api/review/recommendations"),
         ]);
         if (STATE._tabReqSeq !== reqId || STATE.activeTab !== tabKey) return;
@@ -2845,7 +2882,7 @@
             <div class="mono" style="font-size:18px; font-weight:700; margin-top:2px;">${Number(ft.bucket2_created_cnt || 0)} 笔${showUsd ? ` · $${fmtUsd(ft.bucket2_created_usd)}` : ""}</div>
             <div class="muted">定位高客单犹豫 / 凑单免邮与召回邮件</div>
           </div>
-          <div class="recessed-box small" style="padding:9px 11px; border-color:${Number(ft.bucket3_gateway_fail_cnt || 0) > 0 ? "rgba(239,68,68,0.45)" : "var(--border)"};">
+          <div class="recessed-box small" style="padding:9px 11px; border-color:${Number(ft.bucket3_gateway_fail_cnt || 0) > 0 ? "rgba(239,68,68,0.45)" : "var(--border-hairline)"};">
             <div class="muted">桶 3 · 网关硬拒付（FAILED / 通道报错）</div>
             <div class="mono" style="font-size:18px; font-weight:700; color:${Number(ft.bucket3_gateway_fail_cnt || 0) > 0 ? "var(--signal-err)" : "inherit"}; margin-top:2px;">${Number(ft.bucket3_gateway_fail_cnt || 0)} 笔${showUsd ? ` · $${fmtUsd(ft.bucket3_gateway_fail_usd)}` : ""}</div>
             <div class="muted">${(ft.error_codes || []).slice(0, 3).map(e => `${esc(e.code)}(${e.cnt})`).join(" · ") || "暂无网关报错码"}</div>
@@ -3198,12 +3235,27 @@
     ` : "";
     const adminResurrectHtml = renderDeadAccountResurrectionsHtml(c.dead_account_resurrections || [], true);
 
-    const roiNum = Number(roi.true_global_roi || 0);
+    const curRangeKey = c.range_key || STATE.adminRangeKey || `${STATE.adminChartDays || 14}d_pt`;
+    const rangeLbl = c.range_label_cn || `近 ${STATE.adminChartDays || 14} 天`;
+    const isTodayRange = curRangeKey === "today_pt";
+    const wKpi = c.window_kpi_ledger || null;
+    const wBf = wKpi?.bridge_ad_funnel || {};
     const roiBench = Number(roi.target_roi_benchmark || 4.0);
+    const kpiPaidUsd = wKpi ? Number(wKpi.total_paid_usd || 0) : Number(roi.total_paid_usd || 0);
+    const kpiStorePaidUsd = wKpi ? Number(wKpi.store_paid_usd || 0) : Number(roi.store_paid_usd || 0);
+    const kpiWaPaidUsd = wKpi ? Number(wKpi.wa_paid_usd || 0) : Number(roi.wa_paid_usd || 0);
+    const kpiPaidCnt = wKpi ? Number(wKpi.paid_orders_cnt || 0) : Number(roi.paid_orders_cnt || 0);
+    const kpiSpendUsd = wKpi ? Number(wKpi.total_csv_spend_usd || 0) : Number(roi.true_full_ad_burn_usd || 0);
+    const kpiSpendWithFee = wKpi ? Number(wKpi.spend_with_fee_usd || 0) : Number(roi.true_full_ad_burn_usd || 0);
+    const kpiActiveSites = wKpi ? Number(wKpi.active_spend_sites_cnt || 0) : Number(roi.active_accounts_cnt || 0);
+    const roiNum = wKpi ? Number(wKpi.gross_roi || 0) : Number(roi.true_global_roi || 0);
     const roiPct = roiNum > 0 ? Math.min(100, (roiNum / (roiBench * 1.25)) * 100) : 0;
     const roiMarkerPct = Math.min(100, (roiBench / (roiBench * 1.25)) * 100);
     const roiTone = roiNum >= roiBench ? "ok" : (roiNum >= 2.0 ? "brand" : (roiNum > 0 ? "warn" : "brand"));
-    const netProfitVal = Number(roi.net_desk_profit_usd || 0);
+    const netProfitVal = wKpi ? Number(wKpi.est_net_profit_usd || 0) : Number(roi.net_desk_profit_usd || 0);
+    const todayLiveHint = (isTodayRange && Number(wBf.valid_visitors || 0) > 0)
+      ? ` · 今日广告进站 ${Number(wBf.valid_visitors || 0)} 人 / 加购 ${Number(wBf.add_to_cart || 0)} 人`
+      : "";
 
     main.innerHTML = `
       <div class="view-enter" id="admin-overview-root" style="display:flex; flex-direction:column; gap:14px;">
@@ -3212,62 +3264,63 @@
             <h1 class="cockpit-head-title">全盘数据总览</h1>
             <div class="cockpit-head-meta">
               <span class="mono">${esc(c.window_pt)}</span>
-              <span class="pill-muted" style="font-size:11px; padding:1px 7px;">已结算口径 · 截至昨日 T-1</span>
+              <span class="${isTodayRange ? "pill-warn" : "pill-muted"}" style="font-size:11px; padding:1px 7px;">${esc(c.status_badge_cn || "已结算口径 · 截至昨日 T-1")}</span>
               <span class="cockpit-meta-sep">·</span>
               <span>美区参考预警线 <strong class="mono">$${Number(c.breakeven_us_usd || 0)}</strong> / 单</span>
             </div>
           </div>
-          <div class="lumi-segmented-group" role="group" aria-label="统计周期切换">
-            ${[7, 14, 30].map(d => `<button type="button" class="lumi-segmented-btn ${STATE.adminChartDays === d ? "is-active" : ""}" data-chart-days="${d}" aria-pressed="${STATE.adminChartDays === d ? "true" : "false"}">近 ${d} 天</button>`).join("")}
+          <div class="chip-row" style="gap:8px; flex-wrap:wrap;">
+            <div class="lumi-segmented-group" role="group" aria-label="统计周期切换">
+              ${[["today_pt", "今日"], ["yesterday_pt", "昨日"], ["7d_pt", "近 7 天"], ["14d_pt", "近 14 天"], ["30d_pt", "近 30 天"]].map(([rkOpt, lblOpt]) => `<button type="button" class="lumi-segmented-btn ${curRangeKey === rkOpt ? "is-active" : ""}" data-admin-range="${rkOpt}" aria-pressed="${curRangeKey === rkOpt ? "true" : "false"}">${lblOpt}</button>`).join("")}
+            </div>
           </div>
         </div>
 
-        ${mustDoHtml}
         ${adminResurrectHtml}
 
-        <!-- 4 Hero AdTech KPI Target Tiles -->
+        <!-- 4 Hero AdTech KPI Target Tiles (Synced to selected top window + cumulative reference) -->
         <div class="kpi-grid">
           <div class="kpi-tile-adtech kpi-stagger">
             <div class="kpi-tile-head">
-              <span class="kpi-tile-label"><span class="kpi-entity-dot is-money"></span>全盘站内 + 私域总实收</span>
-              <span class="pill-ok">${roi.paid_orders_cnt || 0} 单</span>
+              <span class="kpi-tile-label"><span class="kpi-entity-dot is-money"></span>${esc(rangeLbl)}站内 + 私域总实收</span>
+              <span class="pill-ok">${kpiPaidCnt} 单</span>
             </div>
             <div class="kpi-tile-main">
-              <div class="kpi-tile-value">$${Number(roi.total_paid_usd || 0).toLocaleString()}</div>
+              <div class="kpi-tile-value">$${fmtUsd(kpiPaidUsd)}</div>
               ${revSparkSvg}
             </div>
-            <div class="kpi-sub">站内 $${Number(roi.store_paid_usd || 0).toLocaleString()} · 私域 $${Number(roi.wa_paid_usd || 0).toLocaleString()}</div>
+            <div class="kpi-sub">站内 $${fmtUsd(kpiStorePaidUsd)} · 私域 $${fmtUsd(kpiWaPaidUsd)}${esc(todayLiveHint)} · 累计 $${Number(roi.total_paid_usd || 0).toLocaleString()}</div>
           </div>
 
           <div class="kpi-tile-adtech kpi-stagger">
             <div class="kpi-tile-head">
-              <span class="kpi-tile-label"><span class="kpi-entity-dot"></span>全盘真实总消耗（含封户/点位）</span>
-              <span class="pill-muted">${roi.active_accounts_cnt || 0} 活户</span>
+              <span class="kpi-tile-label"><span class="kpi-entity-dot"></span>${esc(rangeLbl)}广告导表花费</span>
+              <span class="pill-muted">${kpiActiveSites} 活跃站</span>
             </div>
             <div class="kpi-tile-main">
-              <div class="kpi-tile-value">$${Number(roi.true_full_ad_burn_usd || 0).toLocaleString()}</div>
+              <div class="kpi-tile-value">$${fmtUsd(kpiSpendUsd)}</div>
               ${spendSparkSvg}
             </div>
-            <div class="kpi-sub">活跃导表 $${Number(roi.active_csv_spend_usd || 0).toLocaleString()} · 死户未导出 $${Number(roi.unexported_dead_burn_usd || 0).toLocaleString()}</div>
+            <div class="kpi-sub">含点位估算 $${fmtUsd(kpiSpendWithFee)} · 累计含封户总耗 $${Number(roi.true_full_ad_burn_usd || 0).toLocaleString()}</div>
           </div>
 
           <div class="kpi-tile-adtech kpi-stagger">
             <div class="kpi-tile-head">
-              <span class="kpi-tile-label"><span class="kpi-entity-dot ${roiTone === "ok" ? "is-money" : (roiTone === "warn" ? "is-warn" : "")}"></span>真实全盘 ROI（对比参考 4.0x）</span>
+              <span class="kpi-tile-label"><span class="kpi-entity-dot ${roiTone === "ok" ? "is-money" : (roiTone === "warn" ? "is-warn" : "")}"></span>${esc(rangeLbl)}全盘 ROI（对比参考 4.0x）</span>
               <span class="${roiNum >= roiBench ? "pill-ok" : "pill-muted"}">目标 ${roiBench.toFixed(1)}x</span>
             </div>
-            <div class="kpi-tile-value">${roi.true_global_roi ? roi.true_global_roi + "x" : "计算中"}</div>
+            <div class="kpi-tile-value">${roiNum > 0 ? roiNum.toFixed(2) + "x" : (isTodayRange ? "盘中待导表" : "—")}</div>
             ${buildTickBarHtml(roiPct, roiTone, roiMarkerPct)}
-            <div class="kpi-sub">仅活跃户表面 ROI：${roi.partial_active_roi ? roi.partial_active_roi + "x" : "—"}</div>
+            <div class="kpi-sub">含点位 ROI：${wKpi?.true_window_roi != null ? Number(wKpi.true_window_roi).toFixed(2) + "x" : "—"}${wKpi?.avg_cpa_usd != null ? ` · 单均 CPA $${fmtUsd(wKpi.avg_cpa_usd)}` : ""} · 累计真 ROI ${roi.true_global_roi ? roi.true_global_roi + "x" : "—"}</div>
           </div>
 
           <div class="kpi-tile-adtech kpi-stagger">
             <div class="kpi-tile-head">
-              <span class="kpi-tile-label"><span class="kpi-entity-dot ${netProfitVal >= 0 ? "is-money" : "is-err"}"></span>全盘预估账面净利润</span>
+              <span class="kpi-tile-label"><span class="kpi-entity-dot ${netProfitVal >= 0 ? "is-money" : "is-err"}"></span>${esc(rangeLbl)}预估账面净利润</span>
               <span class="${netProfitVal >= 0 ? "pill-ok" : "pill-err"}">${netProfitVal >= 0 ? "正毛利" : "亏损警示"}</span>
             </div>
-            <div class="kpi-tile-value ${netProfitVal >= 0 ? "is-ok" : "is-err"}">$${netProfitVal.toLocaleString()}</div>
-            <div class="kpi-sub">美区参考预警线 $${c.breakeven_us_usd} / 单 · 活跃户 ${roi.active_accounts_cnt || 0} 个</div>
+            <div class="kpi-tile-value ${netProfitVal >= 0 ? "is-ok" : "is-err"}">$${fmtUsd(netProfitVal)}</div>
+            <div class="kpi-sub">累计预估净利 $${Number(roi.net_desk_profit_usd || 0).toLocaleString()} · 活跃户 ${roi.active_accounts_cnt || 0} 个</div>
           </div>
         </div>
 
@@ -3326,7 +3379,7 @@
                     `}
                 </div>
                 <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
-                  <button type="button" class="lumi-chip ${quickKey === "" ? "is-active" : ""}" data-admin-14d-range="">跟随全盘 (近 ${STATE.adminChartDays} 天)</button>
+                  <button type="button" class="lumi-chip ${quickKey === "" ? "is-active" : ""}" data-admin-14d-range="">跟随全盘 (${esc(rangeLbl)})</button>
                   <button type="button" class="lumi-chip ${quickKey === "today_pt" ? "is-active" : ""}" data-admin-14d-range="today_pt">今日</button>
                   <button type="button" class="lumi-chip ${quickKey === "yesterday_pt" ? "is-active" : ""}" data-admin-14d-range="yesterday_pt">昨日</button>
                 </div>
@@ -3491,7 +3544,7 @@
 
           <section class="stage-box">
             <div class="row-between" style="flex-wrap:wrap; gap:6px;">
-              <h2 class="sub-title">图 2：各站点 / 投手出单量与单均成本（近 ${STATE.adminChartDays} 天）</h2>
+              <h2 class="sub-title">图 2：各站点 / 投手出单量与单均成本（${esc(rangeLbl)}）</h2>
               <div class="chip-row" style="gap:6px;">
                 <span class="${totalOrders2 > 0 ? "pill-ok" : "pill-muted"} mono">合计 ${totalOrders2} 单</span>
                 ${totalRev2 > 0 ? `<span class="pill-tag mono">实付 $${fmtUsd(totalRev2)}</span>` : ""}
@@ -3526,7 +3579,7 @@
         <div class="grid-2">
           <section class="stage-box">
             <div class="row-between">
-              <h2 class="sub-title">图 3：全盘五步转化漏斗与流失卡点</h2>
+              <h2 class="sub-title">图 3：全盘五步转化漏斗与流失卡点（${esc(rangeLbl)}）</h2>
               <span class="small muted">展示 → 点击 → 进站 → 结账/询盘 → 实付</span>
             </div>
             <div class="funnel-step-list">${funnelHtml}</div>
@@ -3562,17 +3615,20 @@
       </div>
     `;
 
-    main.querySelectorAll("[data-chart-days]").forEach(btn => {
+    main.querySelectorAll("[data-admin-range]").forEach(btn => {
       btn.addEventListener("click", async () => {
-        const nextDays = Number(btn.getAttribute("data-chart-days"));
-        STATE.adminChartDays = nextDays;
+        const nextRk = btn.getAttribute("data-admin-range") || "14d_pt";
+        STATE.adminRangeKey = nextRk;
+        if (nextRk === "7d_pt") STATE.adminChartDays = 7;
+        else if (nextRk === "14d_pt") STATE.adminChartDays = 14;
+        else if (nextRk === "30d_pt") STATE.adminChartDays = 30;
         STATE.admin14dQuickRange = "";
         STATE.admin14dOverrideBoard = null;
         const reqId = ++STATE._overviewReqSeq;
         const rootEl = document.getElementById("admin-overview-root");
         if (rootEl) rootEl.classList.add("is-stale-loading");
         try {
-          const nextCharts = await api(`/api/admin/overview-charts?days=${nextDays}`);
+          const nextCharts = await api(`/api/admin/overview-charts?range_key=${encodeURIComponent(nextRk)}&days=${STATE.adminChartDays || 14}`);
           if (STATE._overviewReqSeq !== reqId || STATE.activeTab !== "overview") return;
           STATE.adminCharts = nextCharts;
           updateTopbarTelemetry();
@@ -3714,7 +3770,8 @@
             STATE.cockpitPeriodBoard = STATE.cockpit?.period_board || null;
           }
           if (STATE.user?.role === "ADMIN" && STATE.activeTab === "overview") {
-            STATE.adminCharts = await api(`/api/admin/overview-charts?days=${STATE.adminChartDays || 14}`);
+            const admRk = STATE.adminRangeKey || `${STATE.adminChartDays || 14}d_pt`;
+            STATE.adminCharts = await api(`/api/admin/overview-charts?range_key=${encodeURIComponent(admRk)}&days=${STATE.adminChartDays || 14}`);
           }
           const exMsg = res.exempted_commitments_count > 0 ? `，并自动豁免 ${res.exempted_commitments_count} 项关联待办考核` : "";
           toast(`账户【${rawAcc}】已更新为「${res.account_status_cn}」${exMsg}`);
@@ -7302,7 +7359,7 @@
             const lpChk = pc.landing_match_check || {};
             const sugs = pc.copy_suggestions || [];
             return `
-              <div style="display:flex; flex-direction:column; gap:10px; border:1px solid var(--outline-variant); border-radius:10px; padding:12px; background:var(--surface-container-low);">
+              <div style="display:flex; flex-direction:column; gap:10px; border:1px solid var(--border-strong); border-radius:10px; padding:12px; background:var(--bg-inset);">
                 <div class="${vCls} small" style="margin:0;">
                   <div class="row-between" style="flex-wrap:wrap; gap:6px;">
                     <strong>${vBadge} · ${esc(pc.verdict_label_cn || "预检完成")}</strong>
@@ -7393,7 +7450,7 @@
                   ${issuedDesc ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-copy-txt="${esc(issuedDesc)}">📋 复制副标题</button>` : ""}
                 </div>
               ` : ""}
-              <div class="recessed-box small" style="background:var(--surface-container-low); display:flex; flex-direction:column; gap:4px;">
+              <div class="recessed-box small" style="background:var(--bg-inset); display:flex; flex-direction:column; gap:4px;">
                 <div style="font-weight:700;">📌 Facebook 后台 3 步核对：</div>
                 <div>1. <strong>广告系列</strong>：目标选「销量」→ 关掉「赋能型广告系列预算」</div>
                 <div>2. <strong>广告组</strong>：转化发生的位置选「网站」→ 成效目标选「购物」→ 点「切换到原始受众选项」设年龄 <strong>${esc(activeRules.ageRange)}</strong> → <strong style="${activeRules.hasCloak ? "color:var(--error);" : ""}">${esc(activeRules.placementInlineCn)}</strong></div>
@@ -8375,6 +8432,7 @@
     if (rawKey === "tab1" || rawKey === "testing") return "testing";
     if (rawKey === "tab2" || rawKey === "tab3" || rawKey === "winners") return "winners";
     if (rawKey === "tab4" || rawKey === "eliminated") return "eliminated";
+    if (rawKey === "team_winners_ref") return "team_winners_ref";
     return "all_running";
   }
 
@@ -8551,7 +8609,8 @@
   }
 
   function _renderUnifiedCreativeRow(it, isAdmin, isEliminatedView, rankCtx = {}) {
-    const isBlacklisted = isEliminatedView || it.lifecycle_state === "BLACKLISTED" || it.cohort_mode === "legacy_falsified";
+    const isStoppedArchive = it.verdict_code === "ALREADY_STOPPED";
+    const isBlacklisted = !isStoppedArchive && (isEliminatedView || it.lifecycle_state === "BLACKLISTED" || it.cohort_mode === "legacy_falsified");
     const rankNum = rankCtx.rankNum || null;
     const maxSpend = Math.max(1, Number(rankCtx.maxSpend || 1));
     const maxRacePower = Math.max(1, Number(rankCtx.maxRacePower || 1));
@@ -8659,7 +8718,12 @@
 
     // Column 5: Actions
     let primaryActHtml = "";
-    if (isBlacklisted) {
+    if (isStoppedArchive) {
+      primaryActHtml = `
+        <span class="pill-muted" title="${esc(it.stopped_reason_cn || "Meta 后台已关停，仅作留底复盘")}">⏹️ 已关停</span>
+        <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-hr-blacklist="${esc(it.global_cr_id)}" data-hr-reason="已关停确认淘汰">锁指纹防重传</button>
+      `;
+    } else if (isBlacklisted) {
       primaryActHtml = `<span class="pill-muted" title="已锁定图像指纹，拦截重复上传">已锁指纹</span>`;
     } else if (it.verdict_code === "PENDING_LAUNCH") {
       primaryActHtml = `
@@ -8700,6 +8764,11 @@
       ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-hr-ai-remix="${esc(it.global_cr_id)}" data-hr-is-admin="${isAdmin ? "1" : "0"}">✨ 照这张再做新图</button>`
       : "";
 
+    const dlOrigUrl = it.download_url || (it.global_cr_id ? `/api/media/creative/${encodeURIComponent(it.global_cr_id)}?download=1` : "");
+    const dlOrigBtnHtml = dlOrigUrl
+      ? `<a class="lumi-btn lumi-btn--small" href="${esc(dlOrigUrl)}" download data-hr-download-orig="${esc(it.global_cr_id)}" title="下载高清原图（改图防关联参考）">⬇ 原图</a>`
+      : "";
+
     return `
       <tr>
         <td style="padding-left:10px; padding-right:4px;">${isBlacklisted ? "" : `<input type="checkbox" class="chk-review-cr" value="${esc(it.global_cr_id)}">`}</td>
@@ -8712,6 +8781,7 @@
           <div class="chip-row">
             ${primaryActHtml}
             ${aiRemixBtnHtml}
+            ${dlOrigBtnHtml}
           </div>
         </td>
       </tr>
@@ -8731,6 +8801,7 @@
     const curEnd = STATE.hrEndDate || STATE.hrBoardData?.end_date_pt || curStart;
 
     STATE.hrActiveTab = _normalizeHrFilterKey(STATE.hrActiveTab);
+    if (isAdmin && STATE.hrActiveTab === "team_winners_ref") STATE.hrActiveTab = "all_running";
     const sortMode = STATE.hrSortBy || "race";
 
     const tab1All = hr.tab1_personal_horse_race || [];
@@ -8739,6 +8810,7 @@
     const tab4Falsified = tab4Obj.falsified_blacklist || [];
     const tab4UnvCr = tab4Obj.legacy_unverified_creatives || [];
     const tab4UnvSnap = tab4Obj.legacy_unverified_snapshots || [];
+    const teamRefBase = _dedupHrById(hr.tab_team_winners_ref || []);
 
     const allRunningBase = _dedupHrById([
       ...tab1All,
@@ -8751,6 +8823,7 @@
     );
     const eliminatedBase = _dedupHrById(tab4Falsified);
 
+    const isTeamRefView = (!isAdmin && STATE.hrActiveTab === "team_winners_ref");
     let activeSource = allRunningBase;
     let emptyHint = "当前暂无在跑素材。去【生成投放链接】上传图片生成追踪链接并开跑后，将自动显示在这里。";
     if (STATE.hrActiveTab === "testing") {
@@ -8761,15 +8834,31 @@
       emptyHint = "当前暂无主力赢家素材。";
     } else if (STATE.hrActiveTab === "eliminated") {
       activeSource = eliminatedBase;
-      emptyHint = "当前暂无已淘汰拉黑素材。";
+      emptyHint = "当前暂无已淘汰或已停投素材。";
+    } else if (isTeamRefView) {
+      activeSource = teamRefBase;
+      emptyHint = "当前暂无同事已出单或高意向验证好图可参考。";
     } else if (allRunningBase.length === 0 && winnersBase.length > 0) {
       emptyHint = `当前无新开跑测试图（历史赢家共 ${winnersBase.length} 张，可切到上方「主力赢家」查看）。`;
     }
 
     const isEliminatedView = STATE.hrActiveTab === "eliminated";
-    const filteredList = isEliminatedView ? _filterHrList(activeSource) : _sortHrList(_filterHrList(activeSource), sortMode);
+    const teamRefFiltered = isTeamRefView
+      ? teamRefBase.filter(it => {
+          if (STATE.hrCountryFilter && String(it.country_code || "").toUpperCase() !== STATE.hrCountryFilter) return false;
+          const kw = String(STATE.hrSearch || "").trim().toLowerCase();
+          if (kw) {
+            const hay = `${it.ref_code || ""} ${it.country_code || ""} ${it.hook_tag || ""} ${it.selling_point_tag || ""} ${it.headline_text || ""} ${it.primary_text || ""} ${it.landing_value || ""}`.toLowerCase();
+            if (!hay.includes(kw)) return false;
+          }
+          return true;
+        })
+      : [];
+    const filteredList = isTeamRefView
+      ? []
+      : (isEliminatedView ? _filterHrList(activeSource) : _sortHrList(_filterHrList(activeSource), sortMode));
     const maxSpendInList = Math.max(1, ...filteredList.map(x => Number(x.spend_usd || 0)));
-    const rankedCandidates = isEliminatedView ? [] : filteredList.filter(x => _hrHasRealSignal(x));
+    const rankedCandidates = (isEliminatedView || isTeamRefView) ? [] : filteredList.filter(x => _hrHasRealSignal(x));
     const maxRacePower = Math.max(1, ...rankedCandidates.map(x => _hrRacePowerVal(x, sortMode)));
 
     let curRank = 0;
@@ -8781,6 +8870,46 @@
         maxRacePower,
         sortMode,
       });
+    }).join("");
+
+    const teamRefRowsHtml = teamRefFiltered.map(it => {
+      const dlUrl = it.download_url || `/api/media/team-winner/${encodeURIComponent(it.global_cr_id)}?download=1`;
+      const proofCls = it.proof_tier === "PAID_PROVEN" ? "pill-ok" : "pill-tag";
+      const copyPreview = String(it.primary_text || "").trim();
+      const copyShort = copyPreview.length > 110 ? copyPreview.slice(0, 110) + "…" : (copyPreview || "—");
+      return `
+        <tr>
+          <td>
+            <div style="display:flex; align-items:flex-start; gap:10px;">
+              <img class="thumb-sm" src="${esc(it.thumbnail_url)}" alt="${esc(it.ref_code || it.global_cr_id)}" data-preview-cr="${esc(it.global_cr_id)}" style="width:62px; height:62px; object-fit:cover; border-radius:8px; cursor:zoom-in; flex-shrink:0; border:1px solid var(--stroke-default);" onerror="this.style.opacity='0.25'">
+              <div style="min-width:0;">
+                <div class="chip-row" style="gap:5px; margin-bottom:4px;">
+                  <strong class="mono">${esc(it.ref_code || it.global_cr_id)}</strong>
+                  <span class="pill-muted">${esc(it.country_code || "US")}</span>
+                  <span class="${proofCls}">${esc(it.proof_badge_cn || "团队验证好图")}</span>
+                </div>
+                <div class="small muted">${esc(it.ctr_hint_cn || "")}</div>
+                <div class="small muted" style="color:var(--signal-warn); margin-top:2px;">仅作改图参考 · 严禁原图直传</div>
+              </div>
+            </div>
+          </td>
+          <td class="small">
+            <div><strong>钩子：</strong>${esc(it.hook_tag || "—")}</div>
+            <div><strong>卖点：</strong>${esc(it.selling_point_tag || "—")}</div>
+            <div class="muted"><strong>承接页：</strong>${esc(it.landing_value || "默认承接页")}</div>
+          </td>
+          <td class="small" style="max-width:340px;">
+            ${it.headline_text ? `<div style="font-weight:600; margin-bottom:3px;">${esc(it.headline_text)}</div>` : ""}
+            <div class="muted" style="white-space:pre-wrap; line-height:1.45;">${esc(copyShort)}</div>
+          </td>
+          <td>
+            <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
+              <a class="lumi-btn lumi-btn--accent lumi-btn--small" href="${esc(dlUrl)}" download data-hr-download-orig="${esc(it.global_cr_id)}" title="下载同事验证好图原图（请改图后再用）">⬇ 下载原图</a>
+              <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-preview-cr="${esc(it.global_cr_id)}">🔍 看大图与文案</button>
+            </div>
+          </td>
+        </tr>
+      `;
     }).join("");
 
     // Visual Top-3 Race Podium Strip (human-first visual ranking!)
@@ -8930,21 +9059,28 @@
               主力赢家 (${winnersBase.length})
             </button>
             <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "eliminated" ? "is-active" : ""}" data-hr-tab="eliminated">
-              已淘汰避坑 (${eliminatedBase.length})
+              已淘汰 / 已停投 (${eliminatedBase.length})
             </button>
+            ${!isAdmin ? `
+              <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "team_winners_ref" ? "is-active" : ""}" data-hr-tab="team_winners_ref">
+                🌟 团队好图参考 (${teamRefBase.length})
+              </button>
+            ` : ""}
           </div>
 
           <div class="chip-row" style="flex-wrap:wrap; gap:6px;">
-            <div class="hr-date-bar">
-              <span class="small muted">📅 美西结算日：</span>
-              <input type="date" id="inp-hr-start" class="input" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(curStart)}">
-              <span class="small muted">至</span>
-              <input type="date" id="inp-hr-end" class="input" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(curEnd)}">
-              <button type="button" id="btn-hr-apply-date" class="lumi-btn lumi-btn--accent lumi-btn--small">查该日赛马</button>
-              <button type="button" id="btn-hr-yday" class="lumi-btn lumi-btn--small" title="查看最新完整日结日（美西昨日 T-1）">昨日已结</button>
-              <button type="button" id="btn-hr-7d" class="lumi-btn lumi-btn--small" title="已结算近 7 天（T-7 ~ T-1，不含未日结今日）">近 7 天</button>
-              <button type="button" id="btn-hr-today" class="lumi-btn lumi-btn--small" title="查看美西今日盘中实时流量（未日结不报待传 CSV）">今日实时</button>
-            </div>
+            ${!isTeamRefView ? `
+              <div class="hr-date-bar">
+                <span class="small muted">📅 美西结算日：</span>
+                <input type="date" id="inp-hr-start" class="input" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(curStart)}">
+                <span class="small muted">至</span>
+                <input type="date" id="inp-hr-end" class="input" style="width:auto; padding:4px 8px; font-size:12px;" value="${esc(curEnd)}">
+                <button type="button" id="btn-hr-apply-date" class="lumi-btn lumi-btn--accent lumi-btn--small">查该日赛马</button>
+                <button type="button" id="btn-hr-yday" class="lumi-btn lumi-btn--small" title="查看最新完整日结日（美西昨日 T-1）">昨日已结</button>
+                <button type="button" id="btn-hr-7d" class="lumi-btn lumi-btn--small" title="已结算近 7 天（T-7 ~ T-1，不含未日结今日）">近 7 天</button>
+                <button type="button" id="btn-hr-today" class="lumi-btn lumi-btn--small" title="查看美西今日盘中实时流量（未日结不报待传 CSV）">今日实时</button>
+              </div>
+            ` : ""}
             ${isAdmin && sites.length > 1 ? `
               <select class="input" style="width:auto; padding:5px 10px;" id="hr-site-sel">
                 <option value="">全部站点 (${sites.length}站)</option>
@@ -8956,7 +9092,7 @@
               <option value="US" ${STATE.hrCountryFilter === "US" ? "selected" : ""}>US 美国</option>
               <option value="PR" ${STATE.hrCountryFilter === "PR" ? "selected" : ""}>PR 波多黎各</option>
             </select>
-            ${!isEliminatedView ? `
+            ${(!isEliminatedView && !isTeamRefView) ? `
               <select class="input" style="width:auto; padding:5px 10px;" id="hr-sort-sel" aria-label="赛马排名排序方式">
                 <option value="race" ${sortMode === "race" ? "selected" : ""}>🏆 综合赛马排名</option>
                 <option value="orders" ${sortMode === "orders" ? "selected" : ""}>🛒 实付单数多→少</option>
@@ -8966,51 +9102,73 @@
                 <option value="cpqi_asc" ${sortMode === "cpqi_asc" ? "selected" : ""}>🎯 单次意向成本低→高</option>
               </select>
             ` : ""}
-            <input class="input" style="width:170px; padding:5px 10px;" id="hr-search-inp" placeholder="搜编号 / 站点 / 投手…" value="${esc(STATE.hrSearch)}">
-            <button type="button" id="btn-hr-to-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">勾选去复盘</button>
+            <input class="input" style="width:170px; padding:5px 10px;" id="hr-search-inp" placeholder="${isTeamRefView ? "搜编号 / 卖点 / 文案…" : "搜编号 / 站点 / 投手…"}" value="${esc(STATE.hrSearch)}">
+            ${!isTeamRefView ? `<button type="button" id="btn-hr-to-review" class="lumi-btn lumi-btn--tonal lumi-btn--small">勾选去复盘</button>` : ""}
           </div>
         </div>
 
-        <div class="row-between small muted" style="padding:4px 0 6px;">
-          <div>
-            正在测试 <strong>${aboS.active_abo_count ?? 0}/${aboS.max_safe_slots ?? 6}</strong> 组
-            ${Number(aboS.pending_launch_count || 0) > 0 ? ` · 已领链待起量 <strong>${aboS.pending_launch_count}</strong> 张` : ""} ·
-            刚上新不满 2 天 <strong>${seedS.protected_48h_count ?? 0}</strong> 张 ·
-            跑出来的好图 <strong>${promS.winner_count ?? 0}</strong> 张
-            ${STATE.hrActiveTab === "winners" && isAdmin ? ` · <span>同风格图已自动归并取最优代表</span>` : ""}
+        ${isTeamRefView ? `
+          <div class="banner-info small" style="margin-top:8px;">
+            <strong>🛡️ 团队好图参考池（跨站脱敏）：</strong>
+            仅展示同事已出单或高意向验证的好图、钩子卖点与文案骨架（已隐去同事站点域名、花费与账目）。<strong>严禁原图直传！</strong>请下载原图后更换机位、前景载体或瓶盖/背景配色再上新防关联。
           </div>
-          <div>
-            ${isEliminatedView ? `
-              <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; font-weight:500;">
-                <input type="checkbox" id="chk-toggle-unverified" ${STATE.hrShowUnverified ? "checked" : ""}>
-                展开历史未绑码归档 (${tab4UnvCr.length}图 / ${tab4UnvSnap.length}组)
-              </label>
-            ` : (isAdmin ? `<a href="#" id="lnk-jump-intel" style="color:var(--primary); font-weight:500;">去外部爆款情报库找灵感 →</a>` : "")}
+          <div class="table-wrap" style="margin-top:8px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>参考图与验证信号</th>
+                  <th>钩子与卖点方向</th>
+                  <th>文案骨架参考</th>
+                  <th>原图下载与预览</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${teamRefRowsHtml || `<tr><td colspan="4" class="muted" style="text-align:center; padding:28px;">${esc(emptyHint)}</td></tr>`}
+              </tbody>
+            </table>
           </div>
-        </div>
+        ` : `
+          <div class="row-between small muted" style="padding:4px 0 6px;">
+            <div>
+              正在测试 <strong>${aboS.active_abo_count ?? 0}/${aboS.max_safe_slots ?? 6}</strong> 组
+              ${Number(aboS.pending_launch_count || 0) > 0 ? ` · 已领链待起量 <strong>${aboS.pending_launch_count}</strong> 张` : ""} ·
+              刚上新不满 2 天 <strong>${seedS.protected_48h_count ?? 0}</strong> 张 ·
+              跑出来的好图 <strong>${promS.winner_count ?? 0}</strong> 张
+              ${STATE.hrActiveTab === "winners" && isAdmin ? ` · <span>同风格图已自动归并取最优代表</span>` : ""}
+            </div>
+            <div>
+              ${isEliminatedView ? `
+                <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; font-weight:500;">
+                  <input type="checkbox" id="chk-toggle-unverified" ${STATE.hrShowUnverified ? "checked" : ""}>
+                  展开历史未绑码归档 (${tab4UnvCr.length}图 / ${tab4UnvSnap.length}组)
+                </label>
+              ` : (isAdmin ? `<a href="#" id="lnk-jump-intel" style="color:var(--primary); font-weight:500;">去外部爆款情报库找灵感 →</a>` : "")}
+            </div>
+          </div>
 
-        ${podiumHtml}
+          ${podiumHtml}
 
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th style="width:32px; padding-left:10px; padding-right:4px;"></th>
-                <th style="width:78px; text-align:center; padding-left:6px; padding-right:6px;">排名</th>
-                <th>素材与归属</th>
-                <th>广告花费与前端</th>
-                <th>站内漏斗与成交</th>
-                <th>当前诊断结论</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rowsHtml || `<tr><td colspan="7" class="muted" style="text-align:center; padding:28px;">${esc(emptyHint)}</td></tr>`}
-            </tbody>
-          </table>
-        </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:32px; padding-left:10px; padding-right:4px;"></th>
+                  <th style="width:78px; text-align:center; padding-left:6px; padding-right:6px;">排名</th>
+                  <th>素材与归属</th>
+                  <th>广告花费与前端</th>
+                  <th>站内漏斗与成交</th>
+                  <th>当前诊断结论</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rowsHtml || `<tr><td colspan="7" class="muted" style="text-align:center; padding:28px;">${esc(emptyHint)}</td></tr>`}
+              </tbody>
+            </table>
+          </div>
 
-        ${unvHtml}
+          ${unvHtml}
+        `}
       </div>
     `;
   }
@@ -9471,8 +9629,9 @@
       const _dispatchCrossSites = async (targetSiteIds, btnEl) => {
         if (!btnEl) return;
         try {
+          let dRes = null;
           await withAiLoading(btnEl, { label: "正在下发任务单", bannerHost: false }, async () => {
-            const dRes = await callAiAsync("/api/horse-race/dispatch-reuse-prescriptions", {
+            dRes = await callAiAsync("/api/horse-race/dispatch-reuse-prescriptions", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -9483,10 +9642,10 @@
                 prescriptions: crossList,
               }),
             }, `下发跨站爆款基因处方 (${crId})`);
-            btnEl.textContent = "✅ 已派发至投手今日任务";
-            btnEl.disabled = true;
-            toast(`✅ 已将脱敏爆款基因复用单下发至 ${dRes.dispatched_count} 个站点的投手【今日任务指引】（零原图防撞关联）`);
           });
+          btnEl.textContent = "✅ 已派发至投手今日任务";
+          btnEl.disabled = true;
+          toast(`✅ 已将脱敏爆款基因复用单下发至 ${dRes?.dispatched_count || targetSiteIds.length} 个站点的投手【今日任务指引】（零原图防撞关联）`);
         } catch (err) {
           toast("派发失败：" + err.message);
         }
@@ -9514,6 +9673,7 @@
       ...(hr.tab2_global_top10 || []),
       ...(hr.tab3_main_and_legacy_winners || []),
       ...(hr.tab4_falsified_and_archive?.falsified_blacklist || []),
+      ...(hr.tab_team_winners_ref || []),
     ]);
 
     const fetchHorseRaceForWindow = async (sDate, eDate) => {
@@ -9604,36 +9764,74 @@
       switchTab(targetReviewTab);
     });
 
+    container.querySelectorAll("[data-hr-download-orig]").forEach(a => {
+      a.addEventListener("click", () => {
+        toast("⬇️ 正在下载高清原图（提醒：跨站/复投请务必更换构图或底色防关联）");
+      });
+    });
+
     container.querySelectorAll("[data-preview-cr]").forEach(img => {
       img.addEventListener("click", () => {
         const it = allCards.find(x => x.global_cr_id === img.dataset.previewCr);
         if (!it) return;
         const hdSrc = it.full_image_url || it.thumbnail_url || "";
         const fbSrc = it.thumb_url || "";
-        openModal(`素材详情 · ${it.global_cr_id}`, `
+        const dlUrl = it.download_url || (it.is_team_winner_ref
+          ? `/api/media/team-winner/${encodeURIComponent(it.global_cr_id)}?download=1`
+          : `/api/media/creative/${encodeURIComponent(it.global_cr_id)}?download=1`);
+        const modalTitle = it.is_team_winner_ref
+          ? `团队好图参考 · ${it.ref_code || it.global_cr_id}`
+          : `素材详情 · ${it.global_cr_id}`;
+        const copyBundle = [it.headline_text, it.primary_text, it.description_text].filter(Boolean).join("\n\n");
+        openModal(modalTitle, `
           <div class="split-grid">
-            <img src="${esc(hdSrc)}" data-fb="${esc(fbSrc)}" onerror="if(this.dataset.fb&&this.src!==this.dataset.fb)this.src=this.dataset.fb" style="width:100%; border-radius:12px; border:1px solid var(--stroke-default);">
             <div style="display:flex; flex-direction:column; gap:10px;">
-              <div><strong>站点：</strong>${esc(it.site_display_name)} · <strong>投手：</strong>${esc(it.creator_name || "—")} · <strong>市场：</strong>${esc(it.country_code)}</div>
-              ${it.cross_site_dup_warning ? `<div class="banner-err small">⚠️ ${esc(it.cross_site_dup_warning)}</div>` : ""}
+              <img src="${esc(hdSrc)}" data-fb="${esc(fbSrc)}" onerror="if(this.dataset.fb&&this.src!==this.dataset.fb)this.src=this.dataset.fb" style="width:100%; border-radius:12px; border:1px solid var(--stroke-default);">
+              <div class="chip-row" style="justify-content:space-between;">
+                <a class="lumi-btn lumi-btn--accent lumi-btn--small" id="btn-download-preview-orig" href="${esc(dlUrl)}" download>⬇ 下载高清原图</a>
+                <span class="small muted">提醒：跨站/复投须改构图或底色防关联</span>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              ${it.is_team_winner_ref ? `
+                <div class="chip-row" style="gap:6px;">
+                  <span class="${it.proof_tier === "PAID_PROVEN" ? "pill-ok" : "pill-tag"}">${esc(it.proof_badge_cn || "团队验证好图")}</span>
+                  <span class="pill-muted">市场：${esc(it.country_code || "US")}</span>
+                  ${it.ctr_hint_cn ? `<span class="small muted">${esc(it.ctr_hint_cn)}</span>` : ""}
+                </div>
+                <div class="banner-err small">${esc(it.anti_assoc_note_cn || "⚠️ 严禁原图直传！请下载后更换机位/背景/瓶盖配色再上新防关联。")}</div>
+              ` : `
+                <div><strong>站点：</strong>${esc(it.site_display_name)} · <strong>投手：</strong>${esc(it.creator_name || "—")} · <strong>市场：</strong>${esc(it.country_code)}</div>
+                ${it.cross_site_dup_warning ? `<div class="banner-err small">⚠️ ${esc(it.cross_site_dup_warning)}</div>` : ""}
+              `}
               <div class="recessed-box small">
                 <div><strong>钩子方向：</strong>${esc(it.hook_tag || "—")} · <strong>核心卖点：</strong>${esc(it.selling_point_tag || "—")}</div>
                 <div><strong>承接落地页：</strong>${esc(it.landing_value || "默认承接页")}</div>
               </div>
               <div class="recessed-box small">
+                <div class="row-between" style="margin-bottom:4px;">
+                  <strong>文案参考骨架</strong>
+                  ${copyBundle ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" id="btn-copy-preview-copy">复制文案</button>` : ""}
+                </div>
                 <div><strong>主文案：</strong><div style="white-space:pre-wrap; margin-top:2px;">${esc(it.primary_text || "—")}</div></div>
                 <div style="margin-top:4px;"><strong>标题：</strong>${esc(it.headline_text || "—")} · <strong>副标题：</strong>${esc(it.description_text || "—")}</div>
               </div>
-              <div class="small">
-                <div class="row-between" style="margin-bottom:4px;">
-                  <strong>专属追踪链接</strong>
-                  ${it.tracking_url ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" id="btn-copy-preview-url">复制链接</button>` : ""}
+              ${!it.is_team_winner_ref ? `
+                <div class="small">
+                  <div class="row-between" style="margin-bottom:4px;">
+                    <strong>专属追踪链接</strong>
+                    ${it.tracking_url ? `<button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" id="btn-copy-preview-url">复制链接</button>` : ""}
+                  </div>
+                  <div class="mono muted" style="word-break:break-all;">${esc(it.tracking_url || "—")}</div>
                 </div>
-                <div class="mono muted" style="word-break:break-all;">${esc(it.tracking_url || "—")}</div>
-              </div>
+              ` : ""}
             </div>
           </div>
         `);
+        document.getElementById("btn-download-preview-orig")?.addEventListener("click", () => {
+          toast("⬇️ 正在下载高清原图（提醒：跨站/复投请务必更换构图或底色防关联）");
+        });
+        document.getElementById("btn-copy-preview-copy")?.addEventListener("click", () => copyText(copyBundle));
         document.getElementById("btn-copy-preview-url")?.addEventListener("click", () => copyText(it.tracking_url || ""));
       });
     });
@@ -13617,7 +13815,18 @@
                             ${st === "APPLIED" ? `<button type="button" class="lumi-btn lumi-btn--danger lumi-btn--small" data-admin-kv-rollback="${esc(b.batch_id)}">↩ 无损回滚</button>` : ""}
                           </div>
                         </div>
-                        ${diffs.length ? `<div class="muted" style="margin-top:4px; line-height:1.45;">${diffs.map(d => esc(typeof d === "string" ? d : JSON.stringify(d))).join("<br>")}</div>` : ""}
+                        ${diffs.length ? `<div class="muted" style="margin-top:4px; line-height:1.5;">${diffs.map(d => {
+                          if (typeof d === "string") return esc(d);
+                          if (!d || typeof d !== "object") return "";
+                          const sk = d.slot_key || `${d.country_code || "US"} · ${d.hook_tag || "-"} × ${d.selling_point_tag || "-"}`;
+                          const wOld = d.old_win_rate_pct != null ? `${Number(d.old_win_rate_pct).toFixed(1)}%` : "冷启动";
+                          const wNew = d.new_win_rate_pct != null ? `${Number(d.new_win_rate_pct).toFixed(1)}%` : "-";
+                          const nOld = Number(d.old_settled_runs || 0);
+                          const nNew = Number(d.new_settled_runs || 0);
+                          const poas = d.cash_poas_ratio != null ? ` · 现金 POAS ${Number(d.cash_poas_ratio).toFixed(2)}x` : "";
+                          const cps = d.realized_cps_usd != null ? ` · 实收单均 $${Number(d.realized_cps_usd).toFixed(2)}` : "";
+                          return `• <strong>${esc(sk)}</strong>：胜率 ${esc(wOld)} → ${esc(wNew)}（样本 ${nOld} → ${nNew} 组${esc(poas)}${esc(cps)}）`;
+                        }).filter(Boolean).join("<br>")}</div>` : ""}
                       </div>
                     `;
                   }).join("");
@@ -16579,7 +16788,7 @@
   document.getElementById("admin-preview-select").addEventListener("change", async e => {
     if (e.target.value === "__MANAGE__") {
       STATE.previewUserId = "";
-      syncAdminPreviewSelect();
+      await refreshWorkbenchData();
       STATE.activeTab = "config";
       renderNavTabs();
       await switchTab("config");
@@ -16592,7 +16801,9 @@
     STATE.labFavFolder = "";
     STATE.labSelectedFolder = "";
     STATE.labSelectedIntelIds = new Set();
+    STATE.hrSiteFilter = "";
     STATE.activeTab = STATE.previewUserId ? "my_cockpit" : "overview";
+    await refreshWorkbenchData();
     renderNavTabs();
     await switchTab(STATE.activeTab);
   });

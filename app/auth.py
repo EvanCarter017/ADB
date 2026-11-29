@@ -5,11 +5,13 @@ Supports role-based access control:
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import hmac
 import json
 import secrets
 import sqlite3
+import threading
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -18,14 +20,17 @@ from .config.dynamic_registry import DynamicRegistry
 from .settings import AppSettings
 
 
+@lru_cache(maxsize=128)
 def hash_password(password: str, salt: str = "pab_v3_salt") -> str:
     dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
     return f"pbkdf2${salt}${dk.hex()}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    if not stored_hash or not stored_hash.startswith("pbkdf2$"):
-        return hmac.compare_digest(password, stored_hash or "")
+    if not stored_hash or not password:
+        return False
+    if not stored_hash.startswith("pbkdf2$"):
+        return hmac.compare_digest(password, stored_hash)
     parts = stored_hash.split("$", 2)
     if len(parts) != 3:
         return False
@@ -33,29 +38,50 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(expected, stored_hash)
 
 
+_SESSION_FILE_LOCK = threading.Lock()
+_SESSION_CACHE: dict[str, tuple[int, int, dict[str, str]]] = {}
+
+
 class SessionManager:
     def __init__(self, settings: AppSettings):
         self.path = settings.sessions_path
 
     def _load(self) -> dict[str, str]:
-        if self.path.exists():
+        key = str(self.path)
+        with _SESSION_FILE_LOCK:
+            if not self.path.exists():
+                _SESSION_CACHE.pop(key, None)
+                return {}
             try:
+                st = self.path.stat()
+                cached = _SESSION_CACHE.get(key)
+                if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                    return dict(cached[2])
                 data = json.loads(self.path.read_text(encoding="utf-8"))
+                out: dict[str, str] = {}
                 if isinstance(data, dict):
-                    out: dict[str, str] = {}
                     for k, v in data.items():
                         if isinstance(v, dict) and v.get("user_id"):
                             out[str(k)] = str(v["user_id"])
                         elif isinstance(v, str) and v.strip():
                             out[str(k)] = v.strip()
-                    return out
+                _SESSION_CACHE[key] = (st.st_mtime_ns, st.st_size, dict(out))
+                return out
             except (ValueError, OSError):
-                pass
-        return {}
+                return {}
 
     def _save(self, sessions: dict[str, str]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(sessions, ensure_ascii=False), encoding="utf-8")
+        key = str(self.path)
+        with _SESSION_FILE_LOCK:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_p = self.path.with_suffix(".json.tmp")
+            tmp_p.write_text(json.dumps(sessions, ensure_ascii=False), encoding="utf-8")
+            tmp_p.replace(self.path)
+            try:
+                st = self.path.stat()
+                _SESSION_CACHE[key] = (st.st_mtime_ns, st.st_size, dict(sessions))
+            except OSError:
+                _SESSION_CACHE.pop(key, None)
 
     def create_session(self, user_id: str) -> str:
         sessions = self._load()
@@ -100,10 +126,16 @@ def get_current_user_context(request: Request, settings: AppSettings, con: sqlit
     role = row["role"].upper()
     allowed_sites = reg.get_user_active_site_ids(uid, role)
     onboarding_done = int(row["onboarding_done"] or 0) if "onboarding_done" in row.keys() else 0
-    csv_cnt = con.execute(
-        "SELECT COUNT(*) AS n FROM ad_insights_snapshots WHERE user_id_at_time = ?",
-        (uid,),
-    ).fetchone()["n"]
+    req_path = request.url.path if getattr(request, "url", None) else ""
+    skip_csv_probe = role != "BUYER" or onboarding_done == 1 or req_path.startswith("/api/media/") or req_path.startswith("/api/adlib/media") or req_path.startswith("/api/ai-jobs")
+    if skip_csv_probe:
+        csv_cnt = 1 if onboarding_done else 0
+    else:
+        has_csv = con.execute(
+            "SELECT 1 FROM ad_insights_snapshots WHERE user_id_at_time = ? LIMIT 1",
+            (uid,),
+        ).fetchone()
+        csv_cnt = 1 if has_csv else 0
 
     return {
         "user_id": row["user_id"],

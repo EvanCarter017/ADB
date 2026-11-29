@@ -553,7 +553,7 @@ def analyze_creative_standalone(
         tot_spend = sum(a["spend_usd"] for a in cited_ads)
         tot_impr = sum(a["impressions"] for a in cited_ads)
         tot_clicks = sum(a["link_clicks"] for a in cited_ads)
-        tot_lpv = sum(a["landing_page_views"] for a in cited_ads)
+        tot_lpv = sum(int(a.get("landing_page_views") or 0) for a in cited_ads)
         ctr = round(tot_clicks * 100.0 / tot_impr, 2) if tot_impr > 0 else 0.0
         visit_rate = min(100.0, round(tot_lpv * 100.0 / tot_clicks, 1)) if tot_clicks > 0 else 0.0
         paid_n = sum(1 for o in cited_orders if o["payment_status"] == "PAID")

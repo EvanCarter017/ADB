@@ -354,10 +354,11 @@ def rank_skus_by_market_demand_and_margin(
     country_code: str = "US",
     days: int = 30,
     viewer_role: str = "ADMIN",
+    sku_catalog_cache: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute composite recommendation score for every SKU combining internal demand (50%),
     real `intel_creatives` external peer heat (25%), and active-basis margin (25%)."""
-    skus = inspect_sku_catalog_anomalies(reg, country_code=country_code)
+    skus = sku_catalog_cache if sku_catalog_cache is not None else inspect_sku_catalog_anomalies(reg, country_code=country_code)
     start_pt, end_pt = pt_date_range(days)
     start_7d, _ = pt_date_range(7)
 
@@ -440,12 +441,8 @@ def rank_skus_by_market_demand_and_margin(
             long_lived_cnt=long_peer_cnt,
             max_days=max_peer_days,
         )
-        if not is_pinned and heat_key != stored_heat:
-            reg.con.execute(
-                "UPDATE sku_catalog_margins SET external_market_heat = ?, updated_at = ? WHERE sku_code = ? AND is_manual_pinned = 0",
-                (heat_key, now_iso, code),
-            )
-            heat_dirty = True
+        # Read-only ranking path: do NOT mutate `sku_catalog_margins` inside GET requests!
+        # External heat persistence happens strictly inside explicit sync jobs (`sync_external_sku_heat_from_intel`).
 
         ext_base, heat_label_cn = HEAT_SCORE_MAP.get(heat_key, (50.0, "常规款"))
         peer_longevity_bonus = min(15.0, ext_ad_cnt * 2.5 + (6.0 if max_peer_days >= 30 else (3.0 if max_peer_days >= 14 else 0.0)))
@@ -472,19 +469,20 @@ def rank_skus_by_market_demand_and_margin(
         chk_hits = checkout_cart_hits.get(code, 0)
         rep_cnt = repeat_mentions.get(code, 0)
 
+        is_admin = str(viewer_role or "").upper() == "ADMIN"
         low_margin = bool(s.get("low_margin_warning"))
         if not has_retail:
             badge_cn = "待配前端售价"
         elif not has_cost:
-            badge_cn = "待配拿货成本"
+            badge_cn = "待配拿货成本" if is_admin else "常规在售款"
         elif is_pinned:
             badge_cn = "主管当期必推置顶"
         elif low_margin and (p_qty >= 2 or chk_hits >= 2):
-            badge_cn = "高需求引流款（毛利偏低需搭配主推）"
+            badge_cn = "高需求引流款（毛利偏低需搭配主推）" if is_admin else "高需求引流款（建议搭配主推）"
         elif composite >= 72.0 and not low_margin:
-            badge_cn = "核心高利热销推荐"
+            badge_cn = "核心高利热销推荐" if is_admin else "核心热销推荐"
         elif low_margin:
-            badge_cn = "低毛利谨慎推"
+            badge_cn = "低毛利谨慎推" if is_admin else "备选常规款"
         else:
             badge_cn = "备选常规款"
 
@@ -537,6 +535,8 @@ def rank_skus_by_market_demand_and_margin(
                 )
             ]
 
+        raw_warn_tag = str(s.get("pricing_warning_tag") or "")
+        safe_warn_tag = raw_warn_tag if is_admin else ("" if "MARGIN" in raw_warn_tag.upper() or "COST" in raw_warn_tag.upper() else raw_warn_tag)
         full_name = s.get("product_full_name") or s.get("product_name_en") or s.get("product_name_cn") or code
         item_out = {
             "sku_code": code,
@@ -562,12 +562,12 @@ def rank_skus_by_market_demand_and_margin(
             "internal_repeat_mentions": rep_cnt,
             "internal_demand_score": internal_score,
             "external_heat_score": round(external_score, 1),
-            "composite_score": composite,
-            "pricing_warning_tag": s.get("pricing_warning_tag") or "",
+            "pricing_warning_tag": safe_warn_tag,
             "recommendation_badge_cn": badge_cn,
             "evidence_trace": trace,
         }
         if is_admin:
+            item_out["composite_score"] = composite
             item_out["has_cost_price"] = has_cost
             item_out["margin_score"] = margin_score
             item_out["low_margin_warning"] = low_margin
@@ -581,17 +581,15 @@ def rank_skus_by_market_demand_and_margin(
         else:
             item_out.pop("has_cost_price", None)
         item_out["_internal_low_margin"] = low_margin
+        item_out["_internal_composite_score"] = composite
         ranked.append(item_out)
-
-    if heat_dirty:
-        reg.con.commit()
 
     ranked.sort(
         key=lambda x: (
             -int(x["is_manual_pinned"]),
             -int(x["has_retail_price"]),
             -int(x["is_promoted_focus"]),
-            -x["composite_score"],
+            -x["_internal_composite_score"],
         )
     )
     recommended_top = [
@@ -604,6 +602,7 @@ def rank_skus_by_market_demand_and_margin(
 
     for x in ranked:
         x.pop("_internal_low_margin", None)
+        x.pop("_internal_composite_score", None)
 
     is_admin_viewer = str(viewer_role or "").upper() == "ADMIN"
     res_out: dict[str, Any] = {

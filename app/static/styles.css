@@ -4207,7 +4207,7 @@ textarea.input { resize: vertical; min-height: 76px; }
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   color: var(--text-primary, var(--on-surface));
   font-size: 12px;
   font-weight: 500;
@@ -4216,7 +4216,19 @@ textarea.input { resize: vertical; min-height: 76px; }
 }
 .csv-guide-kw-chip:hover {
   border-color: var(--accent, #2563eb);
-  background: var(--accent-soft, rgba(37, 99, 235, 0.1));
+  background: var(--tint-brand, rgba(37, 99, 235, 0.1));
+}
+.admin-preview-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 18px;
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--signal-warn, #f59e0b);
+  font-size: 13px;
+  font-weight: 600;
 }
 .csv-guide-kw-chip:active {
   transform: scale(0.97);

@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import sqlite3
 from typing import Any
 
@@ -50,7 +51,7 @@ CHIEF_STRATEGIST_SYSTEM_PROMPT = (
     "当站点上限充足且副仓允许时，将波多黎各 (PR) 拆为独立 ABO 系列避免低价流量吸干美区主力预算。\n"
     "3. 已有跑赢预警线的验证赢家时，主力仓承接 60%–70% 预算（单日上调不超过 20%），剩余配额用于独立 ABO 80/20 测新。\n"
     "4. 跨站视觉排他与双市场分工：每组新建测试严格沿用输入分配好的四维防撞皮相与推荐在售 SKU；"
-    "美区 (US) 主打质量与 `>=99% HPLC COA` 检测背书、10 支西林瓶/彩盖盒直购；波多黎各 (PR) 主打岛内平价与 `5–8` 天直邮时效。\n"
+    "美区 (US) 主打质量与 `>=99% HPLC COA` 检测背书、10 支西林瓶/彩盖盒直购；波多黎各 (PR) 主打岛内平价与 `7–11` 个工作日直邮时效（满 `$285` 免运费、零岛屿附加费）。\n"
     "5. Meta 后台字段严格使用官方简体中文界面词：『销量 (Sales)』、『赋能型广告系列预算』、『转化发生的位置』、『成效目标』、"
     "『切换到原始受众选项』、『手动版位』、『单图片或视频』、『多广告主广告』、『进阶赋能型创意』、『去逛逛』、『网站网址 (Website URL)』、『网址参数 (URL parameters)』。\n\n"
     f"{GUARD_PLAIN_CHINESE_CN}\n\n"
@@ -195,14 +196,14 @@ def _assemble_kb_and_board_brief(
         LIMIT 8
         """
     ).fetchall()
-    is_admin_viewer = str(viewer_role or "").strip().upper() == "ADMIN"
+    # Battle plans are cached per (site_id, settlement_date_pt) and shared with BUYER views:
+    # always generate & store buyer-safe text (zero cash_poas_ratio / COGS / margin leaks).
     posterior_lines = []
     for r in l2_rows:
         mean_pct = round(float(r["alpha_post"]) / (float(r["alpha_post"]) + float(r["beta_post"])) * 100.0, 1)
         cps_s = f" · 实收单均成本 ${float(r['realized_cps_usd']):.2f}" if r["realized_cps_usd"] is not None else ""
-        poas_s = f" · 现金毛利回报比 POAS {float(r['cash_poas_ratio']):.2f}x" if (is_admin_viewer and r["cash_poas_ratio"] is not None) else ""
         posterior_lines.append(
-            f"- [{r['country_code']}] 骨架『{r['hook_tag']} + {r['selling_point_tag']}』：结案权重 {float(r['settled_runs_n']):g} 组 · 后验胜率 {mean_pct}%{cps_s}{poas_s}（长寿热度 +{float(r['adlib_longevity_boost']):.2f} / 客服原声 +{float(r['voc_demand_boost']):.2f}）"
+            f"- [{r['country_code']}] 骨架『{r['hook_tag']} + {r['selling_point_tag']}』：结案权重 {float(r['settled_runs_n']):g} 组 · 后验胜率 {mean_pct}%{cps_s}（长寿热度 +{float(r['adlib_longevity_boost']):.2f} / 客服原声 +{float(r['voc_demand_boost']):.2f}）"
         )
 
     # Layer 3 Contrastive Cases & WhatsApp VoC Lines
@@ -537,11 +538,20 @@ def _enforce_hard_budget_cage(
     model_used: str,
 ) -> dict[str, Any]:
     """Post-LLM mathematical safety cage: guarantees total <= site_cap, 0 CBO without winner, and prescription binding."""
+    def _safe_budget_float(raw_v: Any, default_v: float) -> float:
+        if raw_v is None or raw_v == "":
+            return default_v
+        try:
+            return float(raw_v)
+        except (TypeError, ValueError):
+            m_num = re.search(r"-?\d+(?:\.\d+)?", str(raw_v).replace(",", ""))
+            return float(m_num.group(0)) if m_num else default_v
+
     site_cap = float(ctx["site_cap"])
     sec_cap = float(ctx["sec_cap"])
     has_win = bool(det_bp.get("has_proven_winner"))
     prot_usd = round(float(det_bp.get("protected_abo_running_usd") or 0.0), 2)
-    main_cbo = round(float(raw_plan.get("main_cbo_usd") or 0.0), 2) if has_win else 0.0
+    main_cbo = round(_safe_budget_float(raw_plan.get("main_cbo_usd"), 0.0), 2) if has_win else 0.0
     main_cbo = max(0.0, min(main_cbo, round(site_cap * 0.75, 2)))
 
     us_rxs = ctx["us_prescriptions"]
@@ -557,7 +567,7 @@ def _enforce_hard_budget_cage(
     us_idx = 0
     for idx, r in enumerate(raw_rows[:6]):
         cc = str(r.get("country_code") or ("PR" if "PR" in str(r.get("adset_standard_name") or "").upper() else "US")).strip().upper()
-        bgt = max(5.0, round(float(r.get("daily_budget_usd") or 30.0), 2))
+        bgt = max(5.0, round(_safe_budget_float(r.get("daily_budget_usd"), 30.0), 2))
         if cc == "PR":
             bgt = min(bgt, sec_cap)
 
@@ -778,14 +788,20 @@ def generate_ai_site_battle_plan(
             use_pro=True,
             reasoning_effort=None,
         )
-        if not (ai_raw and isinstance(ai_raw.get("adset_rows"), list) and len(ai_raw["adset_rows"]) > 0):
+        _avail_new = float(ctx.get("avail_for_new") or 0.0)
+        _has_valid_rows = lambda raw: bool(
+            raw
+            and isinstance(raw.get("adset_rows"), list)
+            and (len(raw["adset_rows"]) > 0 or _avail_new <= 0.0)
+        )
+        if not _has_valid_rows(ai_raw):
             ai_raw = router.generate_json(
                 user_prompt,
                 system_prompt=CHIEF_STRATEGIST_SYSTEM_PROMPT,
                 use_pro=True,
                 reasoning_effort="low",
             )
-        if ai_raw and isinstance(ai_raw.get("adset_rows"), list) and len(ai_raw["adset_rows"]) > 0:
+        if _has_valid_rows(ai_raw):
             engine_mode = "GEMINI_PRO_CHIEF_STRATEGIST"
             model_used = str(st.get("pro_model") or st.get("model") or "gemini-4-carbon")
 

@@ -262,12 +262,16 @@ def build_spend_webhook_records(
                 SUM(COALESCE(link_clicks, 0)) AS clicks
             FROM ad_insights_snapshots
             WHERE batch_id = ?
+              AND COALESCE(NULLIF(report_start_date, ''), report_end_date) = report_end_date
             GROUP BY site_id, ad_account_id, day_pt
             ORDER BY day_pt ASC, site_id ASC, ad_account_id ASC
         """
         agg_rows = [dict(r) for r in con.execute(sql, (batch_id,)).fetchall()]
     else:
-        where = ["snapshot_kind = 'DAILY_CANONICAL'"]
+        where = [
+            "snapshot_kind = 'DAILY_CANONICAL'",
+            "COALESCE(NULLIF(report_start_date, ''), report_end_date) = report_end_date",
+        ]
         params: list[Any] = []
         if site_id:
             where.append("site_id = ?")
@@ -307,7 +311,10 @@ def build_spend_webhook_records(
 
         if include_intraday_fallback and not eff_kind:
             covered = {(str(r["ad_account_id"]), str(r["day_pt"])) for r in agg_rows}
-            i_where = ["snapshot_kind = 'INTRADAY_DIFF'"]
+            i_where = [
+                "snapshot_kind = 'INTRADAY_DIFF'",
+                "COALESCE(NULLIF(report_start_date, ''), report_end_date) = report_end_date",
+            ]
             i_params: list[Any] = []
             if site_id:
                 i_where.append("site_id = ?")
@@ -315,6 +322,10 @@ def build_spend_webhook_records(
             if ad_account_id:
                 i_where.append("ad_account_id = ?")
                 i_params.append(ad_account_id.strip())
+            if clean_dates:
+                ph_i = ",".join("?" for _ in clean_dates)
+                i_where.append(f"COALESCE(NULLIF(settlement_date_pt, ''), report_end_date) IN ({ph_i})")
+                i_params.extend(clean_dates)
             if date_from:
                 i_where.append("COALESCE(NULLIF(settlement_date_pt, ''), report_end_date) >= ?")
                 i_params.append(date_from.strip())
@@ -396,8 +407,21 @@ def build_spend_webhook_records(
             rec["account_name"] = acc_name
         records.append(rec)
 
-    records.sort(key=lambda x: (x["date"], x["store_code"], x["account"]))
-    return records
+    # Merge any duplicate (store_code, account, date) keys after store_code / owner mapping before pushing to MAX-dedup remote
+    merged_map: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for rec in records:
+        mk = (rec["store_code"], rec["account"], rec["date"])
+        if mk not in merged_map:
+            merged_map[mk] = dict(rec)
+        else:
+            prev = merged_map[mk]
+            prev["spend"] = round(float(prev["spend"]) + float(rec["spend"]), 2)
+            prev["purchases"] = int(prev["purchases"]) + int(rec["purchases"])
+            prev["purchase_value"] = round(float(prev["purchase_value"]) + float(rec["purchase_value"]), 2)
+            prev["impressions"] = int(prev["impressions"]) + int(rec["impressions"])
+            prev["clicks"] = int(prev["clicks"]) + int(rec["clicks"])
+    merged_records = sorted(merged_map.values(), key=lambda x: (x["date"], x["store_code"], x["account"]))
+    return merged_records
 
 
 def build_spend_webhook_headers(
@@ -659,7 +683,7 @@ def push_spend_records(
                     break
 
                 last_error = f"HTTP {resp.status_code}: {str(rj)[:260]}"
-                if resp.status_code in (400, 401, 403, 404, 422, 503):
+                if resp.status_code in (400, 401, 403, 404, 422):
                     break
             except Exception as exc:
                 last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
@@ -696,7 +720,7 @@ def push_spend_records(
             "unmatched_accounts": agg_unmatched_acct,
             "unmatched_buyers": agg_unmatched_buyer,
             "warnings": agg_warnings[:40],
-            "payload_preview": records[:100],
+            "payload_preview": records[:1500],
             "response_preview": {"resolved_preview": agg_preview[:50]},
             "error_message": None if ok_final else last_error,
             "latency_ms": latency_ms,

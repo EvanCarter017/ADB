@@ -40,7 +40,7 @@ from ..utils.image_hash import (
     extract_embedded_text,
     validate_raster_image_upload,
 )
-from ..utils.tz_clock import get_dual_clock_status
+from ..utils.tz_clock import get_dual_clock_status, today_pt_str
 from .compliance_scanner import (
     DUAL_COPY_PROHIBITION_PROMPT_CN,
     PCT_OFF_RE,
@@ -195,7 +195,7 @@ def build_standard_ad_name(
         "PHOTO_POST": "PhotoPost",
     }
     fmt_clean = fmt_map.get(fmt_upper, "SingleMedia")
-    day_tag = mmdd or datetime.now(timezone.utc).strftime("%m%d")
+    day_tag = mmdd or today_pt_str().replace("-", "")[4:8]
     return tpl.format(
         buyer_code=(buyer_code or "BY").upper(),
         country=(country_code or "US").upper(),
@@ -929,16 +929,14 @@ def confirm_and_issue_store_link(
 
     audit = json.loads(cv.get("ai_audit_json") or "{}")
     was_soft_hold = audit.get("verdict") == "SOFT_GATE_HOLD"
+    consume_explore_quota = False
     if was_soft_hold and not force_issue:
         if not use_exploration_bypass:
             raise PermissionError("当前效果建议分未达标，请先优化素材文案，或勾选消耗 1 个【新创意试错名额】放行。")
         u = con.execute("SELECT weekly_explore_quota, weekly_explore_used FROM users_and_buyers WHERE user_id = ?", (user_id,)).fetchone()
         if not u or int(u["weekly_explore_used"] or 0) >= int(u["weekly_explore_quota"] or 0):
             raise PermissionError("本周新创意试错名额已用完，请按建议优化文案后再申领链接。")
-        con.execute(
-            "UPDATE users_and_buyers SET weekly_explore_used = weekly_explore_used + 1 WHERE user_id = ?",
-            (user_id,),
-        )
+        consume_explore_quota = True
 
     linked_lab_id = str(ov.get("lab_analysis_id") or audit.get("lab_analysis_id") or "").strip() or None
     hook_tag = str(ov.get("hook_tag") or cv["hook_tag"])
@@ -966,16 +964,19 @@ def confirm_and_issue_store_link(
     lp_ver = validate_lp_ver(ov.get("lp_ver") if ov.get("lp_ver") is not None else (cv.get("lp_ver") or ""))
     remark = str(ov.get("remark") if ov.get("remark") is not None else (ov.get("note") if ov.get("note") is not None else (cv.get("store_remark") or "")))
 
+    cv_cc_norm = str(cv.get("target_country") or "US").strip().upper() or "US"
     dup = con.execute(
         """
         SELECT global_cr_id, store_cr_code, tracking_url, suggested_ad_name, ai_audit_json
         FROM creatives_vault
         WHERE site_id = ? AND file_md5 = ? AND landing_type = ? AND landing_value = ?
+          AND UPPER(COALESCE(target_country, 'US')) = ?
+          AND COALESCE(lp_ver, '') = ?
           AND lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED')
           AND store_cr_code IS NOT NULL
         LIMIT 1
         """,
-        (cv["site_id"], cv["file_md5"], landing_type, landing_value),
+        (cv["site_id"], cv["file_md5"], landing_type, landing_value, cv_cc_norm, lp_ver or ""),
     ).fetchone()
     if dup:
         draft_sugs = audit.get("copy_suggestions") if isinstance(audit, dict) else None
@@ -1318,6 +1319,11 @@ def confirm_and_issue_store_link(
         con.execute(
             "UPDATE creatives_vault SET is_forced_issue = 1 WHERE global_cr_id = ?",
             (global_cr_id,),
+        )
+    if consume_explore_quota:
+        con.execute(
+            "UPDATE users_and_buyers SET weekly_explore_used = weekly_explore_used + 1 WHERE user_id = ?",
+            (user_id,),
         )
     con.commit()
 

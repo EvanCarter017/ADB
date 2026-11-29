@@ -521,7 +521,7 @@ def generate_creative_prescriptions(
     neg_cases = [
         dict(r)
         for r in con.execute(
-            "SELECT * FROM contrastive_case_vault WHERE country_code = ? AND polarity = 'NEGATIVE_PITFALL' ORDER BY updated_at DESC LIMIT 2",
+            "SELECT * FROM contrastive_case_vault WHERE country_code = ? AND polarity IN ('NEGATIVE_PITFALL', 'COMPLIANCE_REJECTED') ORDER BY updated_at DESC LIMIT 3",
             (cc,),
         ).fetchall()
     ]

@@ -98,14 +98,15 @@ def seed_factory_defaults(con: sqlite3.Connection) -> None:
         {"pt_cutoff": "00:00 PT", "golden_action": "00:15-01:00 PT", "new_test_schedule": "04:00 PT", "intraday_check": "09:30-10:30 PT"},
         ensure_ascii=False,
     )
+    buyer_pw_hash = hash_password("buyer123")
     users_seed = [
         ("u_admin", "admin", "ADM", "投放主管 (管理员)", "ADMIN", hash_password("peptides888"), 99, 1, ["全局统筹"]),
-        ("u_dg", "DG", "DG", "地瓜", "BUYER", hash_password("buyer123"), 2, 0, ["稳健基本功", "主站看护"]),
-        ("u_lj", "LJ", "LJ", "李军", "BUYER", hash_password("buyer123"), 2, 0, ["执行规范", "测图稳定"]),
-        ("u_yang", "YANG", "YANG", "阳", "BUYER", hash_password("buyer123"), 2, 0, ["成长型投手"]),
-        ("u_gh", "GH", "GH", "光辉", "BUYER", hash_password("buyer123"), 2, 0, ["实拍直购强项", "注意防标题噱头"]),
-        ("u_lm", "LM", "LM", "老毛", "BUYER", hash_password("buyer123"), 2, 0, ["需坚持绑定追踪码", "强化新图产出"]),
-        ("u_mg", "MG", "MG", "芒果", "BUYER", hash_password("buyer123"), 2, 0, ["链接卡片直购标杆", "波多黎各高转化"]),
+        ("u_dg", "DG", "DG", "地瓜", "BUYER", buyer_pw_hash, 2, 0, ["稳健基本功", "主站看护"]),
+        ("u_lj", "LJ", "LJ", "李军", "BUYER", buyer_pw_hash, 2, 0, ["执行规范", "测图稳定"]),
+        ("u_yang", "YANG", "YANG", "阳", "BUYER", buyer_pw_hash, 2, 0, ["成长型投手"]),
+        ("u_gh", "GH", "GH", "光辉", "BUYER", buyer_pw_hash, 2, 0, ["实拍直购强项", "注意防标题噱头"]),
+        ("u_lm", "LM", "LM", "老毛", "BUYER", buyer_pw_hash, 2, 0, ["需坚持绑定追踪码", "强化新图产出"]),
+        ("u_mg", "MG", "MG", "芒果", "BUYER", buyer_pw_hash, 2, 0, ["链接卡片直购标杆", "波多黎各高转化"]),
     ]
     for uid, uname, bcode, dname, role, pw, quota, ob_done, ptags in users_seed:
         con.execute(

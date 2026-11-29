@@ -1247,16 +1247,65 @@ def build_buyer_cockpit(
     }
 
 
-def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict[str, Any]:
-    """Assemble Top-3 Must-Do Bar + all 5 interactive chart datasets for Admin Executive Overview, 100% unified on `horse_race_engine`."""
+def build_admin_overview_charts(
+    reg: DynamicRegistry,
+    *,
+    days: int = 14,
+    range_key: str | None = None,
+) -> dict[str, Any]:
+    """Assemble Top-3 Must-Do Bar + window KPIs + all 5 interactive chart datasets for Admin Executive Overview, 100% unified on `horse_race_engine`."""
     con = reg.con
-    d_cnt = max(7, min(30, int(days or 14)))
     clock = get_dual_clock_status()
-    end_d = date.fromisoformat(clock["settled_pt_date"])
-    end_pt = end_d.isoformat()
-    start_pt = (end_d - timedelta(days=d_cnt - 1)).isoformat()
+    raw_rk = str(range_key or "").strip().lower()
+    if raw_rk in ("today", "today_pt", "1d", "daily"):
+        rk = "today_pt"
+        d_cnt = 1
+        end_pt = clock["pt_date"]
+        start_pt = end_pt
+        end_d = date.fromisoformat(end_pt)
+        range_label_cn = "今日"
+        status_badge_cn = "美西今日盘中 · 未日结"
+        trend_days = 7
+        trend_end_d = end_d
+        trend_start_pt = (trend_end_d - timedelta(days=6)).isoformat()
+        trend_end_pt = trend_end_d.isoformat()
+        is_today_intraday = True
+    elif raw_rk in ("yesterday", "yesterday_pt", "yday", "yday_pt"):
+        rk = "yesterday_pt"
+        d_cnt = 1
+        end_pt = clock["settled_pt_date"]
+        start_pt = end_pt
+        end_d = date.fromisoformat(end_pt)
+        range_label_cn = "昨日"
+        status_badge_cn = "美西昨日已日结 · T-1"
+        trend_days = 7
+        trend_end_d = end_d
+        trend_start_pt = (trend_end_d - timedelta(days=6)).isoformat()
+        trend_end_pt = trend_end_d.isoformat()
+        is_today_intraday = False
+    else:
+        if raw_rk in ("7d", "7d_pt"):
+            d_cnt = 7
+        elif raw_rk in ("30d", "30d_pt"):
+            d_cnt = 30
+        elif raw_rk in ("14d", "14d_pt"):
+            d_cnt = 14
+        else:
+            d_cnt = max(7, min(30, int(days or 14)))
+        rk = f"{d_cnt}d_pt"
+        end_d = date.fromisoformat(clock["settled_pt_date"])
+        end_pt = end_d.isoformat()
+        start_pt = (end_d - timedelta(days=d_cnt - 1)).isoformat()
+        range_label_cn = f"近 {d_cnt} 天"
+        status_badge_cn = "已结算口径 · 截至昨日 T-1"
+        trend_days = d_cnt
+        trend_end_d = end_d
+        trend_start_pt = start_pt
+        trend_end_pt = end_pt
+        is_today_intraday = False
 
     sites = reg.list_sites(active_only=True)
+    site_ids_active = [s["site_id"] for s in sites]
     be_us = float(dynamic_breakeven_cpa(reg, "US")["breakeven_cpa_usd"])
     dual_roi = compute_dual_roi_ledger(reg)
 
@@ -1268,6 +1317,10 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
     must_do_candidates: list[tuple[int, float, dict[str, Any]]] = []
     seen_targets: set[str] = set()
     for ad in ueval["operable_ads"]:
+        if ad.get("is_already_stopped") or ad["verdict_code"] in ("ALREADY_STOPPED", "ALREADY_STOPPED_ARCHIVE"):
+            continue
+        if float(ad.get("spend_usd") or 0.0) <= 0.0 and float(ad.get("ad_row_spend_usd") or 0.0) <= 0.0:
+            continue
         if ad["delivery_status"] in ("PAUSED", "ARCHIVED", "DELETED") and ad["verdict_code"] not in ("CHAMPION_PROMOTE", "MAIN_SERVING"):
             continue
         t_key = ad["global_cr_id"] or f"{ad['site_id']}:{ad['ad_id'] or ad['ad_name']}"
@@ -1316,7 +1369,7 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
 
     # Also ensure newly scored `CHAMPION_PROMOTE` creatives on operable sites/accounts surface in Top-3
     for cr in lb["items"]:
-        if not cr.get("is_operable", True):
+        if not cr.get("is_operable", True) or cr.get("is_delivery_stopped") or cr["verdict_code"] == "ALREADY_STOPPED":
             continue
         cid = cr["global_cr_id"]
         if cid in seen_targets:
@@ -1355,7 +1408,94 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
     must_do_candidates.sort(key=lambda x: (x[0], x[1]))
     top3_must_do = [item[2] for item in must_do_candidates[:3]]
 
-    # Chart 1: Daily Spend vs Revenue vs Net ROI (PT-aligned, strictly settled T-1 window)
+    # Window-scoped KPI ledger (syncs top 4 Hero KPI cards to 今日 / 昨日 / 近 7/14/30 天 while preserving cumulative `dual_roi_ledger`!)
+    w_ord = con.execute(
+        """
+        SELECT
+            COALESCE(SUM(CASE WHEN order_source IN ('STORE_1ST','STORE_REPEAT') AND payment_status='PAID' THEN gross_paid_usd ELSE 0 END), 0) AS store_paid_usd,
+            COALESCE(SUM(CASE WHEN order_source IN ('WHATSAPP_RESCUE','WHATSAPP_REPEAT') AND payment_status='PAID' THEN gross_paid_usd ELSE 0 END), 0) AS wa_paid_usd,
+            COALESCE(SUM(CASE WHEN payment_status='PAID' THEN gross_paid_usd ELSE 0 END), 0) AS total_paid_usd,
+            COALESCE(SUM(CASE WHEN payment_status='PAID' THEN acct_net_profit_usd ELSE 0 END), 0) AS total_acct_profit_usd,
+            COUNT(CASE WHEN payment_status='PAID' THEN 1 END) AS paid_orders_cnt
+        FROM unified_orders
+        WHERE is_internal_test = 0
+          AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?
+        """,
+        (start_pt, end_pt),
+    ).fetchone()
+    if is_today_intraday:
+        w_ad_rows = con.execute(
+            """
+            WITH ranked_today AS (
+                SELECT site_id, ad_account_id, spend_usd, impressions, link_clicks, landing_page_views, attribution_mode,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY site_id, ad_account_id, COALESCE(NULLIF(ad_id, ''), ad_name, campaign_name_raw), country_code
+                           ORDER BY snapshot_id DESC
+                       ) AS rn
+                FROM ad_insights_snapshots
+                WHERE COALESCE(settlement_date_pt, report_end_date) = ?
+            )
+            SELECT r.site_id,
+                   r.ad_account_id,
+                   COALESCE(SUM(r.spend_usd), 0) AS sp,
+                   COALESCE(l.topup_fee_rate, 0.05) AS topup_fee_rate
+            FROM ranked_today r
+            LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = r.ad_account_id
+            WHERE r.rn = 1
+            GROUP BY r.site_id, r.ad_account_id
+            """,
+            (end_pt,),
+        ).fetchall()
+    else:
+        w_ad_rows = con.execute(
+            """
+            SELECT v.site_id,
+                   v.ad_account_id,
+                   COALESCE(SUM(v.spend_usd), 0) AS sp,
+                   COALESCE(l.topup_fee_rate, 0.05) AS topup_fee_rate
+            FROM v_ad_canonical_latest v
+            LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
+            WHERE COALESCE(v.settlement_date_pt, v.report_end_date) BETWEEN ? AND ?
+            GROUP BY v.site_id, v.ad_account_id
+            """,
+            (start_pt, end_pt),
+        ).fetchall()
+    w_csv_spend = round(sum(float(r["sp"] or 0.0) for r in w_ad_rows), 2)
+    w_spend_with_fee = round(sum(float(r["sp"] or 0.0) * (1.0 + float(r["topup_fee_rate"] or 0.05)) for r in w_ad_rows), 2)
+    w_spend_by_site: dict[str, float] = {}
+    for r in w_ad_rows:
+        w_spend_by_site[str(r["site_id"])] = round(w_spend_by_site.get(str(r["site_id"]), 0.0) + float(r["sp"] or 0.0), 2)
+    w_active_spend_sites_cnt = sum(1 for v in w_spend_by_site.values() if v > 0)
+    w_store_paid = round(float(w_ord["store_paid_usd"] or 0.0), 2)
+    w_wa_paid = round(float(w_ord["wa_paid_usd"] or 0.0), 2)
+    w_total_paid = round(float(w_ord["total_paid_usd"] or 0.0), 2)
+    w_paid_cnt = int(w_ord["paid_orders_cnt"] or 0)
+    w_acct_profit = float(w_ord["total_acct_profit_usd"] or 0.0)
+    w_gross_roi = round(w_total_paid / w_csv_spend, 2) if w_csv_spend > 0 else None
+    w_true_roi = round(w_total_paid / w_spend_with_fee, 2) if w_spend_with_fee > 0 else None
+    w_avg_cpa = round(w_csv_spend / w_paid_cnt, 2) if (w_paid_cnt > 0 and w_csv_spend > 0) else None
+    w_est_net_profit = round(w_acct_profit - w_spend_with_fee, 2)
+    w_bridge = _aggregate_store_bridge_funnel_window(con, site_ids_active, start_pt, end_pt) if site_ids_active else {"has_data": False, "ad_total": {}, "store_total": {}}
+    window_kpi_ledger = {
+        "range_key": rk,
+        "range_label_cn": range_label_cn,
+        "window_pt": start_pt if start_pt == end_pt else f"{start_pt} ~ {end_pt}",
+        "store_paid_usd": w_store_paid,
+        "wa_paid_usd": w_wa_paid,
+        "total_paid_usd": w_total_paid,
+        "paid_orders_cnt": w_paid_cnt,
+        "total_csv_spend_usd": w_csv_spend,
+        "spend_with_fee_usd": w_spend_with_fee,
+        "active_spend_sites_cnt": w_active_spend_sites_cnt,
+        "gross_roi": w_gross_roi,
+        "true_window_roi": w_true_roi,
+        "avg_cpa_usd": w_avg_cpa,
+        "est_net_profit_usd": w_est_net_profit,
+        "bridge_ad_funnel": (w_bridge.get("ad_total") or {}) if w_bridge.get("has_data") else {},
+        "bridge_store_funnel": (w_bridge.get("store_total") or {}) if w_bridge.get("has_data") else {},
+    }
+
+    # Chart 1: Daily Spend vs Revenue vs Net ROI (PT-aligned; keeps 7-day trend context on single-day views!)
     ad_daily = con.execute(
         """
         SELECT COALESCE(settlement_date_pt, report_end_date) AS d_pt,
@@ -1365,7 +1505,7 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
         WHERE COALESCE(settlement_date_pt, report_end_date) BETWEEN ? AND ?
         GROUP BY d_pt, site_id
         """,
-        (start_pt, end_pt),
+        (trend_start_pt, trend_end_pt),
     ).fetchall()
     ord_daily = con.execute(
         """
@@ -1377,41 +1517,31 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
           AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?
         GROUP BY d_pt, site_id
         """,
-        (start_pt, end_pt),
+        (trend_start_pt, trend_end_pt),
     ).fetchall()
 
     sp_by_day: dict[str, float] = {}
     rev_by_day: dict[str, float] = {}
     for r in ad_daily:
         sp_by_day[r["d_pt"]] = sp_by_day.get(r["d_pt"], 0.0) + float(r["sp"] or 0.0)
+    if is_today_intraday and w_csv_spend > 0 and sp_by_day.get(end_pt, 0.0) <= 0:
+        sp_by_day[end_pt] = w_csv_spend
     for r in ord_daily:
         rev_by_day[r["d_pt"]] = rev_by_day.get(r["d_pt"], 0.0) + float(r["rev"] or 0.0)
 
     chart1_daily_trend = []
-    for i in range(d_cnt):
-        dk = (end_d - timedelta(days=d_cnt - 1 - i)).isoformat()
+    for i in range(trend_days):
+        dk = (trend_end_d - timedelta(days=trend_days - 1 - i)).isoformat()
         sp = round(sp_by_day.get(dk, 0.0), 2)
         rev = round(rev_by_day.get(dk, 0.0), 2)
         roi = round(rev / sp, 2) if sp > 0 else 0.0
         chart1_daily_trend.append({"date_pt": dk, "label": dk[5:], "spend_usd": sp, "revenue_usd": rev, "net_roi": roi})
 
     # Chart 2: Site / Buyer Paid Orders & Blended CPA vs Breakeven Line (aligned to top PT window `start_pt..end_pt`)
-    end_pt = end_d.isoformat()
     chart2_site_cpa = []
     for s in sites:
         sid = s["site_id"]
-        sp = float(
-            con.execute(
-                """
-                SELECT COALESCE(SUM(spend_usd), 0) AS sp
-                FROM v_ad_canonical_latest
-                WHERE site_id = ?
-                  AND COALESCE(settlement_date_pt, report_end_date) BETWEEN ? AND ?
-                """,
-                (sid, start_pt, end_pt),
-            ).fetchone()["sp"]
-            or 0.0
-        )
+        sp = float(w_spend_by_site.get(sid, 0.0))
         ord_row = con.execute(
             """
             SELECT COUNT(*) AS n, COALESCE(SUM(gross_paid_usd), 0) AS r
@@ -1433,8 +1563,8 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
                 f"实付 {pn} 单（营收 ${rev:.2f}），广告花费 ${sp:.2f}，"
                 f"单均成本 {f'${cpa:.1f}' if cpa is not None else ('待传CSV' if pn > 0 else '暂无实付')} vs 美区预警线 ${be_us:.0f}。"
             ),
-            cited_ads=build_cited_ads(con, site_ids=[sid], limit=6),
-            cited_orders=build_cited_orders(con, viewer_role="ADMIN", site_ids=[sid], breakeven_cpa_usd=be_us, limit=6),
+            cited_ads=build_cited_ads(con, site_ids=[sid], start_date_pt=start_pt, end_date_pt=end_pt, limit=6),
+            cited_orders=build_cited_orders(con, viewer_role="ADMIN", site_ids=[sid], start_date_pt=start_pt, end_date_pt=end_pt, breakeven_cpa_usd=be_us, limit=6),
             viewer_role="ADMIN",
         )
         chart2_site_cpa.append(
@@ -1459,27 +1589,69 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
         key=lambda x: (-int(x["paid_orders"]), -float(x["revenue_usd"]), -float(x["spend_usd"]), str(x["site_id"]))
     )
 
-    # Chart 3: Global 5-Step Funnel Waterfall (`三不用 #2`: probe visit rate strictly excludes `LEGACY_UNBOUND` missing-probe rows!)
-    f_ad = con.execute(
+    # Chart 3: Global 5-Step Funnel Waterfall (scoped to `[start_pt, end_pt]`, fusing WP Bridge truth when intraday!)
+    if is_today_intraday:
+        f_ad = con.execute(
+            """
+            WITH ranked_today AS (
+                SELECT impressions, link_clicks, landing_page_views, attribution_mode,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY site_id, ad_account_id, COALESCE(NULLIF(ad_id, ''), ad_name, campaign_name_raw), country_code
+                           ORDER BY snapshot_id DESC
+                       ) AS rn
+                FROM ad_insights_snapshots
+                WHERE COALESCE(settlement_date_pt, report_end_date) = ?
+            )
+            SELECT COALESCE(SUM(impressions), 0) AS impr,
+                   COALESCE(SUM(link_clicks), 0) AS clk,
+                   COALESCE(SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR landing_page_views > 0 THEN link_clicks ELSE 0 END), 0) AS probe_clk,
+                   COALESCE(SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR landing_page_views > 0 THEN landing_page_views ELSE 0 END), 0) AS lpv
+            FROM ranked_today
+            WHERE rn = 1
+            """,
+            (end_pt,),
+        ).fetchone()
+    else:
+        f_ad = con.execute(
+            """
+            SELECT COALESCE(SUM(impressions), 0) AS impr,
+                   COALESCE(SUM(link_clicks), 0) AS clk,
+                   COALESCE(SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR landing_page_views > 0 THEN link_clicks ELSE 0 END), 0) AS probe_clk,
+                   COALESCE(SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR landing_page_views > 0 THEN landing_page_views ELSE 0 END), 0) AS lpv
+            FROM v_ad_canonical_latest
+            WHERE COALESCE(settlement_date_pt, report_end_date) BETWEEN ? AND ?
+            """,
+            (start_pt, end_pt),
+        ).fetchone()
+    f_ord = con.execute(
         """
-        SELECT COALESCE(SUM(impressions), 0) AS impr,
-               COALESCE(SUM(link_clicks), 0) AS clk,
-               COALESCE(SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR landing_page_views > 0 THEN link_clicks ELSE 0 END), 0) AS probe_clk,
-               COALESCE(SUM(CASE WHEN COALESCE(attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED' OR landing_page_views > 0 THEN landing_page_views ELSE 0 END), 0) AS lpv
-        FROM v_ad_canonical_latest
-        """
+        SELECT COUNT(*) AS total_ord,
+               COUNT(CASE WHEN payment_status='PAID' THEN 1 END) AS paid
+        FROM unified_orders
+        WHERE is_internal_test = 0
+          AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?
+        """,
+        (start_pt, end_pt),
     ).fetchone()
-    f_ord = con.execute("SELECT COUNT(*) AS total_ord, COUNT(CASE WHEN payment_status='PAID' THEN 1 END) AS paid FROM unified_orders WHERE is_internal_test = 0").fetchone()
     f_wa = int(
         con.execute(
-            "SELECT COALESCE(SUM(COALESCE(qualified_leads_cnt, 1)), 0) AS w FROM whatsapp_inquiries_ledger WHERE is_qualified_wholesale = 1"
+            """
+            SELECT COALESCE(SUM(COALESCE(qualified_leads_cnt, 1)), 0) AS w
+            FROM whatsapp_inquiries_ledger
+            WHERE is_qualified_wholesale = 1
+              AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?
+            """,
+            (start_pt, end_pt),
         ).fetchone()["w"]
         or 0
     )
     impr, clk, probe_clk, raw_lpv = int(f_ad["impr"] or 0), int(f_ad["clk"] or 0), int(f_ad["probe_clk"] or 0), int(f_ad["lpv"] or 0)
-    clean_lpv_tot = min(probe_clk, raw_lpv) if probe_clk > 0 else raw_lpv
+    w_bf_ad = (w_bridge.get("ad_total") or {}) if w_bridge.get("has_data") else {}
+    bf_valid_vis = int(w_bf_ad.get("valid_visitors") or 0)
+    bf_chk = int(w_bf_ad.get("checkout") or 0)
+    clean_lpv_tot = (min(probe_clk, raw_lpv) if probe_clk > 0 else raw_lpv) or bf_valid_vis
     paid_tot = int(f_ord["paid"] or 0)
-    chk_and_wa = max(int(f_ord["total_ord"] or 0) + f_wa, paid_tot)
+    chk_and_wa = max(int(f_ord["total_ord"] or 0) + f_wa, bf_chk + f_wa, paid_tot)
     chart3_funnel = [
         {"stage": "1. 广告展示", "count": impr, "rate_from_prev_pct": 100.0},
         {"stage": "2. 链接点击", "count": clk, "rate_from_prev_pct": round(clk * 100.0 / impr, 2) if impr else 0.0},
@@ -1531,15 +1703,21 @@ def build_admin_overview_charts(reg: DynamicRegistry, *, days: int = 14) -> dict
         reg,
         start_pt=start_pt,
         end_pt=end_pt,
-        window_label_cn=f"近 {d_cnt} 天",
+        window_label_cn=range_label_cn,
         sites=sites,
     )
 
     return {
         "days": d_cnt,
+        "range_key": rk,
+        "range_label_cn": range_label_cn,
+        "status_badge_cn": status_badge_cn,
+        "start_date_pt": start_pt,
+        "end_date_pt": end_pt,
         "window_pt": f"{start_pt} ~ {end_pt}",
         "clock": clock,
         "dual_roi_ledger": dual_roi,
+        "window_kpi_ledger": window_kpi_ledger,
         "country_market_watermarks": ueval["war_room"].get("country_market_watermarks"),
         "dead_account_resurrections": ueval.get("dead_account_resurrections") or [],
         "breakeven_us_usd": be_us,
@@ -1602,7 +1780,7 @@ def build_admin_14d_board(
 
     if site_ids:
         ph = ",".join("?" * len(site_ids))
-        for r in con.execute(
+        ad_q_rows = con.execute(
             f"""
             SELECT v.*
             FROM v_ad_canonical_latest v
@@ -1611,7 +1789,25 @@ def build_admin_14d_board(
             ORDER BY v.spend_usd DESC
             """,
             [*site_ids, start_pt, end_pt],
-        ).fetchall():
+        ).fetchall()
+        if not ad_q_rows and start_pt == end_pt == clock["pt_date"]:
+            ad_q_rows = con.execute(
+                f"""
+                WITH ranked_today AS (
+                    SELECT s.*,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY s.site_id, s.ad_account_id, COALESCE(NULLIF(s.ad_id, ''), s.ad_name, s.campaign_name_raw), s.country_code
+                               ORDER BY s.snapshot_id DESC
+                           ) AS rn
+                    FROM ad_insights_snapshots s
+                    WHERE s.site_id IN ({ph})
+                      AND COALESCE(s.settlement_date_pt, s.report_end_date) = ?
+                )
+                SELECT * FROM ranked_today WHERE rn = 1 ORDER BY spend_usd DESC
+                """,
+                [*site_ids, start_pt],
+            ).fetchall()
+        for r in ad_q_rows:
             d = dict(r)
             all_ads_rows.append(d)
             if d.get("site_id") in ads_by_site:

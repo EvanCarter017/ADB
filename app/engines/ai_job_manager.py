@@ -43,9 +43,10 @@ class AIJobManager:
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Enqueue `fn` on the background worker pool and return job metadata in `<1ms`."""
+        scoped_dedup = f"{user_id}:{viewer_role}:{dedup_key}" if dedup_key else None
         with self._lock:
-            if dedup_key and dedup_key in self._inflight_by_key:
-                existing_id = self._inflight_by_key[dedup_key]
+            if scoped_dedup and scoped_dedup in self._inflight_by_key:
+                existing_id = self._inflight_by_key[scoped_dedup]
                 existing = self._jobs.get(existing_id)
                 if existing and existing["status"] in ("QUEUED", "RUNNING"):
                     return self._public_view(existing)
@@ -69,8 +70,8 @@ class AIJobManager:
                 "error": None,
             }
             self._jobs[job_id] = rec
-            if dedup_key:
-                self._inflight_by_key[dedup_key] = job_id
+            if scoped_dedup:
+                self._inflight_by_key[scoped_dedup] = job_id
             self._prune_locked()
 
         def _runner() -> None:
@@ -83,8 +84,8 @@ class AIJobManager:
                     rec["result_summary_cn"] = summary_cn
                     rec["finished_mono"] = time.monotonic()
                     rec["finished_at"] = _utc_iso()
-                    if dedup_key and self._inflight_by_key.get(dedup_key) == job_id:
-                        self._inflight_by_key.pop(dedup_key, None)
+                    if scoped_dedup and self._inflight_by_key.get(scoped_dedup) == job_id:
+                        self._inflight_by_key.pop(scoped_dedup, None)
             except Exception as exc:
                 err_msg = str(exc) or exc.__class__.__name__
                 with self._lock:
@@ -93,10 +94,19 @@ class AIJobManager:
                     rec["traceback_tail"] = traceback.format_exc()[-600:]
                     rec["finished_mono"] = time.monotonic()
                     rec["finished_at"] = _utc_iso()
-                    if dedup_key and self._inflight_by_key.get(dedup_key) == job_id:
-                        self._inflight_by_key.pop(dedup_key, None)
+                    if scoped_dedup and self._inflight_by_key.get(scoped_dedup) == job_id:
+                        self._inflight_by_key.pop(scoped_dedup, None)
 
-        self._executor.submit(_runner)
+        try:
+            self._executor.submit(_runner)
+        except Exception as exc:
+            with self._lock:
+                rec["status"] = "FAILED"
+                rec["error"] = f"任务提交失败: {exc}"
+                rec["finished_mono"] = time.monotonic()
+                rec["finished_at"] = _utc_iso()
+                if scoped_dedup and self._inflight_by_key.get(scoped_dedup) == job_id:
+                    self._inflight_by_key.pop(scoped_dedup, None)
         with self._lock:
             return self._public_view(rec)
 

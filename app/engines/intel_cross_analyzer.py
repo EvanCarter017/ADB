@@ -405,7 +405,9 @@ def analyze_external_ad_vs_store(
     comp_wa_contacts = ((site_recon_cache or {}).get("contacts") or {}).get("whatsapp") or []
 
     # ---- 3. Internal Store Data Lookup ----
-    fx = reg.get_float("fx_rate_usd_cny", 7.20)
+    from .margin_and_breakeven import resolve_sku_effective_cost_cny
+
+    fx = reg.get_float("fx_usd_cny", 6.66)
     basis_key = str(reg.get_hyperparam("active_cogs_basis_key", "cost_100box_cny") or "cost_100box_cny")
     sku_rows = [dict(r) for r in con.execute("SELECT * FROM sku_catalog_margins ORDER BY is_manual_pinned DESC, retail_price_usd DESC").fetchall()]
     comp_matched_skus = [] if is_non_peptide_noise else _match_skus_in_text(comp_blob, sku_rows)
@@ -421,27 +423,37 @@ def analyze_external_ad_vs_store(
             retail = round(float(s.get("retail_price_usd") or 0.0), 2)
             if retail <= 0:
                 continue
-            cost_raw = s.get(basis_key) if s.get(basis_key) is not None else s.get("cost_100box_cny")
+            eff_cost_raw, _ = resolve_sku_effective_cost_cny(s, basis_key)
             cost_curr = str(s.get("cost_currency") or "CNY").upper()
-            cogs_usd = (float(cost_raw or 0.0) / fx) if cost_curr == "CNY" else float(cost_raw or 0.0)
+            if eff_cost_raw > 0:
+                cogs_usd = (eff_cost_raw / fx) if (cost_curr == "CNY" and fx > 0) else eff_cost_raw
+            else:
+                cogs_usd = round(retail * 0.375, 2)
             net_margin_pct = round(((retail * 0.88 - cogs_usd) / retail) * 100.0, 1) if retail > 0 else 0.0
             margin_safe = net_margin_pct >= 32.0
             matched_cp = next((cp["price_usd"] for cp in comp_prices if code.lower() in cp["name"].lower()), comp_min_price)
             price_gap_pct = round(((retail - matched_cp) / matched_cp) * 100.0, 1) if (matched_cp and matched_cp > 0) else None
-            tactic = (
-                "我方价优且毛利够 → 可直接亮价碾压"
-                if (price_gap_pct is not None and price_gap_pct <= -8.0 and margin_safe)
-                else ("我方偏贵 → 禁打价格战，改打纯度与时效" if (price_gap_pct is not None and price_gap_pct >= 8.0) else "价位接近 → 拼纯度背书与直购体验")
-            )
+            if is_admin:
+                tactic = (
+                    "我方价优且毛利够 → 可直接亮价碾压"
+                    if (price_gap_pct is not None and price_gap_pct <= -8.0 and margin_safe)
+                    else ("我方偏贵 → 禁打价格战，改打纯度与时效" if (price_gap_pct is not None and price_gap_pct >= 8.0) else "价位接近 → 拼纯度背书与直购体验")
+                )
+            else:
+                tactic = (
+                    "我方前台价更有优势 → 可突出满额直购性价比"
+                    if (price_gap_pct is not None and price_gap_pct <= -8.0)
+                    else ("我方前台偏贵 → 禁打价格战，改打纯度与时效" if (price_gap_pct is not None and price_gap_pct >= 8.0) else "价位接近 → 拼纯度背书与直购体验")
+                )
             item: dict[str, Any] = {
                 "sku_code": code,
                 "our_retail_usd": retail,
                 "competitor_price_usd": matched_cp,
                 "price_gap_pct": price_gap_pct,
-                "margin_safe_for_price_anchor": margin_safe,
                 "tactic_cn": tactic,
             }
             if is_admin:
+                item["margin_safe_for_price_anchor"] = margin_safe
                 item["our_net_margin_pct"] = net_margin_pct
             sku_comparisons.append(item)
 
@@ -715,9 +727,11 @@ def analyze_external_ad_vs_store(
         # 4. Why it works / where copying breaks (mechanism)
         mech_pts: list[str] = []
         if str(mech_good or "").strip():
-            mech_pts.append(f"✅ 可取：{str(mech_good).strip().lstrip('✅可取：: ')}")
+            clean_good = re.sub(r"^(?:✅\s*)?(?:可取)[：:\s]*", "", str(mech_good).strip())
+            mech_pts.append(f"✅ 可取：{clean_good}")
         if str(mech_bad or "").strip():
-            mech_pts.append(f"⛔ 避坑：{str(mech_bad).strip().lstrip('⛔不可取避坑：: ')}")
+            clean_bad = re.sub(r"^(?:⛔\s*)?(?:不可取|避坑)[：:\s]*", "", str(mech_bad).strip())
+            mech_pts.append(f"⛔ 避坑：{clean_bad}")
         if mech_pts:
             m_life = f"在投 {comp_days} 天" + (f" · {comp_variants} 组" if comp_variants > 1 else "")
             secs.append({"key": "mechanism", "icon": "💡", "title_cn": "为啥有效 & 照抄避坑", "badge_cn": m_life, "badge_tone": "ok" if comp_days >= 14 else "tag", "points": mech_pts[:2]})
@@ -993,9 +1007,10 @@ def analyze_external_ad_vs_store(
         "gene_note_cn": why_verdict,
         "our_slot_settled_n": slot_n,
         "our_slot_shrunk_win_pct": shrunk_win_pct,
-        "our_slot_cash_poas": slot_poas,
         "our_visitor_snapshot": our_visitors,
     }
+    if is_admin:
+        gene_and_audience_collision["our_slot_cash_poas"] = slot_poas
     matrix_and_voc_collision = {
         "competitor_matrix_total_ads": len(matrix_ads),
         "competitor_top_skus": top_matrix_skus,

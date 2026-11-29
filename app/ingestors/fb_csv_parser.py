@@ -41,12 +41,12 @@ COPY_SUFFIX_RE = re.compile(r"\s*[-–—]\s*(广告)?副本(\s*\d+)?$|\s*[-–�
 META_COLUMN_ALIASES: dict[str, list[str]] = {
     "date_start": ["reporting starts", "报告开始日期", "報告開始日期", "统计开始日期", "lượt bắt đầu báo cáo", "day", "date", "单日", "日期"],
     "date_end": ["reporting ends", "报告结束日期", "報告結束日期", "统计结束日期", "lượt kết thúc báo cáo", "day", "date", "单日", "日期"],
-    "ad_account_id": ["account id", "ad account id", "广告账户编号", "廣告帳號編號", "账户编号", "账户 id", "id tài khoản quảng cáo", "id tài khoản"],
-    "campaign_id": ["campaign id", "广告系列编号", "廣告系列編號", "行銷活動編號", "广告系列 id", "系列编号", "id chiến dịch"],
+    "ad_account_id": ["account id", "ad account id", "广告账户编号", "廣告帳號編號", "账户编号", "账户 id", "id tài khoản quảng cáo", "mã tài khoản quảng cáo", "id tài khoản"],
+    "campaign_id": ["campaign id", "广告系列编号", "廣告系列編號", "行銷活動編號", "广告系列 id", "系列编号", "id chiến dịch", "mã chiến dịch"],
     "campaign_name": ["campaign name", "广告系列名称", "廣告系列名稱", "行銷活動名稱", "系列名称", "tên chiến dịch"],
-    "adset_id": ["ad set id", "adset id", "广告组编号", "廣告組合編號", "广告组 id", "id nhóm quảng cáo"],
+    "adset_id": ["ad set id", "adset id", "广告组编号", "廣告組合編號", "广告组 id", "id nhóm quảng cáo", "mã nhóm quảng cáo"],
     "adset_name": ["ad set name", "adset name", "广告组名称", "廣告組合名稱", "tên nhóm quảng cáo"],
-    "ad_id": ["ad id", "广告编号", "廣告編號", "广告 id", "id quảng cáo"],
+    "ad_id": ["ad id", "广告编号", "廣告編號", "广告 id", "id quảng cáo", "mã quảng cáo"],
     "ad_name": ["ad name", "广告名称", "廣告名稱", "tên quảng cáo"],
     "country": ["country", "region", "国家 地区", "國家 地區", "国家或地区", "地区", "地區", "quốc gia", "khu vực"],
     "delivery_status": [
@@ -85,7 +85,7 @@ META_COLUMN_ALIASES: dict[str, list[str]] = {
     "cpc": ["cpc cost per link click", "cpc chi phí trên mỗi lượt click vào liên kết", "cpc all", "cpc tất cả", "cpc", "单次链接点击费用", "單次連結點擊成本"],
     "ctr": ["ctr link click through rate", "ctr tỷ lệ click vào liên kết", "outbound ctr", "ctr all", "ctr tất cả", "ctr", "链接点击率", "連結點擊率"],
     "hook_rate": ["hook rate", "thumbstop rate", "3秒播放率", "前3秒完播率", "视频前3秒播放率"],
-    "video_3s": ["3 second video plays", "video plays at 3 seconds", "3秒视频播放次数", "视频3秒播放量", "lượt phát video trong 3 giây"],
+    "video_3s": ["3 second video plays", "video plays at 3 seconds", "3秒播放次数", "3秒视频播放次数", "视频3秒播放量", "lượt phát video trong tối thiểu 3 giây", "lượt phát video trong 3 giây"],
     "post_engagements": ["post engagements", "post engagement", "帖子互动", "帖子参与度", "贴文互动次数", "lượt tương tác với bài viết"],
     "lpv": ["landing page views", "website landing page views", "落地页浏览量", "网站落地页浏览量", "連結頁面瀏覽次數", "著陸頁瀏覽次數", "lượt xem trang đích trên trang web", "lượt xem trang đích"],
     "lpv_purchase_rate": ["purchases rate per landing page views", "落地页购买转化率"],
@@ -478,7 +478,27 @@ def ingest_meta_csv_bytes(
         for r in ledger_rows
     }
 
-    default_acc = clean_meta_id(ad_account_id) if (ad_account_id or "").strip() else ""
+    raw_acc_by_clean: dict[str, str] = {}
+    for _acc_k in account_site_map:
+        _ck = clean_meta_id(_acc_k)
+        if _ck and _ck not in raw_acc_by_clean:
+            raw_acc_by_clean[_ck] = _acc_k
+
+    def _resolve_acc_id(raw_val: object) -> str:
+        s = str(raw_val or "").strip()
+        if not s:
+            return ""
+        if (s.startswith('="') and s.endswith('"')) or (s.startswith("='") and s.endswith("'")):
+            s = s[2:-1]
+        s = s.strip("'\"")
+        if s in account_site_map:
+            return s
+        ck = clean_meta_id(s)
+        if ck and ck in raw_acc_by_clean:
+            return raw_acc_by_clean[ck]
+        return s
+
+    default_acc = _resolve_acc_id(ad_account_id) if (ad_account_id or "").strip() else ""
     if default_acc and default_acc in account_site_map and account_site_map[default_acc] != site_id:
         ledger_site_id = account_site_map[default_acc]
         raise TableParseError(f"广告账户 {default_acc} 已绑定站点 {ledger_site_id}，禁止错传至 {site_id}")
@@ -665,9 +685,9 @@ def ingest_meta_csv_bytes(
                 )
 
         # When caller explicitly binds `ad_account_id`, bind every snapshot row to it (and guard against cross-site CSV rows)
-        csv_row_acc = clean_meta_id(get_val(row, "ad_account_id"))
+        csv_row_acc = _resolve_acc_id(get_val(row, "ad_account_id"))
         if ad_account_id and str(ad_account_id).strip():
-            row_acc = str(ad_account_id).strip()
+            row_acc = _resolve_acc_id(ad_account_id)
             if csv_row_acc and csv_row_acc in account_site_map and account_site_map[csv_row_acc] != site_id:
                 con.rollback()
                 raise TableParseError(f"表内广告账户 {csv_row_acc} 已绑定站点 {account_site_map[csv_row_acc]}，禁止错传至 {site_id}")
@@ -764,8 +784,10 @@ def ingest_meta_csv_bytes(
         adset_id = clean_meta_id(get_val(row, "adset_id")) or None
         ad_id = clean_meta_id(get_val(row, "ad_id")) or None
 
-        country = normalize_country_code(get_val(row, "country"))
-        if country == "US" and re.search(r"(?<![A-Za-z0-9])(PR|Puerto[-_ ]?Rico|波多黎各)(?![A-Za-z0-9])", f"{camp_raw} {adset_name} {ad_name}", re.I):
+        raw_country_cell = get_val(row, "country").strip()
+        has_explicit_country = bool("country" in fmap and raw_country_cell and raw_country_cell.lower() not in ("all", "全部", "所有", "-", "--"))
+        country = normalize_country_code(raw_country_cell)
+        if not has_explicit_country and country == "US" and re.search(r"(?<![A-Za-z0-9])(PR|Puerto[-_ ]?Rico|波多黎各)(?![A-Za-z0-9])", f"{camp_raw} {adset_name} {ad_name}", re.I):
             country = "PR"
         countries_seen.add(country)
 

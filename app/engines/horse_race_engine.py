@@ -772,7 +772,11 @@ def _compute_store_bridge_persona_score(
     }
 
 
-def load_site_bridge_alerts(con: sqlite3.Connection, site_ids: list[str] | None = None) -> dict[str, Any]:
+def load_site_bridge_alerts(
+    con: sqlite3.Connection,
+    site_ids: list[str] | None = None,
+    enriched_alerts_by_site: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Load sanitized missing-param / UNREG / untagged visitor alarms from `sites.bridge_alerts_json`."""
     clauses = ["bridge_alerts_json IS NOT NULL", "TRIM(bridge_alerts_json) != ''"]
     params: list[Any] = []
@@ -808,13 +812,16 @@ def load_site_bridge_alerts(con: sqlite3.Connection, site_ids: list[str] | None 
 
     for r in rows:
         sid = str(r["site_id"])
-        try:
-            obj = json.loads(r["bridge_alerts_json"] or "{}")
-        except ValueError:
-            obj = {}
-        if not isinstance(obj, dict):
-            continue
-        obj = enrich_site_bridge_alerts(con, sid, obj)
+        if enriched_alerts_by_site and isinstance(enriched_alerts_by_site.get(sid), dict):
+            obj = dict(enriched_alerts_by_site[sid])
+        else:
+            try:
+                obj = json.loads(r["bridge_alerts_json"] or "{}")
+            except ValueError:
+                obj = {}
+            if not isinstance(obj, dict):
+                continue
+            obj = enrich_site_bridge_alerts(con, sid, obj)
         obj["site_id"] = sid
         obj["site_display_name"] = r["site_display_name"]
         obj["bridge_last_sync_at"] = r["bridge_last_sync_at"]
@@ -1150,7 +1157,13 @@ def detect_gateway_outage_shield(con: sqlite3.Connection) -> dict[str, Any]:
             "note": "收银台转化率正常",
         }
 
-    # 1. Per-site 48h absolute low-completion / high-gateway-failure shield
+    from .evidence_builder import is_gateway_hard_failure_row
+    from ..utils.tz_clock import today_pt_str
+
+    today_pt_anchor = _parse_iso_utc(today_pt_str())
+    s_cut_48h_today = (today_pt_anchor - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    # 1. Per-site 48h absolute low-completion / high-gateway-failure shield (anchored to today_pt, website orders only)
     site_shields: dict[str, dict[str, Any]] = {}
     protected_site_ids: list[str] = []
     per_site_rows = con.execute(
@@ -1165,6 +1178,7 @@ def detect_gateway_outage_shield(con: sqlite3.Connection) -> dict[str, Any]:
         FROM unified_orders
         WHERE is_internal_test = 0
           AND payment_status IN ('PAID', 'UNPAID_CHECKOUT')
+          AND COALESCE(order_source, 'STORE_1ST') IN ('STORE_1ST', 'STORE_REPEAT')
         """
     ).fetchall()
     by_sid: dict[str, list[dict[str, Any]]] = {}
@@ -1172,24 +1186,14 @@ def detect_gateway_outage_shield(con: sqlite3.Connection) -> dict[str, Any]:
         by_sid.setdefault(str(r["site_id"]), []).append(dict(r))
 
     for sid, s_ords in by_sid.items():
-        s_dates = sorted({str(o.get("d_pt") or "")[:10] for o in s_ords if o.get("d_pt")})
-        if not s_dates:
-            continue
-        s_max_dt = _parse_iso_utc(s_dates[-1])
-        s_cut_48h = (s_max_dt - timedelta(days=1)).strftime("%Y-%m-%d")
-        recent_48h = [o for o in s_ords if not o.get("d_pt") or str(o["d_pt"])[:10] >= s_cut_48h]
+        recent_48h = [o for o in s_ords if o.get("d_pt") and str(o["d_pt"])[:10] >= s_cut_48h_today]
         tot_48 = len(recent_48h)
         paid_48 = sum(1 for o in recent_48h if str(o.get("payment_status") or "").upper() == "PAID")
         fail_48 = sum(
             1
             for o in recent_48h
             if str(o.get("payment_status") or "").upper() != "PAID"
-            and (
-                str(o.get("payment_status_norm") or "").upper() == "FAILED"
-                or str(o.get("last_attempt_state") or "").lower() in ("failed", "declined", "error", "rejected")
-                or "fail" in str(o.get("failure_reason") or "").lower()
-                or bool(str(o.get("gateway_error_code") or "").strip())
-            )
+            and is_gateway_hard_failure_row(o)
         )
         paid_rate_48 = round(paid_48 * 100.0 / tot_48, 1) if tot_48 > 0 else None
         fail_rate_48 = round(fail_48 * 100.0 / tot_48, 1) if tot_48 > 0 else None
@@ -1539,6 +1543,7 @@ def build_horse_race_war_room(
     start_date_pt: str | None = None,
     end_date_pt: str | None = None,
     now_utc: datetime | None = None,
+    _include_team_ref: bool = True,
 ) -> dict[str, Any]:
     """Compute the complete Dual-Leaderboard Horse-Racing Engine & 4-Tab War Room payload."""
     ref_now = now_utc or datetime.now(timezone.utc)
@@ -1697,6 +1702,100 @@ def build_horse_race_war_room(
         ais_params,
     ).fetchall():
         spend_by_cr[sr["global_cr_id"]] = dict(sr)
+
+    # Authoritative live delivery state per creative (unbounded across all canonical snapshots so
+    # already-paused ads or ads missing from their ad account's newer DAILY_CANONICAL day auto-retire!)
+    INACTIVE_DELIV_SET = {"PAUSED", "INACTIVE", "ARCHIVED", "DELETED", "COMPLETED", "OFF", "NOT_DELIVERING", "0"}
+    acct_max_pt_map: dict[str, str] = {}
+    for amr in reg.con.execute(
+        """
+        SELECT ad_account_id, MAX(COALESCE(settlement_date_pt, report_end_date)) AS max_pt
+        FROM v_ad_canonical_latest
+        WHERE COALESCE(spend_usd, 0) > 0
+          AND COALESCE(snapshot_kind, 'DAILY_CANONICAL') = 'DAILY_CANONICAL'
+          AND LOWER(TRIM(COALESCE(ad_name, ''))) NOT IN ('no data available.', 'no data available')
+        GROUP BY ad_account_id
+        """
+    ).fetchall():
+        if amr["ad_account_id"] and amr["max_pt"]:
+            acct_max_pt_map[str(amr["ad_account_id"])] = str(amr["max_pt"])[:10]
+
+    cr_delivery_state: dict[str, dict[str, Any]] = {}
+    deliv_clauses = ["global_cr_id IS NOT NULL"]
+    deliv_params: list[Any] = []
+    if site_ids is not None and site_ids:
+        deliv_clauses.append(f"site_id IN ({','.join('?' * len(site_ids))})")
+        deliv_params.extend(site_ids)
+    inst_by_cr: dict[str, list[dict[str, Any]]] = {}
+    for dr in reg.con.execute(
+        f"""
+        WITH ranked AS (
+            SELECT global_cr_id,
+                   ad_account_id,
+                   COALESCE(
+                       NULLIF(ad_id, ''),
+                       COALESCE(NULLIF(campaign_id, ''), campaign_name_raw, '')
+                       || '::' || COALESCE(NULLIF(adset_id, ''), adset_name, '')
+                       || '::' || COALESCE(ad_name, '')
+                   ) AS ad_key,
+                   UPPER(TRIM(COALESCE(delivery_status, 'ACTIVE'))) AS deliv_st,
+                   COALESCE(settlement_date_pt, report_end_date) AS last_pt,
+                   COALESCE(snapshot_kind, 'DAILY_CANONICAL') AS snap_kind,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY global_cr_id, ad_account_id,
+                       COALESCE(
+                           NULLIF(ad_id, ''),
+                           COALESCE(NULLIF(campaign_id, ''), campaign_name_raw, '')
+                           || '::' || COALESCE(NULLIF(adset_id, ''), adset_name, '')
+                           || '::' || COALESCE(ad_name, '')
+                       )
+                       ORDER BY COALESCE(settlement_date_pt, report_end_date) DESC, imported_at DESC, batch_id DESC
+                   ) AS rn
+            FROM v_ad_canonical_latest
+            WHERE {' AND '.join(deliv_clauses)}
+        )
+        SELECT global_cr_id, ad_account_id, ad_key, deliv_st, last_pt, snap_kind
+        FROM ranked
+        WHERE rn = 1
+        """,
+        deliv_params,
+    ).fetchall():
+        inst_by_cr.setdefault(str(dr["global_cr_id"]), []).append(dict(dr))
+
+    for cid_k, insts in inst_by_cr.items():
+        any_active = False
+        has_explicit_paused = False
+        newer_acct_pt = ""
+        for inst in insts:
+            st_up = str(inst["deliv_st"] or "ACTIVE").upper()
+            l_pt = str(inst["last_pt"] or "")[:10]
+            acc_id = str(inst["ad_account_id"] or "")
+            acc_max = acct_max_pt_map.get(acc_id, "")
+            is_paused_flag = st_up in INACTIVE_DELIV_SET
+            is_absent_on_newer_day = bool(acc_max and l_pt and l_pt < acc_max)
+            if is_paused_flag:
+                has_explicit_paused = True
+            if is_absent_on_newer_day and acc_max > newer_acct_pt:
+                newer_acct_pt = acc_max
+            if (not is_paused_flag) and (not is_absent_on_newer_day):
+                any_active = True
+        if not any_active and insts:
+            reason_cn = (
+                "Meta 报表最新投放状态已关闭 (PAUSED)"
+                if has_explicit_paused
+                else f"该广告户已导 {newer_acct_pt} 日结表，本素材当日 0 消耗已停投"
+            )
+            cr_delivery_state[cid_k] = {
+                "delivery_status": "PAUSED",
+                "is_auto_stopped": True,
+                "stopped_reason_cn": reason_cn,
+            }
+        else:
+            cr_delivery_state[cid_k] = {
+                "delivery_status": "ACTIVE",
+                "is_auto_stopped": False,
+                "stopped_reason_cn": "",
+            }
 
     # Recent 3-day marginal spend & IC per creative for Tab 3 `FATIGUED` warning
     max_d_row = reg.con.execute(
@@ -2459,6 +2558,8 @@ def build_horse_race_war_room(
                 verdict_code = "SETTLING_72H"
                 verdict_badge_cn = "🟢 高净值精准竞价·重点保护"
                 verdict_style = "ok"
+                falsified_tag = ""
+                action_guide_cn = f"高千展但点击率高达 {ctr_pct:.2f}%，属精准高净值人群正常竞价，严禁早砍，留观至满 72h！"
             verdict_sub_tag = f"🟢 高净值精准竞价（千展 ${cpm:.0f} · 点击率 {ctr_pct:.2f}%）"
 
         # P3-3: Site-Level / Fleet Payment Gateway Outage Shield: NEVER tell buyer to kill creatives with `IC >= 2` on a gateway-broken site!
@@ -2466,6 +2567,7 @@ def build_horse_race_war_room(
             verdict_code = "GATEWAY_HOLD_PROTECT"
             verdict_badge_cn = "🛡️ 收银台通道异常保护·严禁砍图"
             verdict_style = "warn"
+            falsified_tag = ""
             gw_note = str(site_gw_info.get("note") or gateway_shield.get("note") or "本站收银台通道异常")
             verdict_sub_tag = f"已有 {dedup_ic} 次发起结账 · 优先排障通道"
             action_guide_cn = f"保留观察并优先排障通道：{gw_note}（本计划已有 {dedup_ic} 次发起结账，严禁催投手砍图！）"
@@ -2488,15 +2590,17 @@ def build_horse_race_war_room(
                     else "🛡️ 高填卡末端受阻·留观禁误杀"
                 )
                 verdict_style = "warn"
+                falsified_tag = ""
                 action_guide_cn = cashier_diagnosis["label_cn"]
             elif cashier_diagnosis["label_cn"] not in action_guide_cn:
                 action_guide_cn = f"{action_guide_cn}；{cashier_diagnosis['label_cn']}"
 
         # Whale ROAS Green Shield final lock: NEVER allow whale-shielded winner into FALSIFIED_STOP or COST_OVER_CAP_TRIM!
         if whale_roas_green_shield and verdict_code in ("FALSIFIED_STOP", "COST_OVER_CAP_TRIM"):
-            verdict_code = "CHAMPION_PROMOTE"
+            verdict_code = "MAIN_SERVING" if lc_state == "TOP10_ACTIVE" else "CHAMPION_PROMOTE"
             verdict_badge_cn = "🟢 大单盈利主力·绿灯保护"
             verdict_style = "ok"
+            falsified_tag = ""
             action_guide_cn = f"实付均单 ${avg_aov_cr:.0f}（账面 ROAS {book_roas:.2f}x >= {whale_roas_threshold:.2f}x），大单绿灯保护严禁误砍！"
 
         cbo_cannibal_alert = cbo_cannibal_by_cr.get(cr_id)
@@ -2505,13 +2609,32 @@ def build_horse_race_war_room(
             if "CBO 疲劳虹吸预警" not in action_guide_cn:
                 action_guide_cn = f"{cbo_cannibal_alert['action_cn']}；{action_guide_cn}"
 
+        # Auto-Stopped Detection: if ALL ads for this standard_abo creative are PAUSED in latest CSV
+        # OR absent on their ad account's newer DAILY_CANONICAL day (0 spend), retire from active race!
+        deliv_info = cr_delivery_state.get(cr_id) or {"delivery_status": "ACTIVE", "is_auto_stopped": False, "stopped_reason_cn": ""}
+        latest_deliv_st = str(deliv_info.get("delivery_status") or "ACTIVE")
+        is_auto_stopped = bool(
+            deliv_info.get("is_auto_stopped")
+            and cohort == "standard_abo"
+            and lc_state not in ("BLACKLISTED", "TOP10_ACTIVE", "LEGACY_ARCHIVED")
+        )
+        stopped_reason_cn = str(deliv_info.get("stopped_reason_cn") or "") if is_auto_stopped else ""
+        if is_auto_stopped:
+            verdict_code = "ALREADY_STOPPED"
+            verdict_badge_cn = "⏹️ 已关停·留底复盘"
+            verdict_style = "muted"
+            verdict_sub_tag = stopped_reason_cn
+            falsified_tag = ""
+            action_guide_cn = f"该计划已在 Meta 后台关停（累计花费 ${spend:.2f}，实付 {paid_cnt} 单），仅作复盘留底，无需再操作"
+
         # Strict `can_remix` & `can_promote` & `can_blacklist` button permissions (Section 1.5 + Phase 4!)
-        can_promote = verdict_code == "CHAMPION_PROMOTE" and cr_is_operable
+        can_promote = verdict_code == "CHAMPION_PROMOTE" and cr_is_operable and not is_auto_stopped
         can_blacklist = (
             attr_mode == "BOUND_VERIFIED"
             and verdict_code in ("FALSIFIED_STOP", "EARLY_LOW_CTR_FUSE")
             and lc_state != "BLACKLISTED"
             and cohort == "standard_abo"
+            and not is_auto_stopped
             and not whale_roas_green_shield
             and not (site_gw_shield_active and dedup_ic >= 2 and paid_cnt == 0)
             and not (cashier_diagnosis and cashier_diagnosis["code"] in ("CASHIER_TO_PAID_DROP", "PAYMENT_INFO_TO_PURCHASE_DROP") and spend < cpa_ladder["tier3_20x_hard_stop_usd"])
@@ -2644,6 +2767,7 @@ def build_horse_race_war_room(
             "thumbnail_url": primary_media_url,
             "full_image_url": primary_media_url,
             "thumb_url": fallback_thumb_url,
+            "download_url": f"/api/media/creative/{cr_id}?download=1",
             "lp_ver": cv.get("lp_ver") or "",
             "primary_text": cv.get("primary_text") or "",
             "headline_text": cv.get("headline_text") or "",
@@ -2806,12 +2930,15 @@ def build_horse_race_war_room(
             "action_tag": legacy_action_tag,
             "action_label_cn": verdict_badge_cn,
             "command_banner": action_guide_cn,
+            "delivery_status": latest_deliv_st,
+            "is_delivery_stopped": is_auto_stopped,
+            "stopped_reason_cn": stopped_reason_cn,
             "latest_date_pt": sp_info.get("latest_date_pt"),
             "evidence_trace": evidence,
         }
         all_evaluated.append(card)
 
-        # ---- Strict Routing (Zero Broken Legacy Corpses in Active Race!) ----
+        # ---- Strict Routing (Zero Broken Legacy Corpses or Stopped Ads in Active Race!) ----
         if cohort == "legacy_winner" or lc_state == "TOP10_ACTIVE":
             tab3_winners.append(card)
         elif verdict_code == "LEGACY_UNVERIFIED_POTENTIAL":
@@ -2819,7 +2946,7 @@ def build_horse_race_war_room(
             tab4_unverified_creatives.append(card)
         elif attr_mode == "LEGACY_UNBOUND" or cohort in ("legacy_unverified", "legacy_unbound"):
             tab4_unverified_creatives.append(card)
-        elif cohort == "legacy_falsified" or lc_state == "BLACKLISTED":
+        elif cohort == "legacy_falsified" or lc_state == "BLACKLISTED" or verdict_code == "ALREADY_STOPPED":
             tab4_falsified.append(card)
         else:
             # `standard_abo`: EVERY link-issued active creative enters `tab1_personal` immediately (even $0 / 0-visit),
@@ -3008,6 +3135,8 @@ def build_horse_race_war_room(
         }
         for x in all_evaluated
         if x.get("cashier_diagnosis")
+        and x.get("verdict_code") != "ALREADY_STOPPED"
+        and x.get("lifecycle_state") != "BLACKLISTED"
     ]
 
     # Attach canonical 4-stage funnel fault locator to every evaluated creative & build joint Meta x Store summary
@@ -3081,6 +3210,14 @@ def build_horse_race_war_room(
         "fault_stage_distribution": fault_dist,
     }
 
+    team_winners_ref: list[dict[str, Any]] = []
+    if _include_team_ref and viewer_role != "ADMIN":
+        team_winners_ref = build_team_winner_ref_pool(
+            reg,
+            exclude_site_ids=list(site_ids) if site_ids else [],
+            country_filter=country_filter,
+        )
+
     return {
         "ok": True,
         "cpqi_target_usd": cpqi_target,
@@ -3096,6 +3233,7 @@ def build_horse_race_war_room(
         "staging_slots_by_site": staging_by_site,
         "tab1_personal_horse_race": tab1_personal,
         "tab2_global_top10": tab2_top10 if viewer_role == "ADMIN" else [],
+        "tab_team_winners_ref": team_winners_ref,
         "tab3_main_and_legacy_winners": tab3_winners,
         "legacy_unverified_potential_creatives": legacy_potential_creatives,
         "tab4_falsified_and_archive": {
@@ -3118,6 +3256,112 @@ def build_horse_race_war_room(
         "all_verified_items": [x for x in all_evaluated if x["cohort_mode"] != "legacy_unverified"],
         "all_scored_creatives": all_evaluated,
     }
+
+
+def _is_card_eligible_team_winner_ref(card: dict[str, Any]) -> bool:
+    """Strict quality gate for the sanitized cross-site colleague winner reference pool."""
+    lc = str(card.get("lifecycle_state") or "").upper()
+    if lc in ("DRAFT", "HARD_BLOCKED", "BLACKLISTED", "ARCHIVED_DUP", "LEGACY_ARCHIVED"):
+        return False
+    vc = str(card.get("verdict_code") or "").upper()
+    paid_n = int(card.get("paid_orders_cnt") or 0)
+    intent_n = int(card.get("qualified_intent_cnt") or 0)
+    cohort = str(card.get("cohort_mode") or "")
+    if vc in ("FALSIFIED_STOP", "EARLY_LOW_CTR_FUSE", "ALREADY_STOPPED") and paid_n <= 0:
+        return False
+    return bool(
+        paid_n >= 1
+        or vc in ("CHAMPION_PROMOTE", "MAIN_SERVING")
+        or cohort == "legacy_winner"
+        or (intent_n >= 5 and vc in ("SETTLING_72H", "GATEWAY_HOLD_PROTECT", "PROTECTED_48H"))
+    )
+
+
+def build_team_winner_ref_pool(
+    reg: DynamicRegistry,
+    *,
+    exclude_site_ids: list[str] | None = None,
+    country_filter: str | None = None,
+) -> list[dict[str, Any]]:
+    """Build sanitized colleague winning/high-intent creative reference cards for BUYER remixing.
+    Strictly strips colleague spend, revenue, CPA, ROAS, order counts, site domain, ad accounts, tracking URLs, and creator names.
+    """
+    war_all = build_horse_race_war_room(
+        reg,
+        site_ids=None,
+        viewer_role="ADMIN",
+        country_filter=country_filter,
+        _include_team_ref=False,
+    )
+    excl = set(exclude_site_ids or [])
+    eligible_pairs: list[tuple[tuple[int, int, int, float], dict[str, Any]]] = []
+    for c in (war_all.get("all_scored_creatives") or []):
+        sid = str(c.get("site_id") or "")
+        if sid in excl:
+            continue
+        if not _is_card_eligible_team_winner_ref(c):
+            continue
+        cid = str(c.get("global_cr_id") or "")
+        if not cid:
+            continue
+        cc = str(c.get("country_code") or "US").upper()
+        paid_n = int(c.get("paid_orders_cnt") or 0)
+        intent_n = int(c.get("qualified_intent_cnt") or 0)
+        ctr_v = float(c.get("ctr_pct") or 0.0)
+        vc = str(c.get("verdict_code") or "").upper()
+        is_paid_proven = bool(paid_n >= 1 or vc in ("CHAMPION_PROMOTE", "MAIN_SERVING") or c.get("cohort_mode") == "legacy_winner")
+        store_code = str(c.get("store_cr_code") or cid.split("_")[-1] or cid).strip()
+        ref_code = f"REF-{cc}-{store_code}"
+        ctr_hint_cn = (
+            f"前端点击率 {ctr_v:.2f}%（高吸睛）"
+            if ctr_v >= 2.5
+            else (f"前端点击率 {ctr_v:.2f}%" if ctr_v > 0 else "实盘验证潜力素材")
+        )
+        sanitized = {
+            "global_cr_id": cid,
+            "ref_code": ref_code,
+            "country_code": cc,
+            "is_team_winner_ref": True,
+            "proof_tier": "PAID_PROVEN" if is_paid_proven else "HIGH_INTENT",
+            "proof_badge_cn": "🏆 团队出单验证好图" if is_paid_proven else "🔥 团队高意向验证好图",
+            "ctr_hint_cn": ctr_hint_cn,
+            "hook_tag": c.get("hook_tag") or "",
+            "selling_point_tag": c.get("selling_point_tag") or "",
+            "format_tag": c.get("format_tag") or "",
+            "post_format": c.get("post_format") or "",
+            "landing_value": c.get("landing_value") or "",
+            "primary_text": c.get("primary_text") or "",
+            "headline_text": c.get("headline_text") or "",
+            "description_text": c.get("description_text") or "",
+            "thumbnail_url": f"/api/media/team-winner/{cid}",
+            "full_image_url": f"/api/media/team-winner/{cid}",
+            "thumb_url": f"/api/media/team-winner/{cid}",
+            "download_url": f"/api/media/team-winner/{cid}?download=1",
+            "anti_assoc_note_cn": "⚠️ 仅作改图参考，严禁原图直传！下载后请更换拍摄机位、前景载体或瓶盖/背景配色再上新防关联。",
+        }
+        eligible_pairs.append(((1 if is_paid_proven else 0, paid_n, intent_n, ctr_v), sanitized))
+    eligible_pairs.sort(key=lambda kv: kv[0], reverse=True)
+    return [item for _, item in eligible_pairs[:24]]
+
+
+def is_eligible_team_winner_ref(reg: DynamicRegistry, global_cr_id: str) -> bool:
+    """Authoritative check used by `GET /api/media/team-winner/{global_cr_id}` to enforce cross-site RBAC."""
+    cid = str(global_cr_id or "").strip()
+    if not cid:
+        return False
+    row = reg.con.execute("SELECT site_id FROM creatives_vault WHERE global_cr_id = ?", (cid,)).fetchone()
+    if not row:
+        return False
+    war_site = build_horse_race_war_room(
+        reg,
+        site_ids=[str(row["site_id"])],
+        viewer_role="ADMIN",
+        _include_team_ref=False,
+    )
+    for c in (war_site.get("all_scored_creatives") or []):
+        if str(c.get("global_cr_id") or "") == cid:
+            return _is_card_eligible_team_winner_ref(c)
+    return False
 
 
 def _empty_war_room_payload(cpqi_target: float, gateway_shield: dict[str, Any]) -> dict[str, Any]:
@@ -3159,6 +3403,7 @@ def _empty_war_room_payload(cpqi_target: float, gateway_shield: dict[str, Any]) 
         "staging_slots_by_site": {},
         "tab1_personal_horse_race": [],
         "tab2_global_top10": [],
+        "tab_team_winners_ref": [],
         "tab3_main_and_legacy_winners": [],
         "legacy_unverified_potential_creatives": [],
         "tab4_falsified_and_archive": {
@@ -3700,6 +3945,10 @@ def _map_verdict_to_unified_action(card: dict[str, Any]) -> tuple[str, str]:
     vcode = str(card.get("verdict_code") or "PROTECTED_48H")
     if vcode == "LINK_ANOMALY_HOLD":
         return "HOLD_CHECK_TECH", "⚡ 链路排障挂起（严禁砍计划·先查斗篷/测速）"
+    if vcode == "GATEWAY_HOLD_PROTECT":
+        return "HOLD_CHECK_TECH", "🛡️ 收银台通道保护观察（严禁砍图·优先排障通道）"
+    if vcode in ("PENDING_LAUNCH", "INTRADAY_PENDING_CSV", "AWAITING_CSV_SPEND"):
+        return "PROTECTED_OBSERVE", str(card.get("verdict_badge_cn") or "⏳ 待起跑/待导表观察")
     if vcode == "EARLY_LOW_CTR_FUSE":
         return "STOP_NOW", "🛑 24h极低CTR熔断·立即关停"
     if vcode == "FALSIFIED_STOP":
@@ -3716,6 +3965,8 @@ def _map_verdict_to_unified_action(card: dict[str, Any]) -> tuple[str, str]:
         return "PROTECTED_OBSERVE", str(card.get("verdict_badge_cn") or "🛡️ 48h保护期·严禁早砍")
     if vcode == "SETTLING_72H":
         return "SETTLING_OBSERVE", "⏳ 满48h等归因落袋"
+    if vcode == "ALREADY_STOPPED":
+        return "ALREADY_STOPPED_ARCHIVE", "⏹️ 已关停·留底复盘（无需重复操作）"
     if vcode == "LEGACY_UNVERIFIED_POTENTIAL":
         return "RETEST_WITH_PROBE", "🧪 老站高点击潜力图·可绑新站Cxxxx小预算重测"
     if vcode == "LEGACY_LOW_CTR_FAILED":
@@ -3915,10 +4166,18 @@ def evaluate_running_ads_unified(
         )
         is_already_stopped = (deliv_st in INACTIVE_DELIVERY) or newer_batch_supersedes
 
-        is_wild = bool(attr_mode != "LEGACY_UNBOUND" and (int(r["is_wild"] or 0) == 1 or not cr_id))
         ad_sp = float(r["ad_spend_usd"] or 0.0)
         ad_impr = int(r["ad_impressions"] or 0)
         ad_clk = int(r["ad_clicks"] or 0)
+        raw_ad_nm_l = str(r["ad_name"] or "").strip().lower()
+        raw_cmp_nm_l = str(r["campaign_name_raw"] or "").strip().lower()
+        if ad_sp <= 0.0 and ad_impr == 0 and ad_clk == 0 and (
+            raw_ad_nm_l in ("no data available.", "no data available")
+            or raw_cmp_nm_l in ("no data available.", "no data available")
+        ):
+            continue
+
+        is_wild = bool(attr_mode != "LEGACY_UNBOUND" and (int(r["is_wild"] or 0) == 1 or not cr_id))
         ad_lpv = int(r["ad_lpv"] or 0)
         ad_atc = int(r["ad_atc"] or 0)
         ad_ic = int(r["ad_ic"] or 0)
@@ -3961,6 +4220,9 @@ def evaluate_running_ads_unified(
             paid_cnt = int(cr["paid_orders_cnt"])
             realized_cpa = cr["realized_cpa_usd"]
             evidence = cr["evidence_trace"]
+            if cr.get("is_delivery_stopped") or verdict_code == "ALREADY_STOPPED":
+                is_already_stopped = True
+                deliv_st = "PAUSED"
         else:
             intent_cnt = max(ad_ic, ad_pur) + ad_msg
             paid_cnt = ad_pur
@@ -4123,11 +4385,11 @@ def evaluate_running_ads_unified(
             is_mutating_command = False
         elif is_already_stopped:
             is_mutating_command = False
-            if action_code in MUTATING_ACTION_CODES:
+            if action_code in MUTATING_ACTION_CODES or verdict_code == "ALREADY_STOPPED":
                 verdict_code = "ALREADY_STOPPED_ARCHIVE"
-                verdict_badge_cn = "📁 已停投归档"
+                verdict_badge_cn = "⏹️ 已关停·留底复盘"
                 action_code = "ALREADY_STOPPED_ARCHIVE"
-                action_label_cn = "📁 已停投归档（无需重复关停）"
+                action_label_cn = "⏹️ 已关停·留底复盘（无需重复关停）"
                 reason_cn = (
                     f"最新报表显示该计划已停投或已不在账户【{acc_id}】最新一期活跃快照（{acct_latest_d_pt}）中，"
                     f"累计花费 ${ad_sp:.2f} 已归档，免除重复关停任务。"
@@ -4894,6 +5156,13 @@ def build_unified_leaderboard_view(
         dict(r)
         for r in reg.con.execute(
             f"""
+            WITH acct_latest_pt AS (
+                SELECT ad_account_id,
+                       MAX(COALESCE(settlement_date_pt, report_end_date)) AS max_pt
+                FROM v_ad_canonical_latest
+                WHERE spend_usd > 0
+                GROUP BY ad_account_id
+            )
             SELECT v.site_id,
                    v.ad_account_id,
                    MAX(COALESCE(v.reporting_tz, 'America/Los_Angeles')) AS reporting_tz,
@@ -4904,16 +5173,22 @@ def build_unified_leaderboard_view(
                    ROUND(SUM(v.spend_usd), 2) AS spend_usd,
                    SUM(v.fb_purchases) AS fb_purchases
             FROM v_ad_canonical_latest v
+            LEFT JOIN acct_latest_pt alp ON alp.ad_account_id = v.ad_account_id
             LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
             LEFT JOIN sites s ON s.site_id = v.site_id
             WHERE v.is_unregistered_wild = 1
               AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
               AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
               AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
+              AND UPPER(TRIM(COALESCE(v.delivery_status, 'ACTIVE'))) NOT IN ('PAUSED', 'INACTIVE', 'ARCHIVED', 'DELETED', 'COMPLETED', 'OFF', 'NOT_DELIVERING', '0')
+              AND LOWER(TRIM(COALESCE(v.ad_name, ''))) NOT IN ('no data available.', 'no data available')
+              AND LOWER(TRIM(COALESCE(v.campaign_name_raw, ''))) NOT IN ('no data available.', 'no data available')
               {wild_where}
             GROUP BY v.site_id,
                      v.ad_account_id,
                      COALESCE(NULLIF(v.ad_id, ''), COALESCE(NULLIF(v.ad_name, ''), v.campaign_name_raw))
+            HAVING ROUND(SUM(v.spend_usd), 2) > 0
+               AND (MAX(alp.max_pt) IS NULL OR MAX(COALESCE(v.settlement_date_pt, v.report_end_date)) >= MAX(alp.max_pt))
             ORDER BY spend_usd DESC
             """,
             site_ids or [],

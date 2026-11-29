@@ -326,7 +326,7 @@ def diagnose_horse_race_reuse_plan(
             "请结合输入的赛马素材画面与真实首单转化漏斗，严格按双层像素生命周期决策本命站复用方式，并提炼 3 条纯抽象爆款基因 `core_winning_dna`：\n"
             "- 若频次 `frequency >= 2.35` 出现疲劳苗头：选 `SAME_SITE_DERIVATIVE`（锁死出单钩子与报价逻辑，换新机位载体生成接力图）；\n"
             f"- {win_cond_cn}：选 `POST_ID_MAIN_SCALE`（在同账户内选『使用现有帖子』延续原帖互动，严禁跨广告户硬搬原帖编号，且严禁更换 ?cr=Cxxxx 追踪码；Stage A 或单赢家保持独立 1-1-1 扩量 <=20%，>=2 条赢家合入 70% 主力 CBO）；\n"
-            "- 若美区已验证稳跑、尚未投过波多黎各 (`already_tested_in_pr = false`) 且副仓预算充足：可推荐 `CROSS_GEO_PR_FEEDER`（单独建波多黎各系列突出岛内平价与 5-8 天直邮时效，沿用原 ?cr=Cxxxx）；\n"
+            "- 若美区已验证稳跑、尚未投过波多黎各 (`already_tested_in_pr = false`) 且副仓预算充足：可推荐 `CROSS_GEO_PR_FEEDER`（单独建波多黎各系列突出岛内平价、满 $285 免运费、零岛屿附加费与 7–11 个工作日直邮时效，沿用原 ?cr=Cxxxx）；\n"
             "- 若花费尚浅未满 48 小时测试窗且无软风控惩罚：选 `OBSERVE_HOLD`。\n\n"
             f"{GUARD_PLAIN_CHINESE_CN}\n\n"
             f"{role_fin_guard}\n\n"
@@ -417,7 +417,7 @@ def diagnose_horse_race_reuse_plan(
     default_diag_cn = (
         f"当前素材在 {cv.get('site_display_name')} 已累计花费 ${spend_usd:.2f}、实付 {paid_cnt} 单"
         + (f"（单均 CPA ${cpa_usd:.2f} vs 预警线 ${be_cpa:.2f}）" if cpa_usd is not None else "")
-        + f"，14维 B2B 画像 {persona_score:.0f} 分，频次 {freq_val:.2f}；{pixel_stage_cn}。"
+        + f"，站内高意向客群活跃，频次 {freq_val:.2f}；{pixel_stage_cn}。"
         + (
             deriv_reason_tail
             if rec_mode == "SAME_SITE_DERIVATIVE"
@@ -465,9 +465,9 @@ def diagnose_horse_race_reuse_plan(
         ),
         "primary_text": str(
             ai_pr.get("primary_text")
-            or f"{origin_brand} Verified >=99% HPLC 10-Vial Lyophilized Kits ({origin_sku_join}) — Direct 5-8 day flat-rate delivery to Puerto Rico with ZERO island shipping surcharges and zero customs hassle! {origin_promo_en}."
+            or f"{origin_brand} Verified >=99% HPLC 10-Vial Lyophilized Kits ({origin_sku_join}) — Direct 7-11 business day delivery to Puerto Rico (7-11 días) with Free Shipping over $285 and ZERO island surcharges! {origin_promo_en}."
         ),
-        "headline": str(ai_pr.get("headline") or f"{origin_brand} · Puerto Rico 5-8D Flat-Rate ({origin_sku_join})"),
+        "headline": str(ai_pr.get("headline") or f"{origin_brand} · Puerto Rico 7-11D Cold-Chain ({origin_sku_join})"),
         "description": str(ai_pr.get("description") or "Zero Island Surcharges · >=99% Batch COA · Direct Online Order"),
     }
 
@@ -516,7 +516,7 @@ def diagnose_horse_race_reuse_plan(
     from .compliance_scanner import collect_all_site_domains, sanitize_ad_copy_prohibitions, sanitize_copy_dict_prohibitions
 
     all_site_doms = collect_all_site_domains(reg)
-    pr_pack = sanitize_copy_dict_prohibitions(pr_pack, all_site_doms)
+    pr_pack = sanitize_copy_dict_prohibitions(pr_pack, all_site_doms, is_spanish=True)
     deriv_pack["ad_copy_pack"] = sanitize_copy_dict_prohibitions(deriv_pack["ad_copy_pack"], all_site_doms)
 
     prim_u, _ = resolve_creative_media_urls(seed_global_cr_id, cv.get("file_path"), cv.get("thumb_url"))

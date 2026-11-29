@@ -79,6 +79,74 @@ def _scrub_tech_safe_text(val: str) -> str:
     return FORBIDDEN_TECH_TOKENS_RE.sub("", val or "")
 
 
+_STATIC_TOPOLOGY_CACHE: dict[tuple[str, tuple[str, ...]], tuple[list[str], dict[str, list[str]], dict[str, list[str]], list[str]]] = {}
+
+
+def _scan_app_source_topology(
+    resolved_app_dir: Path,
+    db_tables_tuple: tuple[str, ...],
+) -> tuple[list[str], dict[str, list[str]], dict[str, list[str]], list[str]]:
+    cache_key = (str(resolved_app_dir.resolve()), db_tables_tuple)
+    cached = _STATIC_TOPOLOGY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    lingering_retired_files = [
+        rel for rel in RETIRED_DUAL_HEAD_FILES if (resolved_app_dir / rel).exists()
+    ]
+    writers_by_table: dict[str, set[str]] = {t: set() for t in db_tables_tuple}
+    readers_by_table: dict[str, set[str]] = {t: set() for t in db_tables_tuple}
+    dead_code_references: list[str] = []
+
+    dead_table_pats = [(dt, re.compile(rf"\b{re.escape(dt)}\b")) for dt in RETIRED_DEAD_TABLES]
+    dead_mod_pats = [(dm, re.compile(rf"\b{re.escape(dm)}\b")) for dm in ("vso_leaderboard", "cross_site_cloner", "competitor_quant_engine", "meta_adlib_ingestor")]
+    tbl_pats = [
+        (
+            tbl,
+            re.compile(rf"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|REPLACE\s+INTO)\s+{re.escape(tbl)}\b", re.IGNORECASE),
+            re.compile(rf"\b(?:FROM|JOIN)\s+{re.escape(tbl)}\b", re.IGNORECASE),
+        )
+        for tbl in db_tables_tuple
+    ]
+    canon_view_pat = re.compile(r"\b(?:FROM|JOIN)\s+v_ad_canonical_latest\b", re.IGNORECASE)
+
+    for py_path in sorted(resolved_app_dir.rglob("*.py")):
+        rel_mod = py_path.relative_to(resolved_app_dir).as_posix()
+        if rel_mod in ("engines/topology_auditor.py",):
+            continue
+        src = py_path.read_text(encoding="utf-8", errors="ignore")
+
+        if rel_mod != "db/schema.py":
+            for dead_t, pat in dead_table_pats:
+                if pat.search(src):
+                    dead_code_references.append(f"{rel_mod}->{dead_t}")
+            for dead_m, pat in dead_mod_pats:
+                if pat.search(src):
+                    dead_code_references.append(f"{rel_mod}->{dead_m}")
+
+        if rel_mod == "db/schema.py":
+            continue
+
+        scrubbed_mod = _scrub_tech_safe_text(rel_mod)
+        for tbl, w_pat, r_pat in tbl_pats:
+            if w_pat.search(src):
+                writers_by_table[tbl].add(scrubbed_mod)
+            if r_pat.search(src):
+                readers_by_table[tbl].add(scrubbed_mod)
+
+        if "ad_insights_snapshots" in readers_by_table and canon_view_pat.search(src):
+            readers_by_table["ad_insights_snapshots"].add(_scrub_tech_safe_text(f"{rel_mod}(via:v_ad_canonical_latest)"))
+
+    res = (
+        lingering_retired_files,
+        {t: sorted(v) for t, v in writers_by_table.items()},
+        {t: sorted(v) for t, v in readers_by_table.items()},
+        dead_code_references,
+    )
+    _STATIC_TOPOLOGY_CACHE[cache_key] = res
+    return res
+
+
 def audit_data_topology_health(con: sqlite3.Connection, *, app_dir: Path | None = None) -> dict[str, Any]:
     """Scan all SQLite tables & `app/` Python modules to prove 100% single-backbone topology closure."""
     resolved_app_dir = app_dir or Path(__file__).resolve().parent.parent
@@ -94,44 +162,10 @@ def audit_data_topology_health(con: sqlite3.Connection, *, app_dir: Path | None 
         for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name").fetchall()
     ]
 
-    # 1. Verify retired dead tables & retired dual-head files are 100% gone
     lingering_dead_tables = [t for t in RETIRED_DEAD_TABLES if t in db_tables]
-    lingering_retired_files = [
-        rel for rel in RETIRED_DUAL_HEAD_FILES if (resolved_app_dir / rel).exists()
-    ]
-
-    # 2. Scan `app/` Python modules for SQL read/write patterns & stale dead-table references
-    writers_by_table: dict[str, set[str]] = {t: set() for t in db_tables}
-    readers_by_table: dict[str, set[str]] = {t: set() for t in db_tables}
-    dead_code_references: list[str] = []
-
-    for py_path in sorted(resolved_app_dir.rglob("*.py")):
-        rel_mod = py_path.relative_to(resolved_app_dir).as_posix()
-        if rel_mod in ("engines/topology_auditor.py",):
-            continue
-        src = py_path.read_text(encoding="utf-8", errors="ignore")
-
-        if rel_mod != "db/schema.py":
-            for dead_t in RETIRED_DEAD_TABLES:
-                if re.search(rf"\b{re.escape(dead_t)}\b", src):
-                    dead_code_references.append(f"{rel_mod}->{dead_t}")
-            for dead_m in ("vso_leaderboard", "cross_site_cloner", "competitor_quant_engine", "meta_adlib_ingestor"):
-                if re.search(rf"\b{re.escape(dead_m)}\b", src):
-                    dead_code_references.append(f"{rel_mod}->{dead_m}")
-
-        if rel_mod == "db/schema.py":
-            continue
-
-        for tbl in db_tables:
-            esc = re.escape(tbl)
-            if re.search(rf"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|REPLACE\s+INTO)\s+{esc}\b", src, re.IGNORECASE):
-                writers_by_table[tbl].add(_scrub_tech_safe_text(rel_mod))
-            if re.search(rf"\b(?:FROM|JOIN)\s+{esc}\b", src, re.IGNORECASE):
-                readers_by_table[tbl].add(_scrub_tech_safe_text(rel_mod))
-
-        # `v_ad_canonical_latest` is the canonical deduplicated read view over `ad_insights_snapshots`
-        if "ad_insights_snapshots" in readers_by_table and re.search(r"\b(?:FROM|JOIN)\s+v_ad_canonical_latest\b", src, re.IGNORECASE):
-            readers_by_table["ad_insights_snapshots"].add(_scrub_tech_safe_text(f"{rel_mod}(via:v_ad_canonical_latest)"))
+    lingering_retired_files, writers_by_table, readers_by_table, dead_code_references = _scan_app_source_topology(
+        resolved_app_dir, tuple(db_tables)
+    )
 
     isolated_write_only: list[str] = []
     orphan_no_writer: list[str] = []

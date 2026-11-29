@@ -35,7 +35,7 @@ from ..engines.horse_race_engine import (
 from ..engines.margin_and_breakeven import compute_dual_roi_ledger, dynamic_breakeven_cpa
 from ..engines.sku_market_demand import rank_skus_by_market_demand_and_margin
 from ..settings import AppSettings
-from ..utils.tz_clock import pt_date_range, pt_settled_date_range
+from ..utils.tz_clock import get_dual_clock_status, pt_date_range, pt_settled_date_range, today_pt_str
 from .llm_router import LLMRouter, scrub_pii_payload
 from .memory_vault import (
     build_domain_rules_prompt_block,
@@ -158,13 +158,28 @@ def _query_buyer_daily_todo_fulfillment(con: sqlite3.Connection, user_id: str, s
     }
 
 
-def _query_team_buyer_execution(reg: DynamicRegistry, start_pt: str) -> list[dict[str, Any]]:
-    """Query real per-buyer spend, CPA, unbound tracking ads, overspend 0-intent ads & daily todo fulfillment rate."""
+def _query_team_buyer_execution(
+    reg: DynamicRegistry,
+    start_pt: str,
+    unified_eval: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Query real per-buyer spend, CPA, ACTIVE unbound tracking ads, ACTIVE overspend 0-intent ads & daily todo fulfillment rate.
+    Strictly aligned with `horse_race_engine.evaluate_running_ads_unified` so already-stopped ads are NEVER counted as active violations.
+    """
+    from ..engines.horse_race_engine import evaluate_running_ads_unified
+
     con = reg.con
     buyers = con.execute(
         "SELECT user_id, buyer_code, display_name FROM users_and_buyers WHERE role = 'BUYER' AND is_active = 1 ORDER BY buyer_code"
     ).fetchall()
     site_map = {s["site_id"]: s["site_display_name"] for s in reg.list_sites(active_only=False)}
+    ueval = unified_eval if unified_eval is not None else evaluate_running_ads_unified(reg, viewer_role="ADMIN")
+    operable_by_site: dict[str, list[dict[str, Any]]] = {}
+    for a in (ueval.get("operable_ads") or []):
+        if float(a.get("ad_row_spend_usd") or a.get("spend_usd") or 0.0) <= 0:
+            continue
+        operable_by_site.setdefault(str(a["site_id"]), []).append(a)
+
     out: list[dict[str, Any]] = []
     for b in buyers:
         uid = b["user_id"]
@@ -172,25 +187,8 @@ def _query_team_buyer_execution(reg: DynamicRegistry, start_pt: str) -> list[dic
         snames = [site_map.get(sid, sid) for sid in sids]
         ad_row = con.execute(
             """
-            SELECT COUNT(*) AS total_ads,
-                   SUM(CASE
-                       WHEN (v.is_unregistered_wild = 1 OR v.global_cr_id IS NULL OR TRIM(v.global_cr_id) = '')
-                        AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
-                        AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
-                        AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
-                       THEN 1 ELSE 0 END) AS unbound_ads,
-                   SUM(CASE
-                       WHEN v.spend_usd >= 50.0
-                        AND COALESCE(v.fb_purchases, 0) = 0
-                        AND COALESCE(v.checkouts_initiated, 0) = 0
-                        AND COALESCE(v.attribution_mode, 'BOUND_VERIFIED') = 'BOUND_VERIFIED'
-                        AND COALESCE(l.account_status, 'ACTIVE') IN ('ACTIVE', 'PAUSED_OPERABLE')
-                        AND COALESCE(s.site_status, CASE WHEN COALESCE(s.is_active, 1) = 0 THEN 'RETIRED_LEGACY' ELSE 'ACTIVE' END) IN ('ACTIVE', 'WARMING')
-                       THEN 1 ELSE 0 END) AS overspend_zero_ads,
-                   COALESCE(SUM(v.spend_usd), 0) AS sp
+            SELECT COALESCE(SUM(v.spend_usd), 0) AS sp
             FROM v_ad_canonical_latest v
-            LEFT JOIN ad_accounts_ledger l ON l.ad_account_id = v.ad_account_id
-            LEFT JOIN sites s ON s.site_id = v.site_id
             WHERE v.user_id_at_time = ? AND v.spend_usd > 0
             """,
             (uid,),
@@ -203,6 +201,24 @@ def _query_team_buyer_execution(reg: DynamicRegistry, start_pt: str) -> list[dic
             """,
             (uid,),
         ).fetchone()
+        active_buyer_ads: list[dict[str, Any]] = []
+        for sid in sids:
+            active_buyer_ads.extend(operable_by_site.get(sid, []))
+        seen_active_keys: set[str] = set()
+        seen_unbound_keys: set[str] = set()
+        seen_bleed_keys: set[str] = set()
+        for a in active_buyer_ads:
+            akey = str(a.get("global_cr_id") or f"{a.get('ad_account_id')}:{a.get('ad_id') or a.get('ad_name')}")
+            seen_active_keys.add(akey)
+            if a.get("is_unbound_wild"):
+                seen_unbound_keys.add(akey)
+            if a.get("verdict_code") in ("FALSIFIED_STOP", "EARLY_LOW_CTR_FUSE") or (
+                float(a.get("spend_usd") or 0) >= 50.0
+                and int(a.get("qualified_intent_cnt") or 0) == 0
+                and int(a.get("paid_orders_cnt") or 0) == 0
+            ):
+                seen_bleed_keys.add(akey)
+
         sp = round(float((ad_row["sp"] if ad_row else 0) or 0.0), 2)
         paid_n = int((ord_row["paid_n"] if ord_row else 0) or 0)
         todo = _query_buyer_daily_todo_fulfillment(con, uid, start_pt)
@@ -210,12 +226,12 @@ def _query_team_buyer_execution(reg: DynamicRegistry, start_pt: str) -> list[dic
             {
                 "投手姓名": f"{b['display_name']} ({b['buyer_code']})",
                 "负责站点": "、".join(snames) or "暂未分配",
-                "在投有消耗计划数": int((ad_row["total_ads"] if ad_row else 0) or 0),
+                "在投有消耗计划数": len(seen_active_keys),
                 "累计广告花费美元": sp,
                 "实际付款单数": paid_n,
                 "实付单均成本美元": round(sp / paid_n, 2) if paid_n > 0 else "暂无实付",
-                "未绑定专属素材链接计划数": int((ad_row["unbound_ads"] if ad_row else 0) or 0),
-                "超额空烧未止损计划数": int((ad_row["overspend_zero_ads"] if ad_row else 0) or 0),
+                "未绑定专属素材链接计划数": len(seen_unbound_keys),
+                "超额空烧未止损计划数": len(seen_bleed_keys),
                 "日报待办兑现率": todo["daily_todo_status_cn"],
                 "日报待办兑现率数值": todo["daily_todo_fulfillment_pct"],
             }
@@ -223,7 +239,11 @@ def _query_team_buyer_execution(reg: DynamicRegistry, start_pt: str) -> list[dic
     return out
 
 
-def build_standup_supervision_radar(reg: DynamicRegistry, site_ids: list[str] | None = None) -> dict[str, Any]:
+def build_standup_supervision_radar(
+    reg: DynamicRegistry,
+    site_ids: list[str] | None = None,
+    unified_eval: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Real-time SQL Standup Supervision Radar — 100% powered by `horse_race_engine.evaluate_running_ads_unified` (0 custom forks!):
     1. Unbound tracking link alarm (`UNBOUND_TRACKING`)
     2. Falsified / overspend zero-intent unpaused alarm (`OVERSPEND_NO_INTENT`)
@@ -248,7 +268,7 @@ def build_standup_supervision_radar(reg: DynamicRegistry, site_ids: list[str] | 
             "counts": {"unbound": 0, "overspend": 0, "low_visit": 0, "champion_promote": 0},
         }
 
-    ueval = evaluate_running_ads_unified(reg, site_ids=eff_sids, viewer_role="ADMIN")
+    ueval = unified_eval if unified_eval is not None else evaluate_running_ads_unified(reg, site_ids=eff_sids, viewer_role="ADMIN")
     paused_tokens = ("paused", "inactive", "archived", "deleted", "off", "completed", "已暂停", "已归档", "未投放", "已关闭")
     by_site: dict[str, list[dict[str, Any]]] = {sid: [] for sid in eff_sids}
     for ad in ueval["ads"]:
@@ -303,12 +323,18 @@ def build_standup_supervision_radar(reg: DynamicRegistry, site_ids: list[str] | 
     # 2. Falsified / Overspend (`>= $50` with 0 intent & 0 paid, or unified `FALSIFIED_STOP` / `EARLY_LOW_CTR_FUSE`)
     for sid in eff_sids:
         s_ads = [a for a in by_site.get(sid, []) if a["is_still_delivering"]]
-        bleeders = [
+        raw_bleeders = [
             a
             for a in s_ads
             if a["verdict_code"] in ("FALSIFIED_STOP", "EARLY_LOW_CTR_FUSE")
             or (float(a["spend_usd"] or 0) >= 50.0 and int(a["qualified_intent_cnt"] or 0) == 0 and int(a["paid_orders_cnt"] or 0) == 0)
         ]
+        bleed_by_key: dict[str, dict[str, Any]] = {}
+        for a in raw_bleeders:
+            bk = str(a.get("global_cr_id") or f"{a.get('ad_account_id')}:{a.get('ad_id') or a.get('ad_name')}")
+            if bk not in bleed_by_key or float(a.get("spend_usd") or 0) > float(bleed_by_key[bk].get("spend_usd") or 0):
+                bleed_by_key[bk] = a
+        bleeders = list(bleed_by_key.values())
         if bleeders:
             c_overspend += len(bleeders)
             bleeders.sort(key=lambda x: -float(x["spend_usd"] or 0))
@@ -464,9 +490,20 @@ def _assemble_mounted_context(
         viewer_role=role,
         site_ids=site_ids,
         global_cr_ids=selected_cr_ids or None,
+        start_date_pt=start_pt,
+        end_date_pt=end_pt,
         breakeven_cpa_usd=be_cpa,
         limit=20,
     )
+    if not cited_orders and (selected_cr_ids or start_pt or end_pt):
+        cited_orders = build_cited_orders(
+            con,
+            viewer_role=role,
+            site_ids=site_ids,
+            global_cr_ids=selected_cr_ids or None,
+            breakeven_cpa_usd=be_cpa,
+            limit=20,
+        )
     cited_visitors = build_cited_visitors(con, site_ids=site_ids, global_cr_ids=selected_cr_ids or None)
 
     # Map orders & creatives & 14-D visitors directly onto each ad so AI sees the FULL causal chain!
@@ -502,7 +539,11 @@ def _assemble_mounted_context(
     # Authoritative cumulative horse-race & storefront bridge truth (100% single source of truth!)
     war_cum = build_horse_race_war_room(reg, site_ids=site_ids, viewer_role=role)
     hr_by_cr: dict[str, dict[str, Any]] = {}
-    for x in (war_cum.get("tab1_personal_horse_race") or []) + (war_cum.get("tab3_main_and_legacy_winners") or []):
+    for x in (
+        (war_cum.get("tab1_personal_horse_race") or [])
+        + (war_cum.get("tab3_main_and_legacy_winners") or [])
+        + ((war_cum.get("tab4_falsified_and_archive") or {}).get("falsified_blacklist") or [])
+    ):
         cid_k = x.get("global_cr_id")
         if cid_k and cid_k not in hr_by_cr:
             hr_by_cr[str(cid_k)] = x
@@ -511,7 +552,244 @@ def _assemble_mounted_context(
     ref_aov = float(be_us.get("avg_aov_usd") or 295.0)
     be_roas = float(be_us.get("min_breakeven_roas") or round(ref_aov / max(10.0, be_cpa), 2))
 
-    # Aggregate multi-day snapshot rows per unique ad across the selected window so orders are NEVER double-counted per day
+    # Extract COMPLETE single-day truth for settled yesterday PT (`end_pt`) directly (NEVER truncated by 7-day limit=18!)
+    raw_yday_ads = build_cited_ads(
+        con,
+        site_ids=site_ids,
+        global_cr_ids=selected_cr_ids or None,
+        ad_ids=selected_ad_ids or None,
+        start_date_pt=end_pt,
+        end_date_pt=end_pt,
+        limit=80,
+    )
+    yesterday_pt_ads: list[dict[str, Any]] = []
+    for raw_a in raw_yday_ads:
+        r_pt = str(raw_a.get("settlement_date_pt") or raw_a.get("report_end_date") or "")[:10]
+        if r_pt != end_pt:
+            continue
+        sp_d = round(float(raw_a.get("spend_usd") or 0.0), 2)
+        imp_d = int(raw_a.get("impressions") or 0)
+        clk_d = int(raw_a.get("link_clicks") or 0)
+        ad_nm_d = str(raw_a.get("ad_name") or raw_a.get("campaign_name") or "")
+        if sp_d <= 0.0 and imp_d == 0 and clk_d == 0 and ad_nm_d.strip().lower() in ("no data available.", "no data available"):
+            continue
+        lpv_d = raw_a.get("landing_page_views")
+        vis_d = None if lpv_d is None else (min(100.0, round(int(lpv_d) * 100.0 / clk_d, 1)) if clk_d > 0 else 0.0)
+        cid_d = str(raw_a.get("global_cr_id") or "")
+        hr_d = hr_by_cr.get(cid_d) if cid_d else None
+        st_d = str(raw_a.get("delivery_status") or "ACTIVE").upper()
+        if hr_d and hr_d.get("is_delivery_stopped"):
+            st_d = "PAUSED"
+        sid_d = str(raw_a.get("site_id") or "")
+        s_obj_d = site_lookup.get(sid_d, {})
+        yesterday_pt_ads.append(
+            {
+                "site_id": sid_d,
+                "site_name": s_obj_d.get("site_display_name") or sid_d,
+                "global_cr_id": cid_d,
+                "ad_name": ad_nm_d or cid_d,
+                "country_code": str(raw_a.get("country_code") or "US").upper(),
+                "delivery_status": st_d,
+                "spend_usd": sp_d,
+                "impressions": imp_d,
+                "cpm_usd": round(sp_d * 1000.0 / imp_d, 2) if imp_d > 0 else 0.0,
+                "link_clicks": clk_d,
+                "ctr_pct": round(clk_d * 100.0 / imp_d, 2) if imp_d > 0 else 0.0,
+                "click_to_visit_pct": vis_d,
+                "adds_to_cart": int(raw_a.get("adds_to_cart") or 0),
+                "checkouts_initiated": int(raw_a.get("checkouts_initiated") or 0),
+                "fb_purchases": int(raw_a.get("fb_purchases") or 0),
+            }
+        )
+    yesterday_pt_ads.sort(key=lambda x: -float(x.get("spend_usd") or 0.0))
+    yesterday_pt_total_spend = round(sum(float(x.get("spend_usd") or 0.0) for x in yesterday_pt_ads), 2)
+
+    # Yesterday PT & Today PT complete site-level spend + store paid orders + WP Bridge live funnel
+    from ..engines.cockpit_builder import _aggregate_store_bridge_funnel_window
+
+    today_pt_val = today_pt_str()
+    yday_orders_by_site: dict[str, dict[str, Any]] = {}
+    today_orders_by_site: dict[str, dict[str, Any]] = {}
+    today_spend_by_site: dict[str, float] = {}
+    if site_ids:
+        ph_yt = ",".join("?" for _ in site_ids)
+        for r_o in con.execute(
+            f"""
+            SELECT COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) AS d_pt,
+                   site_id,
+                   COUNT(*) AS tot_ord,
+                   SUM(CASE WHEN payment_status = 'PAID' THEN 1 ELSE 0 END) AS paid_n,
+                   ROUND(SUM(CASE WHEN payment_status = 'PAID' THEN gross_paid_usd ELSE 0 END), 2) AS paid_rev
+            FROM unified_orders
+            WHERE is_internal_test = 0
+              AND site_id IN ({ph_yt})
+              AND COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) IN (?, ?)
+            GROUP BY d_pt, site_id
+            """,
+            [*site_ids, end_pt, today_pt_val],
+        ).fetchall():
+            target_map = yday_orders_by_site if str(r_o["d_pt"]) == end_pt else today_orders_by_site
+            target_map[str(r_o["site_id"])] = {
+                "total_orders": int(r_o["tot_ord"] or 0),
+                "paid_orders": int(r_o["paid_n"] or 0),
+                "paid_revenue_usd": round(float(r_o["paid_rev"] or 0.0), 2),
+            }
+        today_ad_filters = [
+            f"site_id IN ({ph_yt})",
+            "COALESCE(settlement_date_pt, report_end_date) = ?",
+        ]
+        today_ad_params: list[Any] = [*site_ids, today_pt_val]
+        if selected_cr_ids:
+            ph_tcr = ",".join("?" for _ in selected_cr_ids)
+            today_ad_filters.append(f"global_cr_id IN ({ph_tcr})")
+            today_ad_params.extend(selected_cr_ids)
+        if selected_ad_ids:
+            ph_tad = ",".join("?" for _ in selected_ad_ids)
+            today_ad_filters.append(f"ad_id IN ({ph_tad})")
+            today_ad_params.extend(selected_ad_ids)
+
+        today_pt_ads: list[dict[str, Any]] = []
+        for r_ts in con.execute(
+            f"""
+            WITH ranked_today AS (
+                SELECT site_id,
+                       ad_account_id,
+                       ad_id,
+                       ad_name,
+                       campaign_name_raw,
+                       global_cr_id,
+                       country_code,
+                       delivery_status,
+                       spend_usd,
+                       impressions,
+                       link_clicks,
+                       landing_page_views,
+                       adds_to_cart,
+                       checkouts_initiated,
+                       fb_purchases,
+                       imported_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY site_id, ad_account_id, COALESCE(NULLIF(ad_id, ''), ad_name, campaign_name_raw), country_code
+                           ORDER BY snapshot_id DESC
+                       ) AS rn
+                FROM ad_insights_snapshots
+                WHERE {' AND '.join(today_ad_filters)}
+            )
+            SELECT * FROM ranked_today WHERE rn = 1 ORDER BY spend_usd DESC
+            """,
+            today_ad_params,
+        ).fetchall():
+            sp_t = round(float(r_ts["spend_usd"] or 0.0), 2)
+            imp_t = int(r_ts["impressions"] or 0)
+            clk_t = int(r_ts["link_clicks"] or 0)
+            ad_nm_t = str(r_ts["ad_name"] or r_ts["campaign_name_raw"] or "")
+            if sp_t <= 0.0 and imp_t == 0 and clk_t == 0 and ad_nm_t.strip().lower() in ("no data available.", "no data available"):
+                continue
+            lpv_t_raw = r_ts["landing_page_views"]
+            lpv_t = int(lpv_t_raw) if lpv_t_raw is not None else None
+            vis_t = None if lpv_t is None else (min(100.0, round(lpv_t * 100.0 / clk_t, 1)) if clk_t > 0 else 0.0)
+            sid_t = str(r_ts["site_id"] or "")
+            cid_t = str(r_ts["global_cr_id"] or "")
+            hr_t = hr_by_cr.get(cid_t) if cid_t else None
+            st_t = str(r_ts["delivery_status"] or "ACTIVE").upper()
+            if hr_t and hr_t.get("is_delivery_stopped") and sp_t <= 0.0:
+                st_t = "PAUSED"
+            today_spend_by_site[sid_t] = round(today_spend_by_site.get(sid_t, 0.0) + sp_t, 2)
+            today_pt_ads.append(
+                {
+                    "site_id": sid_t,
+                    "site_name": (site_lookup.get(sid_t) or {}).get("site_display_name") or sid_t,
+                    "global_cr_id": cid_t,
+                    "ad_name": ad_nm_t or cid_t,
+                    "country_code": str(r_ts["country_code"] or "US").upper(),
+                    "delivery_status": st_t,
+                    "spend_usd": sp_t,
+                    "impressions": imp_t,
+                    "cpm_usd": round(sp_t * 1000.0 / imp_t, 2) if imp_t > 0 else 0.0,
+                    "link_clicks": clk_t,
+                    "ctr_pct": round(clk_t * 100.0 / imp_t, 2) if imp_t > 0 else 0.0,
+                    "cpc_usd": round(sp_t / clk_t, 2) if (clk_t > 0 and sp_t > 0) else None,
+                    "click_to_visit_pct": vis_t,
+                    "adds_to_cart": int(r_ts["adds_to_cart"] or 0),
+                    "checkouts_initiated": int(r_ts["checkouts_initiated"] or 0),
+                    "fb_purchases": int(r_ts["fb_purchases"] or 0),
+                    "imported_at": str(r_ts["imported_at"] or ""),
+                }
+            )
+    else:
+        today_pt_ads = []
+
+    yday_spend_by_site: dict[str, float] = {}
+    for ya in yesterday_pt_ads:
+        sid_y = str(ya.get("site_id") or "")
+        yday_spend_by_site[sid_y] = round(yday_spend_by_site.get(sid_y, 0.0) + float(ya.get("spend_usd") or 0.0), 2)
+
+    yday_bridge_all = _aggregate_store_bridge_funnel_window(con, site_ids, end_pt, end_pt) if site_ids else {"has_data": False, "ad_total": {}, "store_total": {}}
+    today_bridge_all = _aggregate_store_bridge_funnel_window(con, site_ids, today_pt_val, today_pt_val) if site_ids else {"has_data": False, "ad_total": {}, "store_total": {}}
+
+    yesterday_pt_by_site: list[dict[str, Any]] = []
+    today_pt_by_site: list[dict[str, Any]] = []
+    for sid_k in site_ids:
+        sname_k = (site_lookup.get(sid_k) or {}).get("site_display_name") or sid_k
+        y_sp = yday_spend_by_site.get(sid_k, 0.0)
+        y_ord = yday_orders_by_site.get(sid_k) or {"total_orders": 0, "paid_orders": 0, "paid_revenue_usd": 0.0}
+        if y_sp > 0 or y_ord["paid_orders"] > 0 or y_ord["total_orders"] > 0:
+            yesterday_pt_by_site.append(
+                {
+                    "site_id": sid_k,
+                    "site_name": sname_k,
+                    "spend_usd": y_sp,
+                    "paid_orders": y_ord["paid_orders"],
+                    "paid_revenue_usd": y_ord["paid_revenue_usd"],
+                    "gross_roi": round(y_ord["paid_revenue_usd"] / y_sp, 2) if y_sp > 0 else None,
+                }
+            )
+        t_sp = today_spend_by_site.get(sid_k, 0.0)
+        t_ord = today_orders_by_site.get(sid_k) or {"total_orders": 0, "paid_orders": 0, "paid_revenue_usd": 0.0}
+        t_bf = _aggregate_store_bridge_funnel_window(con, [sid_k], today_pt_val, today_pt_val)
+        t_ad_f = (t_bf.get("ad_total") or {}) if t_bf.get("has_data") else {}
+        t_vis_n = int(t_ad_f.get("valid_visitors") or 0)
+        t_atc_n = int(t_ad_f.get("add_to_cart") or 0)
+        t_chk_n = int(t_ad_f.get("checkout") or 0)
+        if t_sp > 0 or t_ord["paid_orders"] > 0 or t_vis_n > 0 or t_atc_n > 0 or t_chk_n > 0:
+            today_pt_by_site.append(
+                {
+                    "site_id": sid_k,
+                    "site_name": sname_k,
+                    "spend_usd": t_sp,
+                    "paid_orders": t_ord["paid_orders"],
+                    "paid_revenue_usd": t_ord["paid_revenue_usd"],
+                    "valid_visitors": t_vis_n,
+                    "add_to_cart": t_atc_n,
+                    "checkout": t_chk_n,
+                }
+            )
+    yesterday_pt_by_site.sort(key=lambda x: -float(x.get("spend_usd") or 0.0))
+    yesterday_pt_summary = {
+        "date_pt": end_pt,
+        "total_spend_usd": yesterday_pt_total_spend,
+        "paid_orders": sum(int(v.get("paid_orders") or 0) for v in yday_orders_by_site.values()),
+        "paid_revenue_usd": round(sum(float(v.get("paid_revenue_usd") or 0.0) for v in yday_orders_by_site.values()), 2),
+        "gross_roi": round(
+            sum(float(v.get("paid_revenue_usd") or 0.0) for v in yday_orders_by_site.values()) / yesterday_pt_total_spend, 2
+        ) if yesterday_pt_total_spend > 0 else None,
+        "bridge_ad_funnel": (yday_bridge_all.get("ad_total") or {}) if yday_bridge_all.get("has_data") else {},
+        "by_site": yesterday_pt_by_site,
+    }
+    today_pt_total_spend = round(sum(today_spend_by_site.values()), 2)
+    today_pt_summary = {
+        "date_pt": today_pt_val,
+        "total_spend_usd": today_pt_total_spend,
+        "paid_orders": sum(int(v.get("paid_orders") or 0) for v in today_orders_by_site.values()),
+        "paid_revenue_usd": round(sum(float(v.get("paid_revenue_usd") or 0.0) for v in today_orders_by_site.values()), 2),
+        "bridge_ad_funnel": (today_bridge_all.get("ad_total") or {}) if today_bridge_all.get("has_data") else {},
+        "bridge_store_funnel": (today_bridge_all.get("store_total") or {}) if today_bridge_all.get("has_data") else {},
+        "by_site": today_pt_by_site,
+        "ads": today_pt_ads,
+    }
+
+    # Aggregate multi-day snapshot rows per unique ad across the selected window so orders are NEVER double-counted per day,
+    # while ALWAYS preserving the LATEST settlement day's `delivery_status` (never letting older ACTIVE overwrite PAUSED!).
     agg_ads_map: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for raw_a in cited_ads:
         ak = (
@@ -520,12 +798,18 @@ def _assemble_mounted_context(
             str(raw_a.get("ad_id") or raw_a.get("ad_name") or ""),
             str(raw_a.get("country_code") or "US").upper(),
         )
+        r_pt = str(raw_a.get("settlement_date_pt") or raw_a.get("report_end_date") or "")[:10]
         if ak not in agg_ads_map:
             agg_ads_map[ak] = dict(raw_a)
             agg_ads_map[ak]["_row_days"] = 1
+            agg_ads_map[ak]["_latest_pt"] = r_pt
         else:
             cur = agg_ads_map[ak]
             cur["_row_days"] = int(cur.get("_row_days") or 1) + 1
+            if r_pt and r_pt >= str(cur.get("_latest_pt") or ""):
+                cur["_latest_pt"] = r_pt
+                if raw_a.get("delivery_status"):
+                    cur["delivery_status"] = raw_a.get("delivery_status")
             cur["spend_usd"] = round(float(cur.get("spend_usd") or 0.0) + float(raw_a.get("spend_usd") or 0.0), 2)
             cur["impressions"] = int(cur.get("impressions") or 0) + int(raw_a.get("impressions") or 0)
             cur["link_clicks"] = int(cur.get("link_clicks") or 0) + int(raw_a.get("link_clicks") or 0)
@@ -592,7 +876,15 @@ def _assemble_mounted_context(
         is_single_day_new = bool(a.get("report_start_date") and a.get("report_start_date") == a.get("report_end_date") and sp < cpa_ladder["tier1_05x_frontend_check_usd"])
         hr_vc = str(hr_c.get("verdict_code") or "").upper() if hr_c else ""
         hr_fatigued = bool(hr_c.get("is_fatigued")) if hr_c else False
-        if hr_fatigued or (freq >= 3.5 and (eff_paid_n == 0 or (eff_cpa is not None and eff_cpa > be_cpa) or (hook_r is not None and float(hook_r) < 18.0))):
+        eff_deliv_st = str(a.get("delivery_status") or "ACTIVE").upper()
+        is_stopped_ad = bool(
+            eff_deliv_st in ("PAUSED", "INACTIVE", "ARCHIVED", "DELETED", "COMPLETED", "OFF", "NOT_DELIVERING", "0")
+            or (hr_c and (hr_c.get("is_delivery_stopped") or hr_vc == "ALREADY_STOPPED"))
+        )
+        if is_stopped_ad:
+            eff_deliv_st = "PAUSED"
+            diag_grade = "⏹️ 已关停·留底复盘"
+        elif hr_fatigued or (freq >= 3.5 and (eff_paid_n == 0 or (eff_cpa is not None and eff_cpa > be_cpa) or (hook_r is not None and float(hook_r) < 18.0))):
             diag_grade = "⚠️ 疲劳"
         elif hr_vc in ("CHAMPION_PROMOTE", "MAIN_SERVING") or (eff_paid_n >= 1 and eff_cpa is not None and eff_cpa <= be_cpa and freq < 3.5):
             diag_grade = "🏆 胜出"
@@ -608,6 +900,8 @@ def _assemble_mounted_context(
         enriched_ads.append(
             {
                 **a,
+                "delivery_status": eff_deliv_st,
+                "is_delivery_stopped": is_stopped_ad,
                 "site_name": s_obj.get("site_display_name") or a.get("site_id"),
                 "brand_name": s_obj.get("current_brand_name") or "",
                 "cpm_usd": cpm,
@@ -662,10 +956,28 @@ def _assemble_mounted_context(
     probed_enriched = [a for a in enriched_ads if a.get("landing_page_views") is not None]
     probe_clicks_sum = sum(int(a["link_clicks"] or 0) for a in probed_enriched)
     total_lpv = sum(int(a["landing_page_views"] or 0) for a in probed_enriched)
+    # Compute exact windowed PAID totals from SQL so >20 orders or 20 consecutive UNPAID rows never zero out ROAS!
     paid_orders = [o for o in cited_orders if o["payment_status"] == "PAID"]
-    paid_n = len(paid_orders)
+    _p_where = ["is_internal_test = 0", "payment_status = 'PAID'"]
+    _p_params: list[Any] = []
+    if site_ids:
+        _p_where.append(f"site_id IN ({','.join('?' for _ in site_ids)})")
+        _p_params.extend(site_ids)
+    if selected_cr_ids:
+        _p_where.append(f"attributed_cr_id IN ({','.join('?' for _ in selected_cr_ids)})")
+        _p_params.extend(selected_cr_ids)
+    if start_pt and end_pt:
+        _p_where.append("COALESCE(settlement_date_pt, substr(created_at_gmt, 1, 10)) BETWEEN ? AND ?")
+        _p_params.extend([start_pt, end_pt])
+    _p_row = con.execute(
+        f"SELECT COUNT(*) AS n, COALESCE(SUM(gross_paid_usd), 0.0) AS rev FROM unified_orders WHERE {' AND '.join(_p_where)}",
+        _p_params,
+    ).fetchone()
+    sql_paid_n = int((_p_row["n"] if _p_row else 0) or 0)
+    sql_paid_rev = round(float((_p_row["rev"] if _p_row else 0.0) or 0.0), 2)
+    paid_n = max(len(paid_orders), sql_paid_n)
     eff_total_purchases = max(paid_n, total_fb_pur)
-    paid_rev = round(sum(o["gross_paid_usd"] for o in paid_orders), 2)
+    paid_rev = max(round(sum(o["gross_paid_usd"] for o in paid_orders), 2), sql_paid_rev)
     eff_total_rev = paid_rev if paid_rev > 0 else round(eff_total_purchases * ref_aov, 2)
     overall_roas = round(eff_total_rev / total_spend, 2) if total_spend > 0 else 0.0
     visit_pct: float | None = min(100.0, round(total_lpv * 100.0 / probe_clicks_sum, 1)) if probe_clicks_sum > 0 else None
@@ -764,10 +1076,13 @@ def _assemble_mounted_context(
 
     extra_admin: dict[str, Any] = {}
     if role == "ADMIN":
+        from ..engines.horse_race_engine import evaluate_running_ads_unified as _eval_admin_uni
+
+        _admin_ueval = _eval_admin_uni(reg, site_ids=site_ids, viewer_role="ADMIN")
         extra_admin["dual_roi_ledger"] = compute_dual_roi_ledger(reg, site_ids)
         extra_admin["top_sku_demand"] = rank_skus_by_market_demand_and_margin(reg, country_code=country_code or "US", viewer_role="ADMIN")["recommended_top_skus"][:5]
-        extra_admin["team_buyer_execution"] = _query_team_buyer_execution(reg, start_pt)
-        extra_admin["standup_radar"] = build_standup_supervision_radar(reg, site_ids)
+        extra_admin["team_buyer_execution"] = _query_team_buyer_execution(reg, start_pt, unified_eval=_admin_ueval)
+        extra_admin["standup_radar"] = build_standup_supervision_radar(reg, site_ids, unified_eval=_admin_ueval)
     else:
         extra_admin["my_daily_todo_fulfillment"] = _query_buyer_daily_todo_fulfillment(con, user_ctx["user_id"], start_pt)
 
@@ -892,11 +1207,25 @@ def _assemble_mounted_context(
     gw_shield = detect_gateway_outage_shield(con)
     unpaid_radar = build_unpaid_three_bucket_radar(con, site_ids=site_ids)
 
+    dual_clk = get_dual_clock_status()
     return {
         "capsule_label": capsule_label,
         "site_ids": site_ids,
         "site_names": site_names,
         "window_pt": f"{start_pt} ~ {end_pt}",
+        "clock_anchor": {
+            "today_pt": dual_clk.get("pt_date") or today_pt_str(),
+            "settled_yesterday_pt": end_pt,
+            "now_pt_hhmm": str(dual_clk.get("pt_time") or "")[:5],
+            "now_bjt_date": dual_clk.get("bjt_date") or "",
+            "now_bjt_hhmm": str(dual_clk.get("bjt_time") or "")[:5],
+        },
+        "yesterday_pt_date": end_pt,
+        "yesterday_pt_total_spend_usd": yesterday_pt_total_spend,
+        "yesterday_pt_summary": yesterday_pt_summary,
+        "yesterday_pt_ads": yesterday_pt_ads,
+        "today_pt_summary": today_pt_summary,
+        "today_pt_ads": today_pt_ads,
         "days": days,
         "breakeven_cpa_usd": be_cpa,
         "min_breakeven_roas": be_roas,
@@ -1001,7 +1330,18 @@ def _render_clean_chinese_executive_brief(mounted_ctx: dict[str, Any], role: str
         if is_admin_role
         else f"- 参考首单客单价：${ref_aov:.2f} | 当前国家预警线：${be_cpa:.2f} | 理想控本目标（0.85x预警线）：${ladder['target_cpa_usd']:.2f} | 大单保护绿灯：单笔首单实收 >=$300 且账面营收 ROAS >= {be_roas:.2f}"
     )
+    clk_a = mounted_ctx.get("clock_anchor") or {}
+    yday_pt = str(mounted_ctx.get("yesterday_pt_date") or clk_a.get("settled_yesterday_pt") or "")
+    today_pt_a = str(clk_a.get("today_pt") or "")
+    bjt_str = f"{clk_a.get('now_bjt_date', '')} {clk_a.get('now_bjt_hhmm', '')}".strip()
+    pt_str = f"{today_pt_a} {clk_a.get('now_pt_hhmm', '')}".strip()
+
     lines: list[str] = [
+        "### 【零、当前统一时钟与美西结算日锚点（全站严守美西 UTC-8）】",
+        f"- 当前北京时间：{bjt_str or '-'} | 当前美西时间：{pt_str or '-'}（美西今日 `{today_pt_a or '-'}` 仍在盘中未日结）",
+        f"- **美西刚日结「昨天」= `{yday_pt or '-'}`**（凡用户提到「昨天 / 昨日」，一律指美西 `{yday_pt or '-'}` 结算日，严禁按北京时间错算！）",
+        f"- 本会话挂载近 {mounted_ctx.get('days', 7)} 天已日结统计窗：美西 `{mounted_ctx.get('window_pt')}`。",
+        "",
         f"### 【一、账户与财务基准锚点】（{mounted_ctx.get('capsule_label')} · 统计窗口 {mounted_ctx.get('window_pt')} · 以下成交仅统计独立站首单实付，不含老客/私域回购）",
         anchor_line,
         (
@@ -1057,6 +1397,9 @@ def _render_clean_chinese_executive_brief(mounted_ctx: dict[str, Any], role: str
             cum_s = f"(累计:${float(a['cum_spend_usd']):.2f})" if a.get("cum_spend_usd") is not None else ""
             be_s = f" | 本国预警线:${float(a['breakeven_cpa_usd']):.2f}" if a.get("breakeven_cpa_usd") is not None else ""
             op_s = "" if a.get("is_operable", True) else " | ⚠️已停用/封禁历史户(禁操作)"
+            deliv_raw = str(a.get("delivery_status") or "ACTIVE").upper()
+            is_paused_line = bool(a.get("is_delivery_stopped") or deliv_raw in ("PAUSED", "INACTIVE", "OFF", "NOT_DELIVERING"))
+            deliv_s = "⏹️已关停(PAUSED·严禁重复喊关停)" if is_paused_line else deliv_raw
             bridge_s = (
                 f" | 站内双桥累计(进站{a['store_valid_visitors_cum']}/加购{a['store_add_to_cart_cum']}/结账{a['store_checkout_cum']}/收银台{a['store_cashier_cum']})"
                 if a.get("store_checkout_cum") is not None
@@ -1065,13 +1408,87 @@ def _render_clean_chinese_executive_brief(mounted_ctx: dict[str, Any], role: str
             act_s = f" | 系统动作:{a['hr_action_guide_cn']}" if a.get("hr_action_guide_cn") else ""
             lines.append(
                 f"- [系统裁决:{a.get('diag_grade_cn', '观察')}] 站点:{a.get('site_name')} | 国家:{a.get('country_code', 'US')}{be_s} | 系列:{a.get('campaign_name')}({a.get('budget_type', 'ABO')}) | "
-                f"广告:{a.get('ad_name')} | 状态:{a.get('delivery_status', 'ACTIVE')}{op_s}{hrs_s} | "
+                f"广告:{a.get('ad_name')} | 状态:{deliv_s}{op_s}{hrs_s} | "
                 f"窗口花费:${a.get('spend_usd', 0):.2f}{cum_s} | 频次:{a.get('frequency', 0):.2f} | 千展:${a.get('cpm_usd', 0):.2f} | 点击率:{a.get('ctr_pct', 0):.2f}%{hook_s} | "
                 f"进站率:{a.get('click_to_visit_pct') if a.get('click_to_visit_pct') is not None else '-'}% | "
                 f"窗口加购:{a.get('adds_to_cart', 0)} | 窗口像素结账:{a.get('checkouts_initiated', 0)}{bridge_s} | "
                 f"首单实付:{a.get('effective_purchases', 0)}单(单均 {cpa_s} · 账面ROAS {a.get('effective_roas', 0):.2f}){ios_s}{act_s} | "
                 f"区间:{a.get('date_range', '-')}"
                 + (f" | 标题:「{a['headline_text']}」" if a.get("headline_text") else "")
+            )
+
+    yday_ads = mounted_ctx.get("yesterday_pt_ads") or []
+    yday_sp_tot = float(mounted_ctx.get("yesterday_pt_total_spend_usd") or 0.0)
+    yday_sum = mounted_ctx.get("yesterday_pt_summary") or {}
+    today_sum = mounted_ctx.get("today_pt_summary") or {}
+    if yday_pt:
+        if yday_ads or int(yday_sum.get("paid_orders") or 0) > 0:
+            y_paid_n = int(yday_sum.get("paid_orders") or 0)
+            y_paid_rev = float(yday_sum.get("paid_revenue_usd") or 0.0)
+            y_roi = yday_sum.get("gross_roi")
+            y_bf = yday_sum.get("bridge_ad_funnel") or {}
+            y_bf_str = (
+                f" | 独立站双桥(有效进站{int(y_bf.get('valid_visitors') or 0)}→加购{int(y_bf.get('add_to_cart') or 0)}→结账{int(y_bf.get('checkout') or 0)}→收银台{int(y_bf.get('cashier') or 0)})"
+                if int(y_bf.get("valid_visitors") or 0) > 0
+                else ""
+            )
+            lines.append(
+                f"\n### 【三B、美西昨日（{yday_pt}）单日逐计划明细（单日花费 ${yday_sp_tot:.2f} | 独立站实付 {y_paid_n} 单 / ${y_paid_rev:.2f}"
+                f"{f' | Gross ROI {y_roi:.2f}x' if y_roi is not None else ''}{y_bf_str}；仅供昨日单日复盘，不重复计入上方7天汇总）】"
+            )
+            y_by_site = yday_sum.get("by_site") or []
+            if len(y_by_site) > 1:
+                s_parts = [
+                    f"{sb['site_name']}：花费 ${float(sb['spend_usd']):.2f} / 实付 {sb['paid_orders']} 单(${float(sb['paid_revenue_usd']):.2f})"
+                    for sb in y_by_site
+                ]
+                lines.append("- 昨日分站汇总：" + "；".join(s_parts))
+            for ya in yday_ads[:20]:
+                yst = "⏹️已关停(PAUSED)" if str(ya.get("delivery_status") or "").upper() in ("PAUSED", "INACTIVE", "OFF", "NOT_DELIVERING") else str(ya.get("delivery_status") or "ACTIVE")
+                yvis = f"{ya['click_to_visit_pct']}%" if ya.get("click_to_visit_pct") is not None else "-"
+                site_prefix = f"站点:{ya.get('site_name')} | " if len(y_by_site) > 1 else ""
+                lines.append(
+                    f"- 昨日({yday_pt}) | {site_prefix}国家:{ya.get('country_code', 'US')} | 广告:{ya.get('ad_name')} | 最新状态:{yst} | "
+                    f"单日花费:${float(ya.get('spend_usd') or 0):.2f} | 曝光:{ya.get('impressions', 0)} | 千展:${float(ya.get('cpm_usd') or 0):.2f} | "
+                    f"点击:{ya.get('link_clicks', 0)}({float(ya.get('ctr_pct') or 0):.2f}%) | 进站率:{yvis} | "
+                    f"单日加购:{ya.get('adds_to_cart', 0)} | 单日像素结账:{ya.get('checkouts_initiated', 0)} | 单日像素买单:{ya.get('fb_purchases', 0)}"
+                )
+        else:
+            lines.append(f"\n### 【三B、美西昨日（{yday_pt}）已日结单日明细】\n- 美西昨日（{yday_pt}）尚未导入花费 CSV，回答昨日问题时须如实说明待导表，严禁拿近 7 天累计冒充昨日单日花费。")
+
+    if today_pt_a:
+        t_sp_tot = float(today_sum.get("total_spend_usd") or 0.0)
+        t_paid_n = int(today_sum.get("paid_orders") or 0)
+        t_paid_rev = float(today_sum.get("paid_revenue_usd") or 0.0)
+        t_ad_f = today_sum.get("bridge_ad_funnel") or {}
+        t_st_f = today_sum.get("bridge_store_funnel") or {}
+        t_by_site = today_sum.get("by_site") or []
+        t_ads_list = mounted_ctx.get("today_pt_ads") or today_sum.get("ads") or []
+        lines.append(
+            f"\n### 【三C、美西今日（{today_pt_a}）盘中实时进度与逐计划明细（截至美西 {clk_a.get('now_pt_hhmm') or '-'}，未日结；本轮已自动同步最新数据库）】"
+        )
+        lines.append(
+            f"- 今日盘中花费 CSV：${t_sp_tot:.2f}{'（尚未上传今日盘中表，属美西盘中正常状态）' if (t_sp_tot <= 0 and not t_ads_list) else '（已同步今日最新上传 CSV）'} | "
+            f"今日独立站实时实付：{t_paid_n} 单（${t_paid_rev:.2f}） | "
+            f"今日 WP 双桥广告实时：有效进站 {int(t_ad_f.get('valid_visitors') or 0)} 人（全站含自然 {int(t_st_f.get('valid_visitors') or 0)} 人）→ "
+            f"加购 {int(t_ad_f.get('add_to_cart') or 0)} 人 → 结账 {int(t_ad_f.get('checkout') or 0)} 人 → 收银台 {int(t_ad_f.get('cashier') or 0)} 人"
+        )
+        if len(t_by_site) > 1:
+            t_parts = [
+                f"{tb['site_name']}：花费 ${float(tb['spend_usd']):.2f} / 实付 {tb['paid_orders']} 单 / 广告进站 {tb['valid_visitors']} 人 / 加购 {tb['add_to_cart']} 人 / 结账 {tb['checkout']} 人"
+                for tb in t_by_site
+            ]
+            lines.append("- 今日分站实时动态：" + "；".join(t_parts))
+        for ta in t_ads_list[:20]:
+            tst = "⏹️已关停(PAUSED)" if str(ta.get("delivery_status") or "").upper() in ("PAUSED", "INACTIVE", "OFF", "NOT_DELIVERING") else str(ta.get("delivery_status") or "ACTIVE")
+            tvis = f"{ta['click_to_visit_pct']}%" if ta.get("click_to_visit_pct") is not None else "-"
+            tcpc = f"${float(ta['cpc_usd']):.2f}" if ta.get("cpc_usd") is not None else "-"
+            tsite_p = f"站点:{ta.get('site_name')} | " if len(t_by_site) > 1 else ""
+            lines.append(
+                f"- 今日盘中({today_pt_a}) | {tsite_p}国家:{ta.get('country_code', 'US')} | 广告:{ta.get('ad_name')} | 状态:{tst} | "
+                f"今日花费:${float(ta.get('spend_usd') or 0):.2f} | 曝光:{ta.get('impressions', 0)} | 千展:${float(ta.get('cpm_usd') or 0):.2f} | "
+                f"点击:{ta.get('link_clicks', 0)}({float(ta.get('ctr_pct') or 0):.2f}%) | 单次点击CPC:{tcpc} | 进站率:{tvis} | "
+                f"今日加购:{ta.get('adds_to_cart', 0)} | 今日像素结账:{ta.get('checkouts_initiated', 0)} | 今日像素买单:{ta.get('fb_purchases', 0)}"
             )
 
     if cannibals:
@@ -1115,6 +1532,26 @@ def _render_clean_chinese_executive_brief(mounted_ctx: dict[str, Any], role: str
             f"- {gw_sh.get('note') or '检测到收银台通道异常'}\n"
             "- 凡处于上述受保护站点且站内已有发起结账（IC >= 2）但 0 实付的计划，一律锁定「保留观察并优先排障通道」，严禁催投手砍图！"
         )
+
+    unpaid_rad = mounted_ctx.get("unpaid_three_bucket_radar") or {}
+    rad_sites = unpaid_rad.get("sites") or []
+    rad_ft = unpaid_rad.get("fleet_totals") or {}
+    if rad_sites and (int(rad_ft.get("unpaid_cnt") or 0) > 0 or int(rad_ft.get("bucket1_address_drop_cnt") or 0) > 0):
+        lines.append(
+            "\n### 【收银台三桶未付丢单雷达（零隐私聚合）】\n"
+            f"- 近 {int(unpaid_rad.get('lookback_days') or 7)} 天全盘：实付 {int(rad_ft.get('paid_cnt') or 0)} 笔 vs 未付 {int(rad_ft.get('unpaid_cnt') or 0)} 笔"
+            f"（桶1填地址前流失 {int(rad_ft.get('bucket1_address_drop_cnt') or 0)} 人 / 桶2建单弃购 {int(rad_ft.get('bucket2_created_cnt') or 0)} 笔 / 桶3网关硬拒付 {int(rad_ft.get('bucket3_gateway_fail_cnt') or 0)} 笔）"
+        )
+        for rs in rad_sites[:5]:
+            if int(rs.get("unpaid_cnt") or 0) <= 0 and int(rs.get("bucket1_address_drop_cnt") or 0) <= 0:
+                continue
+            ec_str = "、".join(f"{e.get('code')}×{e.get('cnt')}" for e in (rs.get("error_codes") or [])[:3])
+            ec_part = f" · 报错码: {ec_str}" if ec_str else ""
+            sh_tag = " [🛡️48h通道保护态]" if rs.get("shield_active") else ""
+            lines.append(
+                f"- {rs.get('site_display_name') or rs.get('site_id')}{sh_tag}：桶1地址流失 {int(rs.get('bucket1_address_drop_cnt') or 0)}/{int(rs.get('bucket1_checkout_cnt') or 0)}（{float(rs.get('bucket1_address_drop_rate_pct') or 0.0):.1f}%）"
+                f" · 桶2建单弃购 {int(rs.get('bucket2_created_cnt') or 0)} 笔 · 桶3网关硬拒付 {int(rs.get('bucket3_gateway_fail_cnt') or 0)} 笔{ec_part}（{rs.get('diagnosis_cn') or ''}）"
+            )
 
     if deg_rules:
         lines.append("\n### 【信号完备度与归因校准说明】")
@@ -1167,7 +1604,7 @@ def _build_strategist_prompts(
     system_prompt = (
         f"你是拥有一线实战经验的跨境多肽独立站增长操盘参谋与全链路归因顾问。{audience_desc}\n\n"
         "【核心操盘裁决标尺（100% 对齐团队现行门面过审与双市场实盘 SOP）】：\n"
-        "0. **全站单一真值与系统赛马裁决一致性铁律**：每条广告已按单条计划跨日去重汇总，并提供【系统裁决】、【真实已跑小时数】、【本国动态预警线】与【站内累计实测（进站/加购/结账/收银台）】。当像素回传 0 结账但站内实测已有结账时，必须以站内实测结账为准，严禁说成「0 结账」；关停/留观/加预算定性须与【系统裁决】一致（如认为某阈值可优化，仅可在文末单列一条【规则调优建议】）；所有财务金额保留两位小数。\n"
+        "0. **全站单一真值、已停投防误指令、实时刷新与美西时区铁律**：每轮对话均已自动重查最新数据库（含刚上传的美西今日盘中 CSV 与最新站内订单），若与本会话前序历史消息中的旧时间戳/旧数字存在差异，一律以本轮最新简报为准！每条广告已按单条计划跨日去重汇总，并提供【系统裁决】、【真实已跑小时数】、【本国动态预警线】与【站内累计实测（进站/加购/结账/收银台）】。当像素回传 0 结账但站内实测已有结账时，必须以站内实测结账为准，严禁说成「0 结账」；关停/留观/加预算定性须与【系统裁决】一致（如认为某阈值可优化，仅可在文末单列一条【规则调优建议】）；**凡状态标为 `⏹️已关停(PAUSED)` 或裁决为 `⏹️ 已关停·留底复盘` 的计划已确认在 Meta 后台关闭，仅作复盘留底，严禁再对其下达「立即关停」指令！** 所有相对日期（「昨天 / 昨日 / 今日」）一律以【零、当前统一时钟与美西结算日锚点】中的**美西 `UTC-8` 结算日**为准：问「昨天的数据」优先引用【三B、美西昨日单日逐计划明细】；问「今天/盘中/刚刚上传的数据」直接引用【三C、美西今日盘中实时进度与逐计划明细】；所有财务金额保留两位小数。\n"
         "1. **动态预警线比例尺（锚定本国预警线，美区与波多黎各分池考核，成交仅统计首单实付不含回购）**：\n"
         "   - 单组 ABO 测新日预算建议：`0.5x–0.6x 预警线`；\n"
         "   - 早盘软风控秒砍与 48h 保护（花费达本国早盘线如美区 `$22` / 波多黎各 `$18`）：美区新图未满 `48 小时` 且外链点击率 `>= 0.8%`、进站率 `>= 75%` 时严禁因首日 0 首单乱关；唯独千展成本冲高至同户均值 `2.2 倍` 以上且点击率 `< 0.7%`（疑似擦边触发风控高价惩罚），果断提前关停换图；\n"
@@ -1470,7 +1907,7 @@ def _build_9sec_deterministic_diagnosis(mounted_ctx: dict[str, Any], role: str) 
         ad_tbl.append(
             f"| {a.get('ad_name')} | {a.get('budget_type', 'ABO')} | ${a.get('spend_usd', 0):.2f} | {a.get('frequency', 0):.2f} | "
             f"{a.get('ctr_pct', 0):.2f}% | {vis_s} | {a.get('adds_to_cart', 0)} | {a.get('adds_of_payment_info', 0)} | "
-            f"{a.get('effective_purchases', 0)} | {acpa} | {a.get('effective_roas', 0):.2f} | {a.get('diag_grade_cn')} |"
+            f"{a.get('effective_purchases', 0)} | {acpa} | {float(a.get('effective_roas') or 0):.2f} | {a.get('diag_grade_cn')} |"
         )
 
     p2p_pct = fn.get("payment_to_purchase_pct")
@@ -1501,11 +1938,17 @@ def _build_9sec_deterministic_diagnosis(mounted_ctx: dict[str, Any], role: str) 
         if watch_ads
         else bottleneck_cn
     )
-    finding_green = (
-        f"盈利主力模型清晰：{win_ads[0]['ad_name']} 首单单均 `${win_ads[0]['effective_cpa_usd']:.2f}`（优于预警线 `${be_cpa:.2f}`，账面 ROAS `{win_ads[0]['effective_roas']:.2f}`），可按 `00:15 UTC-8` 单日不超 `+20%` 稳步加仓。"
-        if win_ads
-        else f"已按本国预警线 `${be_cpa:.2f}` 锁定测款标尺（单组 ABO 建议 `${ladder['abo_daily_test_rec_usd']:.0f}/天`）。"
-    )
+    if win_ads:
+        _w0 = win_ads[0]
+        _w_cpa = _w0.get("effective_cpa_usd")
+        _w_roas = _w0.get("effective_roas")
+        _w_cpa_s = f"`${float(_w_cpa):.2f}`" if _w_cpa is not None else "待核算"
+        _w_roas_s = f"`{float(_w_roas):.2f}`" if _w_roas is not None else "待核算"
+        finding_green = (
+            f"盈利主力模型清晰：{_w0['ad_name']} 首单单均 {_w_cpa_s}（优于预警线 `${be_cpa:.2f}`，账面 ROAS {_w_roas_s}），可按 `00:15 UTC-8` 单日不超 `+20%` 稳步加仓。"
+        )
+    else:
+        finding_green = f"已按本国预警线 `${be_cpa:.2f}` 锁定测款标尺（单组 ABO 建议 `${ladder['abo_daily_test_rec_usd']:.0f}/天`）。"
 
     scale_cn = (
         f"库内已验证赢家（如 {winners[0]['site_name']} · `{winners[0]['creative_code']}`）：扩量严禁跨户搬原帖或建窄小 LAL，统一走 ① `00:15 UTC-8` 单日加仓 `<=20%`；② 锁死核心卖点骨架、更换【机位 + 前景载体 + 彩盖排布】做异构防撞新图。"
@@ -1575,7 +2018,7 @@ def _deterministic_fallback_reply(
     personal_mems = list_personal_memories(con, uid, active_only=True, limit=6)
     domain_rules = list_domain_rules(con)
 
-    burning_ads = [a for a in ads if a["spend_usd"] >= 22.0 and a.get("attributed_checkouts_7d", 0) == 0 and a["fb_purchases"] == 0]
+    burning_ads = [a for a in ads if not a.get("is_delivery_stopped") and a["spend_usd"] >= 22.0 and a.get("attributed_checkouts_7d", 0) == 0 and a["fb_purchases"] == 0]
     winning_ads = [a for a in ads if a.get("attributed_paid_orders_7d", 0) > 0 or a["fb_purchases"] > 0]
 
     mem_hint = ""
@@ -2016,7 +2459,23 @@ def append_review_message(
 ) -> dict[str, Any]:
     sess = get_review_session(con, session_id, user_ctx)
     reg = DynamicRegistry(con)
-    mounted = sess["mounted_context"]
+    orig_scope = sess.get("scope") or {}
+    role_u = user_ctx["role"]
+    allowed_u = list(user_ctx.get("allowed_site_ids") or [])
+    raw_scope_sids = orig_scope.get("site_ids") or []
+    if role_u == "ADMIN":
+        eff_sites = list(raw_scope_sids) if raw_scope_sids else [s["site_id"] for s in reg.list_sites(active_only=True)]
+    else:
+        eff_sites = [sid for sid in raw_scope_sids if sid in allowed_u] or allowed_u
+    mounted = _assemble_mounted_context(
+        reg,
+        user_ctx=user_ctx,
+        site_ids=eff_sites,
+        days=int(orig_scope.get("days") or 7),
+        selected_ad_ids=orig_scope.get("selected_ad_ids") or None,
+        selected_cr_ids=orig_scope.get("selected_cr_ids") or None,
+        country_code=orig_scope.get("country_code") or None,
+    )
     reply = _synthesize_grounded_reply(
         settings,
         reg,
@@ -2053,8 +2512,8 @@ def append_review_message(
         ),
     )
     con.execute(
-        "UPDATE ai_review_sessions SET injected_memory_ids_json = ?, updated_at = ? WHERE session_id = ?",
-        (json.dumps(reply["injected_memory_ids"], ensure_ascii=False), now, session_id),
+        "UPDATE ai_review_sessions SET mounted_context_json = ?, injected_memory_ids_json = ?, updated_at = ? WHERE session_id = ?",
+        (json.dumps(mounted, ensure_ascii=False), json.dumps(reply["injected_memory_ids"], ensure_ascii=False), now, session_id),
     )
     con.commit()
     return get_review_session(con, session_id, user_ctx)
@@ -2165,13 +2624,27 @@ class ReviewRunManager:
             reg = DynamicRegistry(con)
             if session_id:
                 existing_sess = get_review_session(con, session_id, user_ctx)
-                mounted = existing_sess["mounted_context"]
+                orig_scope = existing_sess.get("scope") or {}
+                raw_scope_sids = orig_scope.get("site_ids") or []
+                if role == "ADMIN":
+                    eff_sites = list(raw_scope_sids) if raw_scope_sids else [s["site_id"] for s in reg.list_sites(active_only=True)]
+                else:
+                    eff_sites = [sid for sid in raw_scope_sids if sid in allowed] or list(allowed)
+                # Always auto-refresh live DB snapshot (clock + newly uploaded CSVs + orders + WP Bridge) on every follow-up turn!
+                mounted = _assemble_mounted_context(
+                    reg,
+                    user_ctx=user_ctx,
+                    site_ids=eff_sites,
+                    days=int(orig_scope.get("days") or days or 7),
+                    selected_ad_ids=orig_scope.get("selected_ad_ids") or None,
+                    selected_cr_ids=orig_scope.get("selected_cr_ids") or None,
+                    country_code=orig_scope.get("country_code") or country_code,
+                )
                 # Exclude any incomplete placeholder streaming message from prior prompt history
                 history_msgs = [
                     m for m in existing_sess["messages"]
                     if not (m.get("sender_role") == "ASSISTANT" and m.get("msg_status") == "STREAMING")
                 ]
-                eff_sites = existing_sess["scope"].get("site_ids") or allowed
                 q_text = (question or "").strip()
                 title_cn = existing_sess["title_cn"]
                 pregen_hit = None
@@ -2276,8 +2749,8 @@ class ReviewRunManager:
             )
             assistant_msg_id = int(cur_a.lastrowid)
             con.execute(
-                "UPDATE ai_review_sessions SET run_status = 'RUNNING', run_stage_cn = ?, active_assistant_msg_id = ?, injected_memory_ids_json = ?, updated_at = ? WHERE session_id = ?",
-                (init_stage, assistant_msg_id, json.dumps(injected_mem_ids, ensure_ascii=False), now, eff_session_id),
+                "UPDATE ai_review_sessions SET mounted_context_json = ?, run_status = 'RUNNING', run_stage_cn = ?, active_assistant_msg_id = ?, injected_memory_ids_json = ?, updated_at = ? WHERE session_id = ?",
+                (json.dumps(mounted, ensure_ascii=False), init_stage, assistant_msg_id, json.dumps(injected_mem_ids, ensure_ascii=False), now, eff_session_id),
             )
             con.commit()
         finally:
@@ -2699,8 +3172,14 @@ def get_review_session(con: sqlite3.Connection, session_id: str, user_ctx: dict[
     }
 
 
-def list_review_sessions(con: sqlite3.Connection, user_ctx: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
-    if user_ctx["role"] == "ADMIN":
+def list_review_sessions(
+    con: sqlite3.Connection,
+    user_ctx: dict[str, Any],
+    limit: int = 50,
+    filter_user_id: str | None = None,
+) -> list[dict[str, Any]]:
+    eff_filter_uid = (filter_user_id or "").strip() if user_ctx["role"] == "ADMIN" else ""
+    if user_ctx["role"] == "ADMIN" and not eff_filter_uid:
         rows = con.execute(
             """
             SELECT s.session_id, s.user_id, u.display_name, s.role, s.title_cn, s.injected_memory_ids_json,
@@ -2714,6 +3193,7 @@ def list_review_sessions(con: sqlite3.Connection, user_ctx: dict[str, Any], limi
             (limit,),
         ).fetchall()
     else:
+        target_uid = eff_filter_uid or user_ctx["user_id"]
         rows = con.execute(
             """
             SELECT s.session_id, s.user_id, u.display_name, s.role, s.title_cn, s.injected_memory_ids_json,
@@ -2725,7 +3205,7 @@ def list_review_sessions(con: sqlite3.Connection, user_ctx: dict[str, Any], limi
             WHERE s.user_id = ?
             ORDER BY s.updated_at DESC LIMIT ?
             """,
-            (user_ctx["user_id"], limit),
+            (target_uid, limit),
         ).fetchall()
     out = []
     for r in rows:

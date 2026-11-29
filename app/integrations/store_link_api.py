@@ -1616,6 +1616,7 @@ class StoreLinkAPIClient:
                 if exc.status_code == 409:
                     raise
                 is_unrouted = exc.status_code == 404 and exc.error_code in ("rest_no_route", "")
+                is_not_found = exc.status_code == 404 and exc.error_code == "creative_not_found"
                 if mode_in_use == "fail":
                     if is_unrouted:
                         raise StoreBridgeError(
@@ -1626,20 +1627,19 @@ class StoreLinkAPIClient:
                             reason="store_route_not_deployed",
                         ) from exc
                     raise
-                # Live-first degradation: when store delete API is not deployed / unreachable / errors out,
-                # degrade cleanly to purging ALL in-site associations & image dedup fingerprints in Ad Brain.
+                # Transient remote errors (5xx, network/timeout, 401/403 HMAC issues) MUST NEVER destructively purge local records/images!
+                if not (is_unrouted or is_not_found):
+                    raise
+                # Only confirmed pre-deployment `404 rest_no_route` or remote `404 creative_not_found` degrades locally
                 if not row:
                     raise KeyError(f"未找到素材链接 {site_id}_{code_up}") from exc
                 purged_counts = self._apply_local_creative_deleted(gid, row["file_path"])
                 if is_unrouted:
                     remote_reason_cn = "独立站尚未上线删除接口（creatives/delete）"
                     degrade_reason = "store_route_not_deployed"
-                elif exc.status_code == 404 and exc.error_code == "creative_not_found":
+                else:
                     remote_reason_cn = "独立站未查到该编号（creative_not_found）"
                     degrade_reason = "creative_not_found"
-                else:
-                    remote_reason_cn = f"独立站删除接口暂不可用（HTTP {exc.status_code}）"
-                    degrade_reason = exc.error_code or f"http_{exc.status_code}"
                 return {
                     "ok": True,
                     "mode": "LOCAL_PURGE_DEGRADED",

@@ -283,6 +283,18 @@ def sync_tech_user_to_db(settings: AppSettings, con: sqlite3.Connection) -> None
     from ..auth import hash_password
 
     uname, pwd = get_effective_tech_credentials(settings)
+    expected_hash = hash_password(pwd)
+    existing = con.execute(
+        "SELECT username, role, password_hash, is_active FROM users_and_buyers WHERE user_id = 'u_tech'"
+    ).fetchone()
+    if (
+        existing
+        and str(existing["username"]) == uname
+        and str(existing["role"]).upper() == "TECH"
+        and str(existing["password_hash"]) == expected_hash
+        and int(existing["is_active"] or 0) == 1
+    ):
+        return
     now = utc_now_iso()
     con.execute(
         """
@@ -297,7 +309,7 @@ def sync_tech_user_to_db(settings: AppSettings, con: sqlite3.Connection) -> None
             password_hash = excluded.password_hash,
             is_active = 1
         """,
-        (uname, hash_password(pwd), now),
+        (uname, expected_hash, now),
     )
     con.commit()
 

@@ -29,7 +29,7 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
     if len(batches) >= 2:
         latest_d = batches[0]["d_pt"]
         same_day = [b for b in batches if b["d_pt"] == latest_d]
-        batches = same_day[:2] if len(same_day) >= 2 else batches[:2]
+        batches = same_day[:2] if len(same_day) >= 2 else []
     if len(batches) < 2:
         all_b = reg.con.execute(
             """
@@ -171,13 +171,14 @@ def diagnose_intraday_diff(reg: DynamicRegistry, site_id: str) -> dict[str, Any]
         f"SELECT COUNT(*) AS n FROM unified_orders WHERE site_id = ? AND is_internal_test = 0 AND payment_status = 'PAID' {ord_date_clause}",
         ord_date_params,
     ).fetchone()["n"]
-    if store_paid_cnt >= 2 and total_delta_spend >= 40.0 and total_delta_fb_p == 0:
+    latest_fb_p_total = sum(int(r["fb_p"] or 0) for r in cur_map.values()) if isinstance(cur_map, dict) else 0
+    if store_paid_cnt >= 2 and total_delta_spend >= 40.0 and total_delta_fb_p == 0 and latest_fb_p_total < store_paid_cnt:
         alerts.append(
             {
                 "severity": "CRITICAL",
                 "type": "CAPI_CALLBACK_DROP",
                 "entity": site_id,
-                "detail": f"像素回传异常提醒：站内已有 {store_paid_cnt} 笔实际付款单且盘中继续花费 +${total_delta_spend:.2f}，但广告后台新增购买回传为 0，请核查独立站像素回传状态。",
+                "detail": f"像素回传异常提醒：站内已有 {store_paid_cnt} 笔实际付款单且盘中继续花费 +${total_delta_spend:.2f}，但广告后台累计购买回传仅 {latest_fb_p_total} 笔且盘中新增为 0，请核查独立站像素回传状态。",
             }
         )
 

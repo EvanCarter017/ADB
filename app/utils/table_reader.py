@@ -18,6 +18,7 @@ _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 _REL_NS = "{http://schemas.openxmlformats.org/officeDocument/schemas/2006/relationships}id"
 _REL_NS_ALT = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _DATE_FMT_IDS = set(range(14, 23)) | set(range(45, 48))
+_PCT_FMT_IDS = {9, 10}
 
 
 class TableParseError(ValueError):
@@ -137,37 +138,44 @@ def read_xlsx_bytes(raw: bytes) -> tuple[list[str], list[dict[str, str]], str]:
         raise TableParseError("无效的 .xlsx 文件（若为旧版 .xls 请另存为 CSV 或 XLSX）") from exc
     with zf:
         names = set(zf.namelist())
-        shared: list[str] = []
-        if "xl/sharedStrings.xml" in names:
-            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-            for si in root.findall("m:si", _NS):
-                shared.append("".join(t.text or "" for t in si.iter("{%s}t" % _NS["m"])))
-        date_styles: set[int] = set()
-        if "xl/styles.xml" in names:
-            sroot = ET.fromstring(zf.read("xl/styles.xml"))
-            custom = {int(nf.get("numFmtId")): nf.get("formatCode", "") for nf in sroot.findall("m:numFmts/m:numFmt", _NS)}
-            for i, xf in enumerate(sroot.findall("m:cellXfs/m:xf", _NS)):
-                fid = int(xf.get("numFmtId", "0"))
-                code = custom.get(fid, "")
-                if fid in _DATE_FMT_IDS or (code and re.search(r"[ymdh]", re.sub(r'"[^"]*"|\[[^\]]*\]', "", code.lower()))):
-                    date_styles.add(i)
-        sheet = None
-        if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
-            wb = ET.fromstring(zf.read("xl/workbook.xml"))
-            first = wb.find("m:sheets/m:sheet", _NS)
-            if first is not None:
-                rid = first.get(_REL_NS_ALT) or first.get(_REL_NS)
-                rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
-                for rel in rels:
-                    if rel.get("Id") == rid:
-                        target = rel.get("Target", "")
-                        sheet = target.lstrip("/") if target.startswith("/") else "xl/" + target
-        if not sheet or sheet not in names:
-            cands = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
-            if not cands:
-                raise TableParseError("XLSX 内未找到工作表")
-            sheet = cands[0]
-        root = ET.fromstring(zf.read(sheet))
+        try:
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in names:
+                root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in root.findall("m:si", _NS):
+                    shared.append("".join(t.text or "" for t in si.iter("{%s}t" % _NS["m"])))
+            date_styles: set[int] = set()
+            pct_styles: set[int] = set()
+            if "xl/styles.xml" in names:
+                sroot = ET.fromstring(zf.read("xl/styles.xml"))
+                custom = {int(nf.get("numFmtId")): nf.get("formatCode", "") for nf in sroot.findall("m:numFmts/m:numFmt", _NS)}
+                for i, xf in enumerate(sroot.findall("m:cellXfs/m:xf", _NS)):
+                    fid = int(xf.get("numFmtId", "0"))
+                    code = custom.get(fid, "")
+                    clean_code = re.sub(r'"[^"]*"|\[[^\]]*\]', "", code.lower()) if code else ""
+                    if fid in _DATE_FMT_IDS or (clean_code and re.search(r"[ymdh]", clean_code)):
+                        date_styles.add(i)
+                    elif fid in _PCT_FMT_IDS or ("%" in clean_code):
+                        pct_styles.add(i)
+            sheet = None
+            if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
+                wb = ET.fromstring(zf.read("xl/workbook.xml"))
+                first = wb.find("m:sheets/m:sheet", _NS)
+                if first is not None:
+                    rid = first.get(_REL_NS_ALT) or first.get(_REL_NS)
+                    rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+                    for rel in rels:
+                        if rel.get("Id") == rid:
+                            target = rel.get("Target", "")
+                            sheet = target.lstrip("/") if target.startswith("/") else "xl/" + target
+            if not sheet or sheet not in names:
+                cands = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+                if not cands:
+                    raise TableParseError("XLSX 内未找到工作表")
+                sheet = cands[0]
+            root = ET.fromstring(zf.read(sheet))
+        except ET.ParseError as exc:
+            raise TableParseError(f"XLSX XML 结构损坏，无法解析：{exc}") from exc
         raw_rows: list[list[str]] = []
         for row in root.iter("{%s}row" % _NS["m"]):
             cells: dict[int, str] = {}
@@ -185,13 +193,19 @@ def read_xlsx_bytes(raw: bytes) -> tuple[list[str], list[dict[str, str]], str]:
                 elif v is not None and v.text is not None:
                     val = v.text
                     s_attr = c.get("s", "0")
-                    if t is None and str(s_attr).isdigit() and int(s_attr) in date_styles:
+                    is_num_cell = t in (None, "n")
+                    if is_num_cell and str(s_attr).isdigit() and int(s_attr) in date_styles:
                         try:
                             dt = datetime(1899, 12, 30) + timedelta(days=float(val))
                             val = dt.strftime("%Y-%m-%d %H:%M:%S") if dt.time() != datetime.min.time() else dt.strftime("%Y-%m-%d")
                         except (ValueError, OverflowError):
                             pass
-                    elif t is None and re.fullmatch(r"-?\d+\.0", val):
+                    elif is_num_cell and str(s_attr).isdigit() and int(s_attr) in pct_styles:
+                        try:
+                            val = f"{round(float(val) * 100.0, 4):g}%"
+                        except ValueError:
+                            pass
+                    elif is_num_cell and re.fullmatch(r"-?\d+\.0", val):
                         val = val[:-2]
                 else:
                     val = ""

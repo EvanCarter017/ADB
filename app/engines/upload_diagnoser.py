@@ -262,7 +262,11 @@ def build_post_upload_joint_diagnosis(
 
     war_cum = build_horse_race_war_room(reg, site_ids=[site_id], viewer_role=viewer_role)
     hr_by_cr: dict[str, dict[str, Any]] = {}
-    for x in (war_cum.get("tab1_personal_horse_race") or []) + (war_cum.get("tab3_main_and_legacy_winners") or []):
+    for x in (
+        (war_cum.get("tab1_personal_horse_race") or [])
+        + (war_cum.get("tab3_main_and_legacy_winners") or [])
+        + ((war_cum.get("tab4_falsified_and_archive") or {}).get("falsified_blacklist") or [])
+    ):
         cid_k = x.get("global_cr_id")
         if cid_k and cid_k not in hr_by_cr:
             hr_by_cr[str(cid_k)] = x

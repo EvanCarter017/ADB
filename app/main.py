@@ -283,7 +283,7 @@ from .integrations.store_link_api import (
 from .utils.image_hash import resolve_creative_media_urls
 from .settings import load_settings
 from .utils.table_reader import TableParseError
-from .utils.tz_clock import get_dual_clock_status
+from .utils.tz_clock import get_dual_clock_status, today_pt_str
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -588,8 +588,8 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         steps = [
             {
                 "step": 1,
-                "title": "认识每天的 4 个标准时间点（为什么按美西 00:00 PT 算一天）",
-                "summary": "美区买家主力在当地晚间下单，按美西 00:00 PT（北京 16:00 冬 / 15:00 夏）切日才不会把黄金购物晚高峰拦腰截断。",
+                "title": "认识每天的 4 个标准时间点（为什么按美西固定 UTC-8 切日）",
+                "summary": "美区买家主力在当地晚间下单，系统全年固定按美西 UTC-8（北京时间每天 16:00，不搞冬夏令时跳变）切日，避免把晚高峰成交拦腰截断。",
                 "target_tab": "today_tasks",
                 "jump_label": "带我去【今日上传与任务指引】查看时间轴 →",
             },
@@ -616,8 +616,8 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             },
             {
                 "step": 5,
-                "title": "每天下班看 AI 个人日报、用【个人复盘】沉淀长期记忆",
-                "summary": "每天导表后自动生成 AI 个人日报并记录明日待办；在【个人复盘与成长诊断】点快捷问题卡，可把你的强项和易错习惯永久存进本地 SQLite 记忆库。",
+                "title": "按需生成 AI 个人日报、用【个人复盘】沉淀长期记忆",
+                "summary": "导表后可随时在驾驶舱按需点击生成 AI 个人日报并记录明日待办；在【个人复盘与成长诊断】提问后，系统会自动把你的有效经验沉淀进本地 SQLite 记忆库。",
                 "target_tab": "my_review_growth",
                 "jump_label": "带我去【个人复盘与成长诊断】问 AI →",
             },
@@ -646,17 +646,72 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         )
         return any(resolved_target.is_relative_to(r) for r in allowed_roots)
 
+    def _build_media_file_response(p: Path, *, download: bool, ascii_stem: str, utf8_stem: str) -> FileResponse:
+        from urllib.parse import quote as _url_quote
+
+        headers = dict(_safe_media_headers)
+        if download:
+            ext = p.suffix.lower() if p.suffix else ".jpg"
+            ascii_fn = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{ascii_stem}{ext}")
+            utf8_fn = f"{utf8_stem}{ext}"
+            headers["Content-Disposition"] = f'attachment; filename="{ascii_fn}"; filename*=UTF-8\'\'{_url_quote(utf8_fn)}'
+        return FileResponse(str(p), headers=headers)
+
     @app.get("/api/media/creative/{global_cr_id}")
-    def api_creative_thumbnail(global_cr_id: str, user=Depends(current_user), con=Depends(get_db)):
+    def api_creative_thumbnail(
+        global_cr_id: str,
+        download: bool = False,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
         enforce_roles(user, "ADMIN", "BUYER")
         row = con.execute("SELECT site_id, file_path FROM creatives_vault WHERE global_cr_id = ?", (global_cr_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="未找到素材图片")
         enforce_site_scope(user, row["site_id"])
-        p = (app.state.settings.root_dir / str(row["file_path"] or "")).resolve()
+        fp_norm = str(row["file_path"] or "").strip().replace("\\", "/")
+        p = (app.state.settings.root_dir / fp_norm).resolve()
         if not _is_within_allowed_roots(p) or not p.exists() or not p.is_file():
             raise HTTPException(status_code=404, detail="本地素材文件不存在")
-        return FileResponse(str(p), headers=_safe_media_headers)
+        return _build_media_file_response(
+            p,
+            download=download,
+            ascii_stem=f"{global_cr_id}_original",
+            utf8_stem=f"{global_cr_id}_原图",
+        )
+
+    @app.get("/api/media/team-winner/{global_cr_id}")
+    def api_team_winner_media(
+        global_cr_id: str,
+        download: bool = False,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
+        """Controlled cross-site original media preview/download strictly limited to verified team winner reference creatives."""
+        from .engines.horse_race_engine import is_eligible_team_winner_ref
+
+        enforce_roles(user, "ADMIN", "BUYER")
+        row = con.execute(
+            "SELECT site_id, store_cr_code, target_country, file_path FROM creatives_vault WHERE global_cr_id = ?",
+            (global_cr_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到素材图片")
+        if user["role"] != "ADMIN" and row["site_id"] not in user["allowed_site_ids"]:
+            if not is_eligible_team_winner_ref(DynamicRegistry(con), global_cr_id):
+                raise HTTPException(status_code=403, detail="403 越权拦截：仅允许查看与下载团队已验证好图")
+        fp_norm = str(row["file_path"] or "").strip().replace("\\", "/")
+        p = (app.state.settings.root_dir / fp_norm).resolve()
+        if not _is_within_allowed_roots(p) or not p.exists() or not p.is_file():
+            raise HTTPException(status_code=404, detail="本地素材文件不存在")
+        cc = str(row["target_country"] or "US").upper()
+        code = str(row["store_cr_code"] or global_cr_id.split("_")[-1] or "ref").strip()
+        return _build_media_file_response(
+            p,
+            download=download,
+            ascii_stem=f"team_ref_{cc}_{code}",
+            utf8_stem=f"团队好图参考_{cc}_{code}_原图",
+        )
 
     @app.get("/api/media/lab/{analysis_id}")
     def api_lab_thumbnail(analysis_id: str, user=Depends(current_user), con=Depends(get_db)):
@@ -893,9 +948,14 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         return await _run_db_worker(_fb_work)
 
     @app.get("/api/admin/overview-charts")
-    def api_admin_overview_charts(days: int = 14, user=Depends(current_user), con=Depends(get_db)):
+    def api_admin_overview_charts(
+        days: int = 14,
+        range_key: str | None = None,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
         enforce_roles(user, "ADMIN")
-        return build_admin_overview_charts(DynamicRegistry(con), days=days)
+        return build_admin_overview_charts(DynamicRegistry(con), days=days, range_key=range_key)
 
     @app.get("/api/admin/overview-14d-board")
     def api_admin_overview_14d_board(
@@ -917,21 +977,41 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
 
     # ---- Unified Role-Scoped Workbench Snapshot (Clean V3.1 — Zero Rescue / Zero Stock Jargon) ----
     @app.get("/api/workbench")
-    def api_workbench(site_id: str | None = None, user=Depends(current_user), con=Depends(get_db)):
+    def api_workbench(
+        site_id: str | None = None,
+        preview_user_id: str | None = None,
+        user=Depends(current_user),
+        con=Depends(get_db),
+    ):
         enforce_roles(user, "ADMIN", "BUYER")
         reg = DynamicRegistry(con)
         role = user["role"]
         allowed_sites = user["allowed_site_ids"]
 
+        eff_preview_uid = (preview_user_id or "").strip() if role == "ADMIN" else ""
+        preview_sites: list[str] | None = None
+        if eff_preview_uid:
+            p_row = con.execute(
+                "SELECT user_id, role FROM users_and_buyers WHERE user_id = ? AND is_active = 1",
+                (eff_preview_uid,),
+            ).fetchone()
+            if p_row and str(p_row["role"]).upper() == "BUYER":
+                preview_sites = reg.get_user_active_site_ids(eff_preview_uid, "BUYER")
+            else:
+                eff_preview_uid = ""
+
         if site_id:
             enforce_site_scope(user, site_id)
             scoped_sites = [site_id]
+        elif preview_sites is not None:
+            scoped_sites = preview_sites
         else:
             scoped_sites = None if role == "ADMIN" else allowed_sites
 
         visible_sites = [
-            s for s in reg.list_sites(active_only=(role != "ADMIN"))
-            if role == "ADMIN" or s["site_id"] in allowed_sites
+            s for s in reg.list_sites(active_only=(role != "ADMIN" or preview_sites is not None))
+            if (preview_sites is not None and s["site_id"] in preview_sites)
+            or (preview_sites is None and (role == "ADMIN" or s["site_id"] in allowed_sites))
         ]
         for s in visible_sites:
             s.pop("store_api_hmac_secret", None)
@@ -947,6 +1027,18 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         for ch in channels:
             ch.pop("rescue_templates", None)
             ch.pop("rescue_templates_json", None)
+        channels_out = (
+            channels
+            if role == "ADMIN"
+            else [
+                {
+                    "channel_code": ch.get("channel_code"),
+                    "display_name": ch.get("display_name"),
+                    "is_active": ch.get("is_active"),
+                }
+                for ch in channels
+            ]
+        )
 
         selected_sid = site_id or (visible_sites[0]["site_id"] if visible_sites else None)
         ueval = evaluate_running_ads_unified(reg, site_ids=scoped_sites, viewer_role=role)
@@ -976,10 +1068,14 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         ai_status = LLMRouter(app.state.settings).public_status(is_admin=False)
         clock_status = get_dual_clock_status()
 
-        breakeven_benchmarks = {
-            c["country_code"]: dynamic_breakeven_cpa(reg, c["country_code"], site_id if role == "BUYER" else None)
-            for c in reg.list_country_rules(active_only=True)
-        }
+        breakeven_benchmarks = (
+            {
+                c["country_code"]: dynamic_breakeven_cpa(reg, c["country_code"], None)
+                for c in reg.list_country_rules(active_only=True)
+            }
+            if role == "ADMIN"
+            else {}
+        )
 
         if scoped_sites == []:
             creatives_list = []
@@ -1159,6 +1255,10 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             lb_slim["items"] = _slim_hr_list(lb_slim["items"])
         if isinstance(lb_slim.get("top_winners"), list):
             lb_slim["top_winners"] = _slim_hr_list(lb_slim["top_winners"])
+        if isinstance(lb_slim.get("top_stock_pool"), list):
+            lb_slim["top_stock_pool"] = lb_slim.get("top_winners") or _slim_hr_list(lb_slim["top_stock_pool"])
+        if "horse_race" in lb_slim:
+            lb_slim["horse_race"] = war_slim
 
         # Lightweight pending prescriptions grouped by site for Link Studio optional lineage binding (DIR-04)
         pending_rx_by_site: dict[str, list[dict[str, Any]]] = {}
@@ -1213,16 +1313,20 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             "intraday_clinic": intraday,
             "store_link_options": store_opts,
             "country_rules": reg.list_country_rules(active_only=(role != "ADMIN")),
-            "payment_channels": channels,
+            "payment_channels": channels_out,
             "coaching_cards": build_buyer_radar_and_coaching(
                 reg,
-                None if role == "ADMIN" else user["user_id"],
+                eff_preview_uid if eff_preview_uid else (None if role == "ADMIN" else user["user_id"]),
                 settings=app.state.settings,
                 viewer_role=role,
             ),
             "review_presets": get_presets_for_role(role),
             "personal_memories": list_personal_memories(con, user["user_id"]),
-            "bridge_alerts": load_site_bridge_alerts(con, scoped_sites),
+            "bridge_alerts": load_site_bridge_alerts(
+                con,
+                scoped_sites,
+                enriched_alerts_by_site={s["site_id"]: s["bridge_alerts"] for s in visible_sites if isinstance(s.get("bridge_alerts"), dict)},
+            ),
             "store_sync_status": app.state.auto_lifecycle.get_store_sync_status(),
             "persisted_upload_diagnoses": _load_persisted_upload_diagnoses(con, scoped_sites),
             "door_opener_matrix": build_door_opener_matrix(reg, site_ids=scoped_sites, viewer_role=role),
@@ -1230,19 +1334,31 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         }
 
         if role == "ADMIN":
-            out["dual_roi_ledger"] = compute_dual_roi_ledger(reg, scoped_sites)
-            out["roas_sandbox"] = compute_company_scaling_roas_sandbox(reg, site_ids=scoped_sites)
+            dual_roi_cached = compute_dual_roi_ledger(reg, scoped_sites)
+            sku_cat_cached = inspect_sku_catalog_anomalies(reg)
+            out["dual_roi_ledger"] = dual_roi_cached
+            out["roas_sandbox"] = compute_company_scaling_roas_sandbox(
+                reg,
+                site_ids=scoped_sites,
+                dual_roi_cache=dual_roi_cached,
+                be_cache=breakeven_benchmarks.get("US"),
+            )
             out["capi_slots"] = get_capi_slots_overview(app.state.settings, con, scoped_sites)
             out["vendor_topup_sheet"] = generate_vendor_topup_sheet(con)
-            out["sku_catalog"] = inspect_sku_catalog_anomalies(reg)
-            out["fx_usd_cny"] = round(reg.get_float("fx_usd_cny", 6.67), 4)
+            out["sku_catalog"] = sku_cat_cached
+            out["fx_usd_cny"] = round(reg.get_float("fx_usd_cny", 6.66), 4)
             out["available_cost_basis_keys"] = get_available_cost_basis_keys(reg)
             out["active_cogs_basis_key"] = str(reg.get_hyperparam("active_cogs_basis_key", "cost_100box_cny") or "cost_100box_cny")
             out["simulated_profit_comparison"] = compute_simulated_orders_profit_comparison(reg, scoped_sites)
             out["sku_import_snapshots"] = list_sku_import_snapshots(reg)
-            out["sku_market_demand"] = rank_skus_by_market_demand_and_margin(reg, country_code="US", viewer_role="ADMIN")
+            out["sku_market_demand"] = rank_skus_by_market_demand_and_margin(
+                reg,
+                country_code="US",
+                viewer_role="ADMIN",
+                sku_catalog_cache=sku_cat_cached,
+            )
             out["domain_rules"] = list_domain_rules(con)
-            out["standup_radar"] = build_standup_supervision_radar(reg, scoped_sites)
+            out["standup_radar"] = build_standup_supervision_radar(reg, scoped_sites, unified_eval=ueval)
             out["calibration_status"] = count_settled_clean_abo_creatives(con)
             out["tuning_audit_logs"] = list_tuning_audit_logs(con)
             out["team_periodic_reports"] = list_periodic_reports(con, viewer_role="ADMIN", limit=30)
@@ -2216,6 +2332,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             ad_id=str(body.get("ad_id") or "").strip() or None,
             global_cr_id=str(body.get("global_cr_id") or "").strip() or None,
             commitment_id=str(body.get("commitment_id") or "").strip() or None,
+            viewer_role=user["role"],
         )
 
     # ---- Module 7: Double-Helix Local Persistent Memory & Parameter Tuning ----
@@ -2490,9 +2607,9 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         )
 
     @app.get("/api/review/sessions")
-    def api_list_review_sessions(user=Depends(current_user), con=Depends(get_db)):
+    def api_list_review_sessions(preview_user_id: str | None = None, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN", "BUYER")
-        return {"ok": True, "sessions": list_review_sessions(con, user, limit=50)}
+        return {"ok": True, "sessions": list_review_sessions(con, user, limit=50, filter_user_id=preview_user_id)}
 
     @app.get("/api/review/sessions/{session_id}")
     def api_get_review_session(session_id: str, user=Depends(current_user), con=Depends(get_db)):
@@ -2656,6 +2773,97 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
             headers={"Content-Disposition": 'attachment; filename="sku_catalog_v31.csv"'},
         )
 
+    @app.get("/api/admin/export/vendor-topup.csv")
+    def api_admin_export_vendor_topup_csv(user=Depends(current_user), con=Depends(get_db)):
+        import csv as _csv
+        import io as _io
+
+        enforce_roles(user, "ADMIN")
+        sheet = generate_vendor_topup_sheet(con)
+        buf = _io.StringIO()
+        w = _csv.writer(buf)
+        w.writerow([
+            "号商代码", "站点ID", "站点名称", "广告账户ID", "母主体", "账户状态",
+            "充值点位", "累计充值(USD)", "累计消耗(USD)", "估算余额(USD)",
+            "建议补充本金(USD)", "含点位应付总额(USD)",
+        ])
+        for a in sheet.get("accounts") or []:
+            w.writerow([
+                a.get("vendor_code") or "",
+                a.get("site_id") or "",
+                a.get("site_display_name") or "",
+                a.get("ad_account_id") or "",
+                a.get("owner_entity_name") or "",
+                a.get("account_status_cn") or a.get("account_status") or "",
+                f"{float(a.get('topup_fee_rate') or 0.0) * 100:.2f}%",
+                a.get("total_topup_usd") or 0.0,
+                a.get("spent_usd") or 0.0,
+                a.get("est_balance_usd") or 0.0,
+                a.get("suggest_topup_usd") or 0.0,
+                a.get("payable_with_fee_usd") or 0.0,
+            ])
+        w.writerow([
+            "合计", "", "", "", "", "", "", "", "", "",
+            sheet.get("total_suggest_principal_usd") or 0.0,
+            sheet.get("total_payable_with_fee_usd") or 0.0,
+        ])
+        csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="vendor_topup_{today_pt_str()}.csv"'},
+        )
+
+    @app.get("/api/admin/export/dual-roi.csv")
+    def api_admin_export_dual_roi_csv(user=Depends(current_user), con=Depends(get_db)):
+        import csv as _csv
+        import io as _io
+
+        enforce_roles(user, "ADMIN")
+        reg = DynamicRegistry(con)
+        fleet = compute_dual_roi_ledger(reg, None)
+        sites = reg.list_sites(active_only=False)
+        buf = _io.StringIO()
+        w = _csv.writer(buf)
+        w.writerow([
+            "范围", "站点名称", "站内实收(USD)", "私域实收(USD)", "总实收(USD)",
+            "实付单数", "未付结账单", "活跃导表花费(USD)", "死户导表花费(USD)",
+            "死户未导出烧毁(USD)", "真实含点位总烧毁(USD)", "活跃户表面ROI",
+            "全盘真实ROI", "广告前账面毛利(USD)", "账面净利润(USD)", "现金流净盈亏(USD)",
+        ])
+
+        def _row(scope_lbl: str, name_lbl: str, d: dict[str, Any]) -> list[Any]:
+            return [
+                scope_lbl,
+                name_lbl,
+                d.get("store_paid_usd") or 0.0,
+                d.get("wa_paid_usd") or 0.0,
+                d.get("total_paid_usd") or 0.0,
+                d.get("paid_orders_cnt") or 0,
+                d.get("unpaid_checkout_cnt") or 0,
+                d.get("active_csv_spend_usd") or 0.0,
+                d.get("dead_csv_spend_usd") or 0.0,
+                d.get("unexported_dead_burn_usd") or 0.0,
+                d.get("true_full_ad_burn_usd") or 0.0,
+                d.get("partial_active_roi") if d.get("partial_active_roi") is not None else "",
+                d.get("true_global_roi") if d.get("true_global_roi") is not None else "",
+                d.get("acct_profit_before_ads_usd") or 0.0,
+                d.get("net_desk_profit_usd") or 0.0,
+                d.get("net_desk_cashflow_usd") or 0.0,
+            ]
+
+        w.writerow(_row("ALL_FLEET", "全盘合计", fleet))
+        for s in sites:
+            sid = str(s["site_id"])
+            sd = compute_dual_roi_ledger(reg, [sid])
+            w.writerow(_row(sid, str(s.get("site_display_name") or sid), sd))
+        csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="dual_roi_ledger_{today_pt_str()}.csv"'},
+        )
+
     @app.post("/api/admin/skus/cost-basis")
     async def api_admin_switch_cost_basis(request: Request, user=Depends(current_user), con=Depends(get_db)):
         enforce_roles(user, "ADMIN")
@@ -2811,6 +3019,7 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         country_code: str = "",
         start_date: str | None = None,
         end_date: str | None = None,
+        preview_user_id: str | None = None,
         user=Depends(current_user),
         con=Depends(get_db),
     ):
@@ -2818,7 +3027,12 @@ def create_app(root_override: str | Path | None = None) -> FastAPI:
         enforce_roles(user, "ADMIN", "BUYER")
         reg = DynamicRegistry(con)
         if user["role"] == "ADMIN":
-            scoped = [site_id.strip()] if site_id.strip() else None
+            if site_id.strip():
+                scoped = [site_id.strip()]
+            elif preview_user_id and preview_user_id.strip():
+                scoped = reg.get_user_active_site_ids(preview_user_id.strip(), "BUYER")
+            else:
+                scoped = None
         else:
             allowed = user.get("allowed_site_ids") or []
             if site_id.strip():

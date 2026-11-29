@@ -261,7 +261,11 @@ class LLMRouter:
             try:
                 saved = json.loads(cfg_file.read_text(encoding="utf-8"))
                 if isinstance(saved, dict):
+                    if saved.get("api_key_cleared"):
+                        cfg["api_key"] = ""
                     for k in ("api_key", "model", "pro_model", "fast_model", "image_model", "base_url", "reasoning_effort", "pro_reasoning_effort", "image_detail", "updated_at"):
+                        if k == "api_key" and saved.get("api_key_cleared"):
+                            continue
                         if k in saved and saved[k] is not None and str(saved[k]).strip() != "":
                             cfg[k] = str(saved[k]).strip()
                     for fk in ("temperature",):
@@ -281,7 +285,7 @@ class LLMRouter:
                     if saved.get("provider"):
                         prov = str(saved["provider"]).strip().lower()
                         cfg["provider"] = "openai_compatible" if "openai" in prov else "gemini_native"
-            except ValueError:
+            except (ValueError, OSError):
                 pass
 
         if cfg["reasoning_effort"] not in VALID_REASONING_EFFORTS:
@@ -332,12 +336,16 @@ class LLMRouter:
             cur["enabled"] = bool(updates["enabled"])
         if "api_key" in updates and str(updates["api_key"]).strip():
             cur["api_key"] = str(updates["api_key"]).strip()
+            cur.pop("api_key_cleared", None)
         if updates.get("clear_key"):
             cur["api_key"] = ""
+            cur["api_key_cleared"] = True
         cur["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         serialized = json.dumps(cur, ensure_ascii=False, indent=2)
         self.settings.ai_runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        self.settings.ai_runtime_path.write_text(serialized, encoding="utf-8")
+        tmp_p = self.settings.ai_runtime_path.with_suffix(".json.tmp")
+        tmp_p.write_text(serialized, encoding="utf-8")
+        tmp_p.replace(self.settings.ai_runtime_path)
         return self.public_status(is_admin=True)
 
     def public_status(self, is_admin: bool = False) -> dict[str, Any]:
@@ -615,7 +623,11 @@ class LLMRouter:
                 non_thought = [p["text"] for p in cand_parts if isinstance(p, dict) and "text" in p and not p.get("thought")]
                 if non_thought:
                     return "\n".join(non_thought)
-                return str(cand_parts[-1].get("text") or "") if cand_parts else ""
+                # Never fall back to internal `thought: true` reasoning parts (corrupts downstream JSON/UI output)
+                self.last_error = f"EmptyNonThoughtOutput({model_name}): thinking budget consumed all output tokens"
+                if attempt_idx + 1 < len(candidate_models):
+                    continue
+                return None
             except Exception as exc:
                 self.last_error = f"{type(exc).__name__}({model_name}): {str(exc)[:220]}"
                 is_transient = isinstance(exc, (httpx.TimeoutException, httpx.ConnectError)) or (
@@ -1095,7 +1107,8 @@ class LLMRouter:
         return {
             "ok": True,
             "provider": cfg["provider"],
-            "model": cfg["model"],
+            "model": self.last_model_used or cfg["model"],
+            "configured_model": cfg["model"],
             "pro_model": cfg["pro_model"],
             "fast_model": cfg.get("fast_model") or "",
             "reasoning_effort": cfg["reasoning_effort"],

@@ -290,7 +290,7 @@ def get_occupied_visual_skins(
             continue
 
         site_operable = int(r["site_is_active"] or 0) == 1 and str(r["site_status"] or "ACTIVE").upper() in ("ACTIVE", "WARMING")
-        is_live_state = lc in ("TESTING", "PROMOTED_TOP_K", "TOP10_ACTIVE", "SCALING", "ACTIVE") or (last_act and last_act >= cutoff_14d)
+        is_live_state = lc in ("TESTING", "TESTING_ABO", "PROMOTED_TOP_K", "TOP10_ACTIVE", "SCALING", "ACTIVE") or (last_act and last_act >= cutoff_14d)
 
         if site_operable and is_live_state and row_cc == cc and (exclude_site_id is None or sid != exclude_site_id):
             sibling_pairs.add((ca, sc))
@@ -612,8 +612,8 @@ def _default_poster_headlines(hook_tag: str, selling_point_tag: str, country_cod
     cc = (country_code or "US").upper()
     if cc == "PR":
         return (
-            "PUERTO RICO 5-8 DAY FLAT-RATE",
-            "Zero Island Surcharges · 99%+ Batch HPLC Verified Kits",
+            "PUERTO RICO 7-11 DAY COLD-CHAIN",
+            "Free Shipping $285+ · Zero Island Surcharges · 99%+ Batch HPLC",
         )
     hk = str(hook_tag or "")
     sp = str(selling_point_tag or "")
@@ -793,9 +793,9 @@ def build_english_image_gen_prompt(
         )
 
     bottom_icons = (
-        '"99%+ Batch COA" | "PR Island Flat-Rate" | "5-8 Day Delivery" | "Zero Surcharges"'
+        '"99%+ Batch COA" | "Free Shipping $285+" | "7-11 Business Days" | "Zero Surcharges"'
         if cc == "PR"
-        else '"99%+ Batch COA" | "US Cold-Chain Stock" | "5-8 Day Tracked" | "Tiered Bulk Pricing"'
+        else '"99%+ Batch COA" | "US Cold-Chain Stock" | "Tracked US Delivery" | "Tiered Bulk Pricing"'
     )
     layout_note = f" Poster layout archetype: {layout_archetype_en}." if layout_archetype_en else ""
 

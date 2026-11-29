@@ -245,6 +245,7 @@ def add_or_upsert_daily_commitment(
     ad_id: str | None = None,
     global_cr_id: str | None = None,
     commitment_id: str | None = None,
+    viewer_role: str = "BUYER",
 ) -> dict[str, Any]:
     """Create or append a daily action commitment for `user_id` on `period_key` (`DAILY` report)."""
     pkey = (period_key or today_pt_str())[:10]
@@ -259,7 +260,7 @@ def add_or_upsert_daily_commitment(
             user_id=user_id,
             report_type="DAILY",
             period_key=pkey,
-            viewer_role="ADMIN",
+            viewer_role=viewer_role,
             allow_llm=False,
             trigger_mode="COMMITMENT_STUB",
         )
@@ -1149,15 +1150,26 @@ def _query_visitor_and_voc_summary(
             }
         )
 
+    # Convert UTC-8 settlement date bounds `[start_pt, end_pt]` into exact UTC ISO bounds
+    # (`start_pt 00:00:00-08:00` = `start_pt T08:00:00Z`, `end_pt 23:59:59-08:00` = `(end_pt+1d) T07:59:59Z`)
+    from datetime import date as _date, timedelta as _td
+
+    try:
+        _utc_lo = f"{start_pt[:10]}T08:00:00Z"
+        _utc_hi = f"{(_date.fromisoformat(end_pt[:10]) + _td(days=1)).isoformat()}T07:59:59Z"
+    except ValueError:
+        _utc_lo = f"{start_pt[:10]}T00:00:00Z"
+        _utc_hi = f"{end_pt[:10]}T23:59:59Z"
+
     voc_rows = con.execute(
         f"""
         SELECT objection_category, customer_raw_quote, winning_rebuttal_text
         FROM whatsapp_voc_insights
         WHERE (site_id IN ({ph}) OR site_id IS NULL)
-          AND substr(created_at, 1, 10) BETWEEN ? AND ?
+          AND created_at >= ? AND created_at <= ?
         ORDER BY voc_id DESC LIMIT 5
         """,
-        [*site_ids, start_pt, end_pt],
+        [*site_ids, _utc_lo, _utc_hi],
     ).fetchall()
     voc_list = [
         {
@@ -1173,9 +1185,9 @@ def _query_visitor_and_voc_summary(
         con.execute(
             """
             SELECT COUNT(*) AS n FROM creative_lab_analyses
-            WHERE user_id = ? AND substr(created_at, 1, 10) BETWEEN ? AND ?
+            WHERE user_id = ? AND created_at >= ? AND created_at <= ?
             """,
-            (user_id, start_pt, end_pt),
+            (user_id, _utc_lo, _utc_hi),
         ).fetchone()["n"]
         or 0
     )
@@ -1183,10 +1195,10 @@ def _query_visitor_and_voc_summary(
     rev_rows = con.execute(
         """
         SELECT title_cn FROM ai_review_sessions
-        WHERE user_id = ? AND substr(updated_at, 1, 10) BETWEEN ? AND ?
+        WHERE user_id = ? AND updated_at >= ? AND updated_at <= ?
         ORDER BY updated_at DESC LIMIT 4
         """,
-        (user_id, start_pt, end_pt),
+        (user_id, _utc_lo, _utc_hi),
     ).fetchall()
     rev_topics = [str(r["title_cn"])[:60] for r in rev_rows if r["title_cn"]]
     return visitor_summary, voc_list, lab_cnt, rev_topics
@@ -1333,13 +1345,22 @@ def _query_sql_truth_window(
         [start_pt, end_pt, start_pt, end_pt, user_id, *site_ids, start_pt, end_pt],
     ).fetchall()
 
+    from datetime import date as _date2, timedelta as _td2
+
+    try:
+        _cr_utc_lo = f"{start_pt[:10]}T08:00:00Z"
+        _cr_utc_hi = f"{(_date2.fromisoformat(end_pt[:10]) + _td2(days=1)).isoformat()}T07:59:59Z"
+    except ValueError:
+        _cr_utc_lo = f"{start_pt[:10]}T00:00:00Z"
+        _cr_utc_hi = f"{end_pt[:10]}T23:59:59Z"
+
     new_cr_cnt = int(
         con.execute(
             """
             SELECT COUNT(*) AS n FROM creatives_vault
-            WHERE created_by_user_id = ? AND substr(created_at, 1, 10) BETWEEN ? AND ?
+            WHERE created_by_user_id = ? AND created_at >= ? AND created_at <= ?
             """,
-            (user_id, start_pt, end_pt),
+            (user_id, _cr_utc_lo, _cr_utc_hi),
         ).fetchone()["n"]
         or 0
     )
@@ -1441,6 +1462,7 @@ def _query_sql_truth_window(
             in_48h = True
         enriched_crs.append(d)
 
+        is_stopped_cr = bool(hr and (hr.get("is_delivery_stopped") or hr.get("verdict_code") == "ALREADY_STOPPED"))
         # Clean strictly separated period vs cumulative payload for LLM consumption
         active_creatives.append(
             {
@@ -1448,6 +1470,8 @@ def _query_sql_truth_window(
                 "ad_name": str(d.get("ad_name") or cid)[:60],
                 "country_code": str(d.get("country_code") or "US"),
                 "is_operable_account": bool(d["is_operable"]),
+                "is_delivery_stopped": is_stopped_cr,
+                "delivery_status": "PAUSED" if is_stopped_cr else "ACTIVE",
                 "period_metrics": {
                     "spend_usd": p_sp,
                     "impressions": p_impr,
@@ -1461,18 +1485,23 @@ def _query_sql_truth_window(
                     "paid_orders": p_paid,
                 },
                 "cumulative_status": {
-                    "in_48h_protection": bool(in_48h),
+                    "in_48h_protection": bool(in_48h and not is_stopped_cr),
+                    "is_delivery_stopped": is_stopped_cr,
                     "hours_running": hours_run,
                     "cumulative_spend_usd": cum_spend,
                     "cumulative_paid_orders": cum_paid,
                     "has_real_paid_orders": bool(p_paid > 0 or cum_paid > 0),
                     "status_label_cn": (
-                        "🛡️ 48h保护期观察中"
-                        if in_48h
+                        "⏹️ 已关停·留底复盘（严禁重复建议关停）"
+                        if is_stopped_cr
                         else (
-                            str(d["verdict_badge_cn"])
-                            if (p_paid > 0 or cum_paid > 0 or d["verdict_code"] != "CHAMPION_PROMOTE")
-                            else "有早期意向信号（尚未出实付单，严禁称爆款或盲目加预算）"
+                            "🛡️ 48h保护期观察中"
+                            if in_48h
+                            else (
+                                str(d["verdict_badge_cn"])
+                                if (p_paid > 0 or cum_paid > 0 or d["verdict_code"] != "CHAMPION_PROMOTE")
+                                else "有早期意向信号（尚未出实付单，严禁称爆款或盲目加预算）"
+                            )
                         )
                     ),
                 },
@@ -1495,6 +1524,8 @@ def _query_sql_truth_window(
         }
         for cid, c in cr_by_id.items()
         if isinstance(c.get("cashier_diagnosis"), dict)
+        and not c.get("is_delivery_stopped")
+        and c.get("verdict_code") != "ALREADY_STOPPED"
     ]
     bridge_alerts = load_site_bridge_alerts(con, site_ids)
     creative_verdicts = {
@@ -1734,6 +1765,11 @@ def _validate_and_merge_llm_actions(
         for cid, c in cr_info.items()
         if bool((c.get("cumulative_status") or {}).get("in_48h_protection"))
     }
+    stopped_crs = {
+        cid
+        for cid, c in cr_info.items()
+        if bool(c.get("is_delivery_stopped") or (c.get("cumulative_status") or {}).get("is_delivery_stopped"))
+    }
 
     accepted: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_llm_actions[:4]):
@@ -1753,10 +1789,11 @@ def _validate_and_merge_llm_actions(
             ref_zero = (cr_id and cr_id in zero_order_crs) or any(zc in txt for zc in zero_order_crs)
             if ref_zero:
                 continue
-        # Reject telling buyer to pause a 48h-protected creative
+        # Reject telling buyer/admin to pause a 48h-protected or ALREADY-STOPPED creative
         if re.search(r"(关停|止损关)", txt):
             ref_48h = (cr_id and cr_id in in_48h_crs) or any(pc in txt for pc in in_48h_crs)
-            if ref_48h:
+            ref_stopped = (cr_id and cr_id in stopped_crs) or any(sc in txt for sc in stopped_crs)
+            if ref_48h or ref_stopped:
                 continue
 
         aid = f"act_ai_{idx}_{hashlib.md5(txt.encode('utf-8')).hexdigest()[:8]}"

@@ -2519,5 +2519,292 @@ def test_19_pr_cpqi_scaling_and_review_hub_single_truth(bridge_env):
         assert "已跑:44h" in brief
 
 
+def test_20_auto_stopped_paused_and_absent_ads_and_review_pt_anchor(bridge_env):
+    """Regression test:
+    1) Creative paused on latest day (T-1 PAUSED $3.66 vs T-2 ACTIVE $39.80) MUST move out of `tab1_personal_horse_race`
+       into `tab4_falsified_and_archive['falsified_blacklist']` with `verdict_code == 'ALREADY_STOPPED'` & `can_blacklist == False`.
+    2) Creative active on T-2 ($42.33) but absent on T-1 when its ad account uploaded a newer T-1 canonical day MUST ALSO
+       auto-retire as `ALREADY_STOPPED`.
+    3) `review_hub` MUST keep T-1 `PAUSED` (never let T-2 high-spend `ACTIVE` overwrite it), inject the dual-clock PT anchor
+       (`【零、当前统一时钟与美西结算日锚点】`), and render `【三B、美西昨日（T-1）单日逐计划明细】`.
+    """
+    from datetime import date, datetime, timedelta, timezone
+    from app.ai.review_hub import _assemble_mounted_context, _render_clean_chinese_executive_brief
+    from app.config.dynamic_registry import DynamicRegistry
+    from app.utils.tz_clock import today_pt_str
+
+    app, _ = bridge_env
+    gh = _login(app, "GH", "buyer123")
+    today_pt = today_pt_str()
+    yday_pt = (date.fromisoformat(today_pt) - timedelta(days=1)).isoformat()
+    day2_pt = (date.fromisoformat(today_pt) - timedelta(days=2)).isoformat()
+    created_72h = (datetime.now(timezone.utc) - timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ad_accounts_ledger (
+                ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                account_timezone, account_status, updated_at
+            ) VALUES ('ACC_s0008_ST20', 's0008', 'MANUAL', 'AccST20', 0.05, 'UTC-8', 'ACTIVE', ?)
+            """,
+            (created_72h,),
+        )
+        con.execute(
+            """
+            INSERT INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, primary_text, hook_tag, format_tag,
+                selling_point_tag, lang_tag, post_format, landing_type, landing_value,
+                lifecycle_state, created_at
+            ) VALUES
+            ('s0008_C0920', 's0008', 'u_gh', 'C0920', 'PR', 'STATIC_IMAGE', 'uploads/c920.png', 'md5_c920', 'Paused T-1', 'LAB_COA', 'SINGLE_IMG', 'PURITY', 'ES', 'LINK_CARD', 'PRODUCT', 'rt40', 'TESTING_ABO', ?),
+            ('s0008_C0921', 's0008', 'u_gh', 'C0921', 'US', 'STATIC_IMAGE', 'uploads/c921.png', 'md5_c921', 'Absent T-1', 'LAB_COA', 'SINGLE_IMG', 'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40', 'TESTING_ABO', ?),
+            ('s0008_C0922', 's0008', 'u_gh', 'C0922', 'US', 'STATIC_IMAGE', 'uploads/c922.png', 'md5_c922', 'Active T-1', 'LAB_COA', 'SINGLE_IMG', 'PURITY', 'EN', 'LINK_CARD', 'PRODUCT', 'rt40', 'TESTING_ABO', ?)
+            """,
+            (created_72h, created_72h, created_72h),
+        )
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
+                campaign_name_raw, base_series_name, ad_id, ad_name, country_code, delivery_status,
+                spend_usd, impressions, link_clicks, landing_page_views, adds_to_cart, checkouts_initiated, fb_purchases
+            ) VALUES
+            ('b_st20_d2', 'DAILY_CANONICAL', 'ACC_s0008_ST20', 's0008', 'u_gh', 's0008_C0920',
+             'UTC-8', ?, ?, ?, ?, 'Camp20', 'Camp20', 'ad_st20_920', 'GH_PR_ABO_C0920', 'PR', 'ACTIVE',
+             39.80, 2000, 30, 26, 8, 0, 0),
+            ('b_st20_d1', 'DAILY_CANONICAL', 'ACC_s0008_ST20', 's0008', 'u_gh', 's0008_C0920',
+             'UTC-8', ?, ?, ?, ?, 'Camp20', 'Camp20', 'ad_st20_920', 'GH_PR_ABO_C0920', 'PR', 'PAUSED',
+             3.66, 200, 3, 3, 1, 0, 0),
+            ('b_st20_d2', 'DAILY_CANONICAL', 'ACC_s0008_ST20', 's0008', 'u_gh', 's0008_C0921',
+             'UTC-8', ?, ?, ?, ?, 'Camp20', 'Camp20', 'ad_st20_921', 'GH_US_ABO_C0921', 'US', 'ACTIVE',
+             42.33, 500, 12, 10, 4, 0, 0),
+            ('b_st20_d1', 'DAILY_CANONICAL', 'ACC_s0008_ST20', 's0008', 'u_gh', 's0008_C0922',
+             'UTC-8', ?, ?, ?, ?, 'Camp20', 'Camp20', 'ad_st20_922', 'GH_US_ABO_C0922', 'US', 'ACTIVE',
+             31.25, 450, 14, 12, 5, 1, 0)
+            """,
+            (
+                day2_pt, f"{day2_pt}T20:00:00Z", day2_pt, day2_pt,
+                yday_pt, f"{yday_pt}T20:00:00Z", yday_pt, yday_pt,
+                day2_pt, f"{day2_pt}T20:00:00Z", day2_pt, day2_pt,
+                yday_pt, f"{yday_pt}T20:00:00Z", yday_pt, yday_pt,
+            ),
+        )
+        con.commit()
+
+        war = gh.get("/api/horse-race/war-room").json()
+        tab1_ids = {x["global_cr_id"] for x in war["tab1_personal_horse_race"]}
+        tab4_map = {x["global_cr_id"]: x for x in war["tab4_falsified_and_archive"]["falsified_blacklist"]}
+        assert "s0008_C0922" in tab1_ids
+        assert "s0008_C0920" not in tab1_ids and "s0008_C0921" not in tab1_ids
+        assert tab4_map["s0008_C0920"]["verdict_code"] == "ALREADY_STOPPED"
+        assert tab4_map["s0008_C0920"]["can_blacklist"] is False
+        assert tab4_map["s0008_C0921"]["verdict_code"] == "ALREADY_STOPPED"
+        assert yday_pt in tab4_map["s0008_C0921"]["stopped_reason_cn"]
+
+        ctx = _assemble_mounted_context(
+            DynamicRegistry(con),
+            user_ctx={"user_id": "u_gh", "role": "BUYER", "display_name": "光辉"},
+            site_ids=["s0008"],
+            days=7,
+        )
+        ad920 = next(a for a in ctx["cited_ads"] if a.get("global_cr_id") == "s0008_C0920")
+        ad921 = next(a for a in ctx["cited_ads"] if a.get("global_cr_id") == "s0008_C0921")
+        assert ad920["delivery_status"] == "PAUSED" and ad920["is_delivery_stopped"] is True
+        assert ad921["delivery_status"] == "PAUSED" and ad921["is_delivery_stopped"] is True
+        assert ctx["yesterday_pt_date"] == yday_pt
+        assert any(y["global_cr_id"] == "s0008_C0920" and y["spend_usd"] == 3.66 for y in ctx["yesterday_pt_ads"])
+
+        brief = _render_clean_chinese_executive_brief(ctx, "BUYER")
+        assert "【零、当前统一时钟与美西结算日锚点" in brief
+        assert f"美西刚日结「昨天」= `{yday_pt}`" in brief
+        assert f"【三B、美西昨日（{yday_pt}）单日逐计划明细" in brief
+        assert "⏹️已关停(PAUSED·严禁重复喊关停)" in brief
+
+        # Admin Overview Top Switcher: yesterday_pt & today_pt single-day truth
+        admin = _login(app, "admin", "peptides888")
+        ov_yday = admin.get("/api/admin/overview-charts?range_key=yesterday_pt").json()
+        assert ov_yday["range_key"] == "yesterday_pt"
+        assert ov_yday["start_date_pt"] == yday_pt and ov_yday["end_date_pt"] == yday_pt
+        assert ov_yday["window_kpi_ledger"]["total_csv_spend_usd"] >= 27.66
+        assert ov_yday["admin_14d_board"]["start_date_pt"] == yday_pt
+        ov_today = admin.get("/api/admin/overview-charts?range_key=today_pt").json()
+        assert ov_today["range_key"] == "today_pt"
+        assert ov_today["start_date_pt"] == today_pt and ov_today["end_date_pt"] == today_pt
+
+        # Follow-up turn in an existing Review Hub session MUST auto-refresh live DB (including newly uploaded today_pt CSV!)
+        r_s0 = gh.post(
+            "/api/review/sessions",
+            json={"site_ids": ["s0008"], "days": 7, "question": "先看下昨天的数据", "mode": "fast"},
+        )
+        assert r_s0.status_code == 200, r_s0.text
+        sess0 = r_s0.json()["session"]
+        assert float((sess0["mounted_context"].get("today_pt_summary") or {}).get("total_spend_usd") or 0.0) == 0.0
+
+        # Now upload a fresh today_pt intraday snapshot and follow up in the SAME session!
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                is_unregistered_wild, reporting_tz, settlement_date_pt, campaign_name_raw, base_series_name,
+                ad_id, ad_name, country_code, delivery_status, budget_type, daily_budget_usd,
+                spend_usd, impressions, link_clicks, landing_page_views, adds_to_cart, checkouts_initiated,
+                fb_purchases, report_start_date, report_end_date, imported_at
+            ) VALUES (
+                'b_t20_today', 'DAILY_CANONICAL', 'ACC_s0008_ST20', 's0008', 'u_gh', 's0008_C0922',
+                0, 'America/Los_Angeles', ?, 'GH_US_ABO_C0922', 'GH_US_ABO_C0922',
+                'ad_st20_922', 'GH_US_ABO_C0922', 'US', 'ACTIVE', 'ABO', 40.0,
+                10.00, 67, 1, 1, 0, 0, 0, ?, ?, ?
+            )
+            """,
+            (today_pt, today_pt, today_pt, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        )
+        con.commit()
+        r_s1 = gh.post(
+            f"/api/review/sessions/{sess0['session_id']}/message",
+            json={"question": "我刚刚传了今日盘中表，C0922 今天 CPC 怎么 $10 了？", "mode": "fast"},
+        )
+        assert r_s1.status_code == 200, r_s1.text
+        sess1 = r_s1.json()["session"]
+        assert float((sess1["mounted_context"].get("today_pt_summary") or {}).get("total_spend_usd") or 0.0) == 10.0
+        t_ads = sess1["mounted_context"].get("today_pt_ads") or []
+        assert any(a["global_cr_id"] == "s0008_C0922" and a["spend_usd"] == 10.0 and a["cpc_usd"] == 10.0 for a in t_ads)
+        brief_today = _render_clean_chinese_executive_brief(sess1["mounted_context"], "BUYER")
+        assert f"今日盘中({today_pt})" in brief_today
+        assert "单次点击CPC:$10.00" in brief_today
+
+
+def test_21_horse_race_original_download_and_team_winner_ref_rbac(bridge_env):
+    """Verify Option B original image download & sanitized cross-site colleague winner reference pool with strict RBAC:
+    1. Own-site BUYER & ADMIN can download full original image via `/api/media/creative/{id}?download=1`.
+    2. BUYER sees colleague's proven winner in `tab_team_winners_ref` (while `tab2_global_top10 == []`) with ZERO financial/domain fields,
+       and can preview + download via `/api/media/team-winner/{id}?download=1`.
+    3. BUYER gets 403 on colleague's non-winner/draft creative via `/api/media/team-winner/{id}` AND 403 on `/api/media/creative/{colleague_id}`.
+    4. TECH role gets 403 on both creative & team-winner media endpoints.
+    """
+    from datetime import date, datetime, timedelta, timezone
+    from app.db.schema import connect_db
+    from app.utils.tz_clock import today_pt_str
+
+    app, _ = bridge_env
+    admin = _login(app, "admin", "peptides888")
+    gh = _login(app, "GH", "buyer123")      # s0008
+    mg = _login(app, "MG", "buyer123")      # s0010
+    tech = _login(app, "tech", "tech888")
+
+    # Write two real PNG files under app uploads_dir so FileResponse serves exact original bytes
+    uploads_s0008 = app.state.settings.uploads_dir / "s0008"
+    uploads_s0008.mkdir(parents=True, exist_ok=True)
+    win_bytes = b"\x89PNG\r\n\x1a\nWIN_ORIG_BYTES_930"
+    draft_bytes = b"\x89PNG\r\n\x1a\nDRAFT_SECRET_931"
+    win_file = uploads_s0008 / "c930_win.png"
+    draft_file = uploads_s0008 / "c931_draft.png"
+    win_file.write_bytes(win_bytes)
+    draft_file.write_bytes(draft_bytes)
+    rel_win = str(win_file.relative_to(app.state.settings.root_dir))
+    rel_draft = str(draft_file.relative_to(app.state.settings.root_dir))
+
+    today_pt = today_pt_str()
+    yday_pt = (date.fromisoformat(today_pt) - timedelta(days=1)).isoformat()
+    created_72h = (datetime.now(timezone.utc) - timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with connect_db(app.state.settings.db_path) as con:
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ad_accounts_ledger (
+                ad_account_id, site_id, vendor_code, owner_entity_name, topup_fee_rate,
+                account_timezone, account_status, updated_at
+            ) VALUES ('ACC_s0008_DL21', 's0008', 'MANUAL', 'AccDL21', 0.05, 'UTC-8', 'ACTIVE', ?)
+            """,
+            (created_72h,),
+        )
+        con.execute(
+            """
+            INSERT INTO creatives_vault (
+                global_cr_id, site_id, created_by_user_id, store_cr_code, target_country,
+                media_type, file_path, file_md5, primary_text, headline_text, hook_tag, format_tag,
+                selling_point_tag, lang_tag, post_format, landing_type, landing_value,
+                lifecycle_state, created_at
+            ) VALUES
+            ('s0008_C0930', 's0008', 'u_gh', 'C0930', 'US', 'STATIC_IMAGE', ?, 'md5_c930',
+             'Winning copy skeleton 930', 'Batch COA 99%', 'LAB_COA', 'SINGLE_IMG', 'PURITY', 'EN',
+             'LINK_CARD', 'PRODUCT', 'rt40', 'TESTING_ABO', ?),
+            ('s0008_C0931', 's0008', 'u_gh', 'C0931', 'US', 'STATIC_IMAGE', ?, 'md5_c931',
+             'Private draft copy 931', 'Draft', 'LAB_COA', 'SINGLE_IMG', 'PURITY', 'EN',
+             'LINK_CARD', 'PRODUCT', 'rt40', 'DRAFT', ?)
+            """,
+            (rel_win, created_72h, rel_draft, created_72h),
+        )
+        con.execute(
+            """
+            INSERT INTO ad_insights_snapshots (
+                batch_id, snapshot_kind, ad_account_id, site_id, user_id_at_time, global_cr_id,
+                reporting_tz, settlement_date_pt, imported_at, report_start_date, report_end_date,
+                campaign_name_raw, base_series_name, ad_id, ad_name, country_code, delivery_status,
+                spend_usd, impressions, link_clicks, landing_page_views, adds_to_cart, checkouts_initiated, fb_purchases
+            ) VALUES (
+                'b_dl21', 'DAILY_CANONICAL', 'ACC_s0008_DL21', 's0008', 'u_gh', 's0008_C0930',
+                'UTC-8', ?, ?, ?, ?, 'CampDL21', 'CampDL21', 'ad_dl21_930', 'GH_US_ABO_C0930', 'US', 'ACTIVE',
+                60.0, 2000, 70, 64, 12, 5, 2
+            )
+            """,
+            (yday_pt, created_72h, yday_pt, yday_pt),
+        )
+        con.execute(
+            """
+            INSERT INTO unified_orders (
+                order_id, order_source, site_id, user_id_at_time, attributed_cr_id, attribution_method,
+                customer_hash, country_code, is_internal_test, payment_status, items_json,
+                subtotal_usd, discount_usd, shipping_paid_usd, gross_paid_usd, snapshot_fx_rate,
+                cogs_100box_usd, shipping_cost_usd, acct_net_profit_usd, cash_net_profit_usd,
+                settlement_date_pt, created_at_gmt
+            ) VALUES (
+                'ORD_DL21_1', 'STORE_1ST', 's0008', 'u_gh', 's0008_C0930', 'EXACT_PROBE',
+                'cust_dl21_1', 'US', 0, 'PAID', '[]',
+                295.0, 0.0, 0.0, 295.0, 7.2, 40.0, 15.0, 210.0, 210.0, ?, ?
+            )
+            """,
+            (yday_pt, created_72h),
+        )
+        con.commit()
+
+    # 1. Own-site BUYER & ADMIN download original bytes via /api/media/creative/{id}?download=1
+    r_own = gh.get("/api/media/creative/s0008_C0930?download=1")
+    assert r_own.status_code == 200 and r_own.content == win_bytes
+    assert "attachment" in (r_own.headers.get("content-disposition") or "").lower()
+    assert r_own.headers.get("x-content-type-options") == "nosniff"
+    r_adm = admin.get("/api/media/creative/s0008_C0930?download=1")
+    assert r_adm.status_code == 200 and r_adm.content == win_bytes
+
+    # 2. Cross-site BUYER (MG/s0010) sees s0008_C0930 in sanitized `tab_team_winners_ref` (and NOT in `tab2_global_top10`)
+    war_mg = mg.get("/api/horse-race/war-room").json()
+    assert war_mg["tab2_global_top10"] == []
+    refs = war_mg["tab_team_winners_ref"]
+    ref_930 = next((x for x in refs if x["global_cr_id"] == "s0008_C0930"), None)
+    assert ref_930 is not None, refs
+    assert ref_930["proof_tier"] == "PAID_PROVEN"
+    assert ref_930["primary_text"] == "Winning copy skeleton 930"
+    for forbidden in ("spend_usd", "paid_revenue_usd", "paid_orders_cnt", "realized_cpa_usd", "site_display_name", "creator_name", "tracking_url", "ad_account_id"):
+        assert forbidden not in ref_930, f"Leaked field {forbidden} in team winner ref!"
+    assert not any(x["global_cr_id"] == "s0008_C0931" for x in refs)
+
+    # 3. Cross-site BUYER can preview & download verified colleague winner via `/api/media/team-winner/{id}`
+    r_tw = mg.get("/api/media/team-winner/s0008_C0930?download=1")
+    assert r_tw.status_code == 200 and r_tw.content == win_bytes
+    assert "attachment" in (r_tw.headers.get("content-disposition") or "").lower()
+    assert "s0008" not in (r_tw.headers.get("content-disposition") or "").lower()
+
+    # 4. Strict RBAC: cross-site BUYER gets 403 on colleague's DRAFT/non-winner AND 403 on raw `/api/media/creative/{colleague}`
+    assert mg.get("/api/media/team-winner/s0008_C0931?download=1").status_code == 403
+    assert mg.get("/api/media/creative/s0008_C0930?download=1").status_code == 403
+
+    # 5. TECH role remains 403 blocked on both endpoints
+    assert tech.get("/api/media/creative/s0008_C0930?download=1").status_code == 403
+    assert tech.get("/api/media/team-winner/s0008_C0930?download=1").status_code == 403
+
+
+
 
 

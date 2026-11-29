@@ -1367,7 +1367,7 @@ def _ensure_catalog_creative_row(
                 selling_point_tag = CASE WHEN ? = 1 AND ? != '' THEN ? ELSE selling_point_tag END,
                 lang_tag = CASE WHEN ? = 1 AND ? != '' THEN ? ELSE lang_tag END,
                 landing_type = CASE WHEN ? = 1 AND ? != '' THEN ? ELSE landing_type END,
-                landing_value = CASE WHEN ? = 1 THEN ? ELSE landing_value END,
+                landing_value = CASE WHEN ? = 1 AND ? != '' THEN ? ELSE landing_value END,
                 lp_ver = COALESCE(NULLIF(?, ''), lp_ver),
                 thumb_url = COALESCE(NULLIF(?, ''), thumb_url),
                 tracking_url = COALESCE(NULLIF(tracking_url, ''), NULLIF(?, '')),
@@ -1382,7 +1382,7 @@ def _ensure_catalog_creative_row(
                 1 if is_catalog_stub else 0, raw_angle, angle_t,
                 1 if is_catalog_stub else 0, raw_lang, lang_t,
                 1 if is_catalog_stub else 0, lp_url, landing_type,
-                1 if is_catalog_stub else 0, landing_value,
+                1 if is_catalog_stub else 0, lp_url, landing_value,
                 lp_ver,
                 thumb_url,
                 track_url,
@@ -1453,14 +1453,8 @@ def backfill_wp_catalog_hashes_and_hd_media(
     """Download full-resolution WP catalog images, compute real MD5 + pHash, and deduplicate exact zero-traffic twins."""
     import httpx
 
-    con.executescript(
-        """
-        DROP INDEX IF EXISTS ux_cv_site_md5_landing;
-        CREATE UNIQUE INDEX IF NOT EXISTS ux_cv_site_md5_landing
-        ON creatives_vault(site_id, file_md5, landing_type, landing_value)
-        WHERE lifecycle_state NOT IN ('DRAFT', 'HARD_BLOCKED', 'ARCHIVED_DUP', 'LEGACY_ARCHIVED');
-        """
-    )
+    # Unique index `ux_cv_site_md5_landing` is owned by `app/db/schema.py:init_schema`;
+    # never execute live `DROP/CREATE INDEX` DDL inside a 30s WP bridge sync!
 
     where_sql = "WHERE (file_md5 LIKE 'wp_catalog_%' OR image_phash IS NULL) AND COALESCE(thumb_url, '') LIKE 'http%'"
     params: list[Any] = []
@@ -1556,7 +1550,7 @@ def backfill_wp_catalog_hashes_and_hd_media(
                     + float(cr_clash["st_sp"] or 0.0)
                     + (float(c_sp_row["s"] or 0.0) if c_sp_row else 0.0)
                 )
-                if my_activity > c_act and c_act <= 0.0:
+                if my_activity > c_act:
                     con.execute("UPDATE creatives_vault SET lifecycle_state = 'ARCHIVED_DUP' WHERE global_cr_id = ?", (c_gid,))
                     deduped += 1
                 else:
@@ -3017,7 +3011,7 @@ def ingest_store_export_bytes(
             p_status = "UNPAID_CHECKOUT"
         gross_cents_raw = _pick(r, "gross_cents", "total_cents", "sales_cents")
         gross = round(parse_float(gross_cents_raw, default=0.0) / 100.0, 2) if gross_cents_raw else parse_float(_pick(r, "gross_paid_usd", "order total", "total", "实付金额", "订单总额"), default=0.0)
-        sku_raw = _pick(r, "sku", "sku_code", "item_sku", "商品编码") or "RT40"
+        sku_raw = _pick(r, "sku", "sku_code", "item_sku", "商品编码").strip()
         qty_raw = max(1, int(parse_float(_pick(r, "qty", "quantity", "数量"), default=1.0)))
         cr_val = _pick(r, "cr", "store_cr_code", "meta_cr", "cr_code", "attributed_cr_code")
         landing_u = _pick(r, "landing_url", "landing_page", "source_url", "来源链接")
@@ -3038,7 +3032,7 @@ def ingest_store_export_bytes(
                 "landing_url": landing_u or None,
                 "utm_content": _pick(r, "utm_content", "ad_id") or None,
                 "note": _pick(r, "note", "customer_note", "备注") or None,
-                "items": [{"sku": sku_raw.upper(), "qty": qty_raw, "price": gross / max(1, qty_raw)}],
+                "items": [{"sku": sku_raw.upper() if sku_raw else "UNKNOWN_SKU", "qty": qty_raw, "price": gross / max(1, qty_raw)}],
                 "created_at_gmt": _pick(r, "created_at_gmt", "order date", "date", "下单时间") or utc_now_iso(),
             }
         )
