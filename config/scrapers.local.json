@@ -1,0 +1,116 @@
+{
+  "default_provider": "scrapecreators",
+  "auto_fallback": false,
+  "media_proxy_url": "http://127.0.0.1:8800",
+  "providers": {
+    "scrapecreators": {
+      "enabled": true,
+      "api_key": "AIAXWVWDesV3Ux2l71L8AgB2shA2",
+      "base_url": "https://api.scrapecreators.com/v1/facebook/adLibrary/search/ads"
+    },
+    "searchapi": {
+      "enabled": false,
+      "api_key": "sev9qxj4mCif7FKwBP1sfRPN",
+      "base_url": "https://www.searchapi.io/api/v1/search",
+      "engine": "meta_ad_library"
+    },
+    "apify": {
+      "enabled": false,
+      "api_token": "",
+      "actor_id": "apify/facebook-ads-scraper",
+      "base_url": "https://api.apify.com/v2"
+    }
+  },
+  "collection_plan": {
+    "schedule_enabled": false,
+    "interval_hours": 12,
+    "countries": [
+      "ALL"
+    ],
+    "active_status": "active",
+    "media_type": "all",
+    "max_ads_per_keyword": 80,
+    "min_running_days": 3,
+    "phash_dedup_threshold": 0.9,
+    "ai_auto_tag": true,
+    "watch_keywords": [
+      "Peptides",
+      "Peptide Vials",
+      "Peptide distributor",
+      "Peptide Factory"
+    ],
+    "exclude_noise_keywords": [
+      "neck cream",
+      "neck creams",
+      "eye cream",
+      "face cream",
+      "anti-aging cream",
+      "bee venom",
+      "menopause",
+      "wrinkle",
+      "skin diary",
+      "lip peptide",
+      "lip treatment",
+      "lip gloss",
+      "face serum",
+      "peptide serum",
+      "peptide cream",
+      "moisturizer",
+      "lotion",
+      "cleanser",
+      "shampoo",
+      "skincare",
+      "for your dog",
+      "dog's",
+      "holistic vet",
+      "shophealthypetz",
+      "kushibeauty",
+      "trynavaro",
+      "bone broth",
+      "gummies",
+      "collagen powder",
+      "hair growth",
+      "lash",
+      "alibaba.com",
+      "aliexpress.com",
+      "hair lotion",
+      "hair care",
+      "mascara",
+      "toothpaste",
+      "perfume",
+      "pepticool",
+      "protocolcase",
+      "protocol case",
+      "vial case",
+      "vial holder",
+      "peptide case",
+      "storage case",
+      "insulin cooler",
+      "peptide cooler",
+      "travel cooler",
+      "cooler bag",
+      "ice brick",
+      "botulinum",
+      "botox",
+      "nabota",
+      "dermal filler",
+      "hyaluronic filler"
+    ],
+    "positive_anchor_terms": [
+      "vial",
+      "vials",
+      "lyophilized",
+      "hplc",
+      "janoshik",
+      "99% purity",
+      "freeze-dried",
+      "bacteriostatic",
+      "coa"
+    ],
+    "watch_page_ids_or_urls": []
+  },
+  "tech_account": {
+    "username": "tech",
+    "password": "tech888"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "spend_webhook": {
+    "enabled": true,
+    "endpoint_url": "https://vialcoveresearch.com/index.php?rest_route=/ad-asset-brain/v1/webhook/spend",
+    "ping_url": "https://vialcoveresearch.com/index.php?rest_route=/ad-asset-brain/v1/webhook/ping",
+    "token": "aab_whk_86969dbb0f346132ccc9cabf3fe491b29523142a",
+    "enforce_hmac": false,
+    "skip_zero_spend": true,
+    "source_name": "ad_brain_local",
+    "timeout_sec": 12,
+    "max_retries": 2,
+    "site_code_map": {
+      "s0011": "s0001"
+    },
+    "updated_at": "2026-11-26T18:26:30Z"
+  },
+  "updated_at": "2026-11-26T18:26:30Z"
+}

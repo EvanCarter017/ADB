@@ -2805,6 +2805,62 @@ def test_21_horse_race_original_download_and_team_winner_ref_rbac(bridge_env):
     assert tech.get("/api/media/team-winner/s0008_C0930?download=1").status_code == 403
 
 
+def test_reclaim_and_ignore_prune_unreg_visitors_clears_alert_immediately(bridge_env):
+    """Relinking or ignoring the last unregistered ad must immediately deduct its `unreg_visitors` so the banner clears before next WP sync."""
+    from app.engines.horse_race_engine import load_site_bridge_alerts
+    from app.ingestors.store_sync import enrich_site_bridge_alerts, ignore_unreg_ad
+    from app.integrations.store_link_api import StoreLinkAPIClient
+
+    app, _ = bridge_env
+    con = connect_db(app.state.settings.db_path)
+    try:
+        raw_alerts = {
+            "unregistered_ads": [
+                {"ad_id": "120256648052750285", "ad_name": "120256648052750285", "clicks": 0, "visitors": 5}
+            ],
+            "missing_param_ads": [],
+            "unreg_visitors": 5,
+            "untagged_visitors": 0,
+            "total_fb_visitors": 89,
+            "untagged_share_pct": 0.0,
+            "untagged_alert": False,
+        }
+        enriched_init = enrich_site_bridge_alerts(con, "s0010", raw_alerts)
+        assert enriched_init["actionable_unreg_ads_count"] == 1
+        assert enriched_init["has_actionable_alert"] is True
+        con.execute(
+            "UPDATE sites SET bridge_alerts_json = ? WHERE site_id = 's0010'",
+            (json.dumps(enriched_init, ensure_ascii=False),),
+        )
+        con.commit()
+
+        # Case 1: Relink prune clears both unregistered_ads and unreg_visitors immediately
+        client = StoreLinkAPIClient(app.state.settings, con)
+        client._prune_relinked_ads_from_site_alerts("s0010", {"120256648052750285"})
+        con.commit()
+
+        summary = load_site_bridge_alerts(con, ["s0010"])
+        assert summary["total_actionable_unreg_ads"] == 0
+        assert summary["has_actionable_alert"] is False
+        assert summary["by_site"]["s0010"]["unreg_visitors"] == 0
+
+        # Case 2: Ignoring the sole unregistered ad also clears unreg_visitors immediately and stays idempotent
+        con.execute(
+            "UPDATE sites SET bridge_alerts_json = ? WHERE site_id = 's0010'",
+            (json.dumps(enriched_init, ensure_ascii=False),),
+        )
+        con.commit()
+        ignore_unreg_ad(con, site_id="s0010", ad_id="120256648052750285", user_id="u_mg")
+
+        summary_after_ignore = load_site_bridge_alerts(con, ["s0010"])
+        assert summary_after_ignore["total_actionable_unreg_ads"] == 0
+        assert summary_after_ignore["has_actionable_alert"] is False
+        assert summary_after_ignore["by_site"]["s0010"]["unreg_visitors"] == 0
+    finally:
+        con.close()
+
+
+
 
 
 

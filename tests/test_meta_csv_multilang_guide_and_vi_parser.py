@@ -22,7 +22,7 @@ def test_vietnamese_meta_csv_header_parsing_and_inapp_exclusion(tmp_path: Path):
 
     # Exact real Meta Ads Manager Vietnamese header set (including In-App Purchases trap column)
     vi_csv = (
-        '"Lượt bắt đầu báo cáo","Lượt kết thúc báo cáo","Tên quảng cáo","ID quảng cáo","Phân phối quảng cáo",'
+        '"Lượt bắt đầu báo cáo","Lượt kết thúc báo cáo","Tên quảng cáo","Mã quảng cáo","Phân phối quảng cáo",'
         '"Kết quả","Chỉ báo kết quả","Chi phí trên mỗi kết quả","Ngân sách nhóm quảng cáo","Loại ngân sách nhóm quảng cáo",'
         '"Số tiền đã chi tiêu (USD)","Lượt hiển thị","Người tiếp cận","Kết thúc","Lượt chỉnh sửa quan trọng gần đây nhất",'
         '"Xếp thứ tự chất lượng","Xếp thứ tự tỷ lệ chuyển đổi","Tên nhóm quảng cáo","Tên chiến dịch","ID nhóm quảng cáo",'
@@ -107,7 +107,8 @@ def test_multilang_csv_fields_guide_button_and_modal_contract():
         "Lượt xem trang đích",
         "Lượt bắt đầu thanh toán",
         "Lượt mua trên trang web",
-        "ID quảng cáo",
+        "Mã quảng cáo",
+        "Lượt phát video trong tối thiểu 3 giây",
         "Phân phối quảng cáo",
     ):
         assert token in app_js, f"Missing expected guide token: {token}"

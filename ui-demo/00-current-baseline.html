@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>00 · 当前原版 UI · 广告投放工作台 Ad Brain</title>
+  <link rel="stylesheet" href="./baseline.css">
+</head>
+<body>
+
+  <!-- Login View -->
+  <div id="login-view" class="login-shell">
+    <form id="login-form" class="login-card">
+      <div class="login-logo">
+        <div class="login-badge" translate="no">AB</div>
+        <div>
+          <div class="login-brand-title">广告投放工作台 <span class="pill-tag" translate="no">V4</span></div>
+          <div class="small muted">每天下午 4 点导表 → 领图生链 → 照单建广告</div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="login-username">账号或投手短码</label>
+        <input id="login-username" name="username" class="input" type="text" placeholder="例如 admin / GH / MG…" autocomplete="username" spellcheck="false" required>
+      </div>
+      <div class="field">
+        <label for="login-password">密码</label>
+        <input id="login-password" name="password" class="input" type="password" placeholder="输入密码…" autocomplete="current-password" required>
+      </div>
+      <div id="login-error" class="banner-err is-hidden" role="alert"></div>
+      <button type="submit" class="lumi-btn lumi-btn--accent login-submit-btn">登录工作台</button>
+
+      <div class="recessed-box">
+        <div class="small muted">快捷填入（主管 <span class="mono" translate="no">peptides888</span> · 技术运维 <span class="mono" translate="no">tech888</span> · 投手 <span class="mono" translate="no">buyer123</span>）：</div>
+        <div id="quick-accounts" class="quick-accounts"></div>
+      </div>
+    </form>
+  </div>
+
+  <!-- Main Workspace -->
+  <div id="app-shell" class="is-hidden">
+    <header class="app-topbar">
+      <div class="brand-group">
+        <button type="button" id="btn-toggle-sidebar" class="sidebar-toggle-btn" title="折叠/展开左侧导航" aria-label="折叠或展开左侧导航">☰</button>
+        <div id="logo-sync-ring" class="logo-sync-ring" tabindex="0" role="button" aria-label="独立站数据每 30 秒自动抓取进度（点击可立即抓取）">
+          <svg class="logo-sync-svg" viewBox="0 0 36 36" aria-hidden="true">
+            <rect class="logo-sync-track" x="1.5" y="1.5" width="33" height="33" rx="9.5" ry="9.5" pathLength="100"></rect>
+            <rect id="logo-sync-progress" class="logo-sync-bar" x="1.5" y="1.5" width="33" height="33" rx="9.5" ry="9.5" pathLength="100"></rect>
+          </svg>
+          <div class="login-badge topbar-brand-badge" translate="no">AB</div>
+          <div id="logo-sync-pop" class="logo-sync-pop" role="tooltip"></div>
+        </div>
+        <div class="brand-title">广告投放工作台 <span class="pill-tag" translate="no">V4</span></div>
+        <span id="user-role-pill" class="pill-ok"></span>
+      </div>
+
+      <div class="topbar-telemetry">
+        <div id="dual-clock-pill" class="clock-capsule clock-tz-wrap" tabindex="0" aria-label="投放区多时区实时时钟与 16:00 固定日切倒计时">
+          <span class="clock-tz-dot" aria-hidden="true"></span>
+          <span id="clock-zones-inline" class="clock-zones-inline">
+            <span id="clock-bjt">北京 --:--</span>
+            <span class="sep" aria-hidden="true">|</span>
+            <span class="pt-strong" id="clock-pt">美西 --:--</span>
+          </span>
+          <span class="sep" aria-hidden="true">|</span>
+          <span id="clock-countdown" class="muted">距 16:00 日切</span>
+          <div id="clock-tz-pop" class="clock-tz-pop" role="tooltip"></div>
+        </div>
+
+        <button type="button" id="topbar-intraday-pill" class="cmd-intraday-pill is-hidden" title="盘中吸血鬼止损与站点异常状态"></button>
+      </div>
+
+      <div class="topbar-right">
+        <select id="admin-preview-select" class="input topbar-preview-select is-hidden" aria-label="切换预览投手视角" title="主管可随时切换预览任意投手个人看板">
+          <option value="">切换预览投手视角…</option>
+        </select>
+
+        <button type="button" id="btn-sync-site-truth" class="lumi-btn lumi-btn--tonal lumi-btn--small is-hidden" title="立即刷新店铺最新访客与成交订单">🔄 刷新网站订单</button>
+        <button type="button" id="btn-toggle-theme" class="lumi-btn lumi-btn--small theme-toggle-btn" title="切换暗曜石 / 日间高对比主题" aria-label="切换明暗主题">☀️ 日间</button>
+        <button type="button" id="btn-open-onboarding" class="lumi-btn lumi-btn--tonal lumi-btn--small">操作指南</button>
+        <button type="button" id="btn-logout" class="lumi-btn lumi-btn--small">退出</button>
+      </div>
+    </header>
+
+    <div id="app-body" class="app-body">
+      <aside id="app-sidebar" class="app-sidebar" aria-label="主导航">
+        <div id="nav-tabs" class="nav-tabs" role="tablist"></div>
+        <div class="sidebar-footer is-hidden">
+          <div id="anchor-hint-bar" class="small muted"></div>
+        </div>
+      </aside>
+
+      <main id="app-main" class="app-main" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Global Right-Slide Onboarding Manual Drawer -->
+  <div id="onboarding-drawer" class="drawer-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="onboarding-drawer-title">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <div id="onboarding-drawer-title" class="section-title">📖 新手零基础操作手册（3 分钟上手）</div>
+          <div class="small muted">点击每一步下方按钮可直接跳去对应功能页</div>
+        </div>
+        <button type="button" id="btn-close-onboarding" class="lumi-btn lumi-btn--small" aria-label="关闭操作手册抽屉">关闭</button>
+      </div>
+      <div id="onboarding-drawer-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <!-- Reusable Modal (Creative Preview / SKU Remix Confirmation / SKU Sheet Column Mapping / Budget Cap) -->
+  <div id="global-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="row-between">
+        <div id="modal-title" class="section-title"></div>
+        <button type="button" id="btn-close-modal" class="lumi-btn lumi-btn--small" aria-label="关闭弹窗">关闭</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Unified Floating Glassmorphic Chart Tooltip -->
+  <div id="chart-tooltip" class="chart-tooltip-glass is-hidden" role="tooltip" aria-hidden="true"></div>
+
+  <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
+  <script>
+    window.DEMO_SKIN_ID = "00";
+    window.DEMO_FORCE_THEME = "dark";
+  </script>
+  <script src="./snapshot-data.js"></script>
+  <script src="./offline-runtime.js"></script>
+  <script src="../app/static/app.js"></script>
+</body>
+</html>

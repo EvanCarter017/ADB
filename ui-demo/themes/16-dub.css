@@ -1,0 +1,46 @@
+/* 16 · Dub.co Hardware SaaS (dub.co) — Finalized 3D Hardware Keycap UI (Left Sidebar) */
+:root, :root[data-theme="light"], :root[data-theme="dark"] {
+  color-scheme: light;
+  --bg-canvas: #E2E6EE;
+  --bg-panel: #FFFFFF;
+  --bg-elevated: #F8FAFC;
+  --bg-hover: #EEF2F7;
+  --bg-inset: #E8ECF4;
+  --bg-topbar: rgba(255, 255, 255, 0.92);
+  --border-hairline: #C4CDD9;
+  --border-strong: #94A3B8;
+  --border-subtle: #D5DCE6;
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #5B6B82;
+  --text-faint: #8796AB;
+  --signal-brand: #2563EB;
+  --signal-brand-solid: #111827;
+  --signal-brand-hover: #1F2937;
+  --signal-ok: #059669;
+  --signal-warn: #D97706;
+  --signal-err: #E11D48;
+  --tint-brand: #DBEAFE;
+  --tint-brand-border: #93C5FD;
+  --r-l: 14px; --r-m: 11px; --r-s: 8px;
+}
+body {
+  background-color: #E2E6EE;
+  background-image: linear-gradient(to right, rgba(15,23,42,0.045) 1px, transparent 1px),
+                    linear-gradient(to bottom, rgba(15,23,42,0.045) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+.stage-box, .kpi-tile-adtech {
+  border-bottom: 3px solid #94A3B8;
+}
+.kpi-tile-adtech { border-top: 1px solid #C4CDD9; }
+.app-sidebar {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
+  border-right: 1px solid #C4CDD9;
+  box-shadow: 4px 0 16px rgba(15, 23, 42, 0.045);
+}
+.lumi-btn--accent, .nav-tab.is-active {
+  background: linear-gradient(180deg, #1F2937 0%, #0B0F19 100%) !important;
+  color: #FFFFFF !important;
+  border-bottom: 3px solid #000000 !important;
+}

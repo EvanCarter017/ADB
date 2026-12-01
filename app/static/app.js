@@ -1162,18 +1162,13 @@
     }
   }
 
-  // ---- Theme Controller (Default Obsidian Dark + Persisted Daylight Toggle) ----
-  function applyTheme(theme) {
-    const next = theme === "light" ? "light" : "dark";
+  // ---- Theme Controller (Locked 16 · Dub Hardware Light Mode) ----
+  function applyTheme() {
+    const next = "light";
     document.documentElement.setAttribute("data-theme", next);
     const meta = document.getElementById("meta-theme-color");
-    if (meta) meta.setAttribute("content", next === "light" ? "#F2F5FA" : "#080C14");
+    if (meta) meta.setAttribute("content", "#E2E6EE");
     try { localStorage.setItem("adbrain_theme", next); } catch (_) {}
-    const btn = document.getElementById("btn-toggle-theme");
-    if (btn) {
-      btn.textContent = next === "dark" ? "☀️ 日间" : "🌙 暗曜石";
-      btn.setAttribute("aria-label", next === "dark" ? "切换到日间高对比模式" : "切换到暗曜石模式");
-    }
   }
 
   // ---- Unified Floating Glassmorphic Chart Tooltip & Interactive SVG Helpers ----
@@ -1606,6 +1601,13 @@
           vi: ["Tên quảng cáo"],
         },
         {
+          meaning: "广告编号 (Ad ID)",
+          note: "必填：防同名广告/副本冲突，保证同日覆盖去重与精确归因（越南语后台请搜 Mã quảng cáo）",
+          zh: ["广告编号"],
+          en: ["Ad ID"],
+          vi: ["Mã quảng cáo"],
+        },
+        {
           meaning: "已花费金额",
           note: "核算单图真实花费、CPA 与 ROI 的必备字段",
           zh: ["已花费金额"],
@@ -1648,13 +1650,6 @@
       badge_cls: "pill-warn",
       badge_txt: "强推",
       items: [
-        {
-          meaning: "广告编号 (Ad ID)",
-          note: "防同名广告/副本冲突，保证同日覆盖去重与精确归因",
-          zh: ["广告编号"],
-          en: ["Ad ID"],
-          vi: ["ID quảng cáo"],
-        },
         {
           meaning: "广告组名称 & 广告组编号",
           note: "区分测图组/扩量组与单组结构诊断",
@@ -1702,7 +1697,7 @@
           note: "与独立站实付金额核对 Meta ROAS 与 CAPI 回传偏差",
           zh: ["购物转化价值"],
           en: ["Purchases conversion value"],
-          vi: ["Giá trị chuyển đổi của lượt mua"],
+          vi: ["Giá trị chuyển đổi của lượt mua trên web"],
         },
       ],
     },
@@ -1759,7 +1754,7 @@
           note: "视频素材用于自动计算前 3 秒 Hook 完播率",
           zh: ["3秒视频播放次数"],
           en: ["3-second video plays"],
-          vi: ["Lượt phát video trong 3 giây"],
+          vi: ["Lượt phát video trong tối thiểu 3 giây"],
         },
       ],
     },
@@ -2931,17 +2926,42 @@
     hideChartTooltip();
     const roi = c.dual_roi_ledger || {};
 
-    // Chart 1 SVG: Daily Spend vs Revenue (niceTicks + Area Gradient + Interactive Crosshair + Glass Tooltip)
+    const smoothSvgPath = coords => {
+      if (!coords.length) return "";
+      if (coords.length === 1) return `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+      let d = `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+      for (let i = 0; i < coords.length - 1; i++) {
+        const [x0, y0] = coords[i];
+        const [x1, y1] = coords[i + 1];
+        const cx = ((x0 + x1) / 2).toFixed(1);
+        d += ` C ${cx} ${y0.toFixed(1)}, ${cx} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+      }
+      return d;
+    };
+
+    // Chart 1 SVG: Dub/Kargul Capped Pastel Revenue Bars (Lit Peak Badge) + Smooth Spend Curve
     const pts = c.chart1_daily_trend || [];
+    const totalRev1 = pts.reduce((a, p) => a + Number(p.revenue_usd || 0), 0);
+    const totalSp1 = pts.reduce((a, p) => a + Number(p.spend_usd || 0), 0);
+    const avgRev1 = pts.length ? Math.round(totalRev1 / pts.length) : 0;
+    const merPct1 = totalRev1 > 0 ? ((totalSp1 / totalRev1) * 100).toFixed(1) : null;
+    let peakIdx1 = 0;
+    pts.forEach((p, i) => {
+      if (Number(p.revenue_usd || 0) > Number(pts[peakIdx1]?.revenue_usd || 0)) peakIdx1 = i;
+    });
+    const peakPt1 = pts[peakIdx1] || null;
+    const hasPeakRev1 = Boolean(peakPt1 && Number(peakPt1.revenue_usd || 0) > 0);
+
     const rawMax1 = Math.max(100, ...pts.map(p => Math.max(Number(p.spend_usd || 0), Number(p.revenue_usd || 0))));
     const yScale1 = niceTicks(rawMax1, 4);
     const maxVal = yScale1.max;
-    const w1 = 640, h1 = 210, padL = 50, padR = 16, padT = 16, padB = 30;
+    const w1 = 650, h1 = 256, padL = 50, padR = 18, padT = 28, padB = 30;
     const plotW1 = w1 - padL - padR;
     const plotH1 = h1 - padT - padB;
-    const stepX = pts.length > 1 ? plotW1 / (pts.length - 1) : 0;
-    const xMap1 = i => (pts.length > 1 ? padL + i * stepX : padL + plotW1 / 2);
+    const colStep1 = pts.length ? (plotW1 / pts.length) : plotW1;
+    const xMap1 = i => padL + colStep1 * (i + 0.5);
     const yMap1 = v => padT + plotH1 * (1 - Math.max(0, Number(v || 0)) / maxVal);
+    const baseY1 = yMap1(0);
 
     const grid1 = yScale1.ticks.map(tk => {
       const y = yMap1(tk).toFixed(1);
@@ -2951,47 +2971,56 @@
       `;
     }).join("");
 
-    const revCoords = pts.map((p, i) => [xMap1(i), yMap1(p.revenue_usd)]);
-    const spCoords = pts.map((p, i) => [xMap1(i), yMap1(p.spend_usd)]);
-    const revLine = revCoords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-    const revArea = revCoords.length
-      ? `${revCoords[0][0].toFixed(1)},${(h1 - padB).toFixed(1)} ${revLine} ${revCoords[revCoords.length - 1][0].toFixed(1)},${(h1 - padB).toFixed(1)}`
-      : "";
-    const spLine = spCoords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const barW1 = Math.max(7, Math.min(26, colStep1 * 0.62));
+    const revBars1 = pts.map((p, i) => {
+      const revVal = Number(p.revenue_usd || 0);
+      if (revVal <= 0) return "";
+      const cx = xMap1(i);
+      const ry = yMap1(revVal);
+      const rh = Math.max(4, baseY1 - ry);
+      const isPeak = hasPeakRev1 && i === peakIdx1;
+      const fillOp = isPeak ? "0.94" : "0.24";
+      const badgeX = Math.max(padL + 38, Math.min(w1 - padR - 38, cx));
+      const badgeY = Math.max(20, ry - 7);
+      const badge = isPeak
+        ? `<g transform="translate(${badgeX.toFixed(1)}, ${badgeY.toFixed(1)})"><rect x="-36" y="-16" width="72" height="16" rx="4" fill="#0F172A"/><text x="0" y="-4.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#F8FAFC" class="mono">峰值 ${esc(fmtCompactUsd(revVal))}</text></g>`
+        : "";
+      return `
+        <rect x="${(cx - barW1 / 2).toFixed(1)}" y="${ry.toFixed(1)}" width="${barW1.toFixed(1)}" height="${rh.toFixed(1)}" rx="4" fill="var(--signal-ok)" fill-opacity="${fillOp}"/>
+        <rect x="${(cx - barW1 / 2).toFixed(1)}" y="${ry.toFixed(1)}" width="${barW1.toFixed(1)}" height="3.5" rx="1.8" fill="var(--signal-ok)"/>
+        ${badge}
+      `;
+    }).join("");
 
-    const xTickMod = Math.max(1, Math.ceil(pts.length / 6));
+    const spCoords = pts.map((p, i) => [xMap1(i), yMap1(p.spend_usd)]);
+    const spSmoothD = smoothSvgPath(spCoords);
+    const spDots1 = pts.map((p, i) => {
+      const cx = xMap1(i).toFixed(1);
+      const sY = yMap1(p.spend_usd).toFixed(1);
+      return `<circle cx="${cx}" cy="${sY}" r="2.8" fill="var(--signal-brand)" stroke="var(--bg-panel)" stroke-width="1.5"/>`;
+    }).join("");
+
+    const xTickMod = Math.max(1, Math.ceil(pts.length / 7));
     const xTicks1 = pts.map((p, i) => (i === 0 || i === pts.length - 1 || i % xTickMod === 0)
       ? `<text x="${xMap1(i).toFixed(1)}" y="${h1 - 9}" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(p.label)}</text>`
       : "").join("");
 
-    const colW1 = pts.length > 1 ? stepX : plotW1;
     const hitCols1 = pts.map((p, i) => {
       const cx = xMap1(i);
-      const rx = Math.max(padL, cx - colW1 / 2);
-      const rw = Math.min(w1 - padR, cx + colW1 / 2) - rx;
+      const rx = padL + i * colStep1;
       const tipHtml = `
         <div class="chart-tip-head"><span>${esc(p.date_pt)} 美西 PT</span><span>ROI ${Number(p.net_roi || 0).toFixed(2)}x</span></div>
         <div class="chart-tip-row"><span class="chart-tip-k"><span class="chart-legend-swatch" style="background:var(--signal-ok);"></span>实际营收</span><span class="chart-tip-v">$${Number(p.revenue_usd || 0).toLocaleString()}</span></div>
         <div class="chart-tip-row"><span class="chart-tip-k"><span class="chart-legend-swatch" style="background:var(--signal-brand);"></span>广告花费</span><span class="chart-tip-v">$${Number(p.spend_usd || 0).toLocaleString()}</span></div>
       `;
-      return `<rect class="chart-hit-col" x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(8, rw).toFixed(1)}" height="${plotH1}" data-crosshair-id="adm-ch-1" data-crosshair-x="${cx.toFixed(1)}" data-chart-tip="${esc(tipHtml)}"/>`;
-    }).join("");
-
-    const dots1 = pts.map((p, i) => {
-      const cx = xMap1(i).toFixed(1);
-      const rY = yMap1(p.revenue_usd).toFixed(1);
-      const sY = yMap1(p.spend_usd).toFixed(1);
-      return `
-        <g class="chart-series" data-series="rev"><circle cx="${cx}" cy="${rY}" r="3" fill="var(--signal-ok)" stroke="var(--bg-panel)" stroke-width="1.5"/></g>
-        <g class="chart-series" data-series="spend"><circle cx="${cx}" cy="${sY}" r="2.8" fill="var(--signal-brand)" stroke="var(--bg-panel)" stroke-width="1.5"/></g>
-      `;
+      return `<rect class="chart-hit-col" x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(8, colStep1).toFixed(1)}" height="${plotH1}" data-crosshair-id="adm-ch-1" data-crosshair-x="${cx.toFixed(1)}" data-chart-tip="${esc(tipHtml)}"/>`;
     }).join("");
 
     // Sparkline values aligned to Chart 1 window
     const revSparkSvg = buildSparklineSvg(pts.map(p => p.revenue_usd), "var(--signal-ok)", "admSparkRev");
     const spendSparkSvg = buildSparklineSvg(pts.map(p => p.spend_usd), "var(--signal-brand)", "admSparkSpend");
 
-    // Chart 2: Site / Buyer Paid Orders & Blended CPA vs 预警线 (ordered by paid_orders desc)
+    // Chart 2: Clean Dub Hairline Bullet Table (Real Site CPA vs Breakeven Pin, click row to focus site)
     const sitesCpa = [...(c.chart2_site_cpa || [])].sort(
       (a, b) =>
         (Number(b.paid_orders || 0) - Number(a.paid_orders || 0)) ||
@@ -3002,13 +3031,13 @@
     const totalRev2 = sitesCpa.reduce((acc, s) => acc + Number(s.revenue_usd || 0), 0);
     const beVal2 = Number(c.breakeven_us_usd || 117);
     const rawMaxCpa = Math.max(
-      beVal2 * 1.35,
+      beVal2 * 1.4,
       ...sitesCpa.map(s => Math.max(Number(s.actual_cpa_usd || 0), Number(s.paid_orders || 0) === 0 ? Number(s.spend_usd || 0) : 0)),
-      140
+      165
     );
     const cpaScale = niceTicks(rawMaxCpa, 4);
     const maxCpa = Math.max(1, cpaScale.max);
-    const bePct2 = Math.max(4, Math.min(96, (beVal2 / maxCpa) * 100));
+    const bePct2 = Math.max(6, Math.min(94, (beVal2 / maxCpa) * 100));
     const formatCompactSiteLbl = rawLbl => {
       const s = String(rawLbl || "").trim();
       const mBuyer = s.match(/\(([^()]+)\)\s*$/);
@@ -3016,7 +3045,7 @@
       const base = s.replace(/\s*\([^()]*\)/g, "").replace(/\s*·\s*VialCove/i, "").trim();
       return { base: base || s, buyerTag };
     };
-    const chart2RowsHtml = sitesCpa.map(s => {
+    const chart2RowsHtml = sitesCpa.map((s, idx) => {
       const ord = Number(s.paid_orders || 0);
       const sp = Number(s.spend_usd || 0);
       const rev = Number(s.revenue_usd || 0);
@@ -3024,37 +3053,36 @@
       const isOver = ord > 0 && cpa != null && !s.beat_breakeven;
       const isOk = ord > 0 && cpa != null && s.beat_breakeven;
       const { base, buyerTag } = formatCompactSiteLbl(s.label);
+      const roiVal = s.roi != null ? Number(s.roi) : (sp > 0 ? rev / sp : null);
+      const isFocusedRow = Boolean(STATE.adminFocusedSiteId && STATE.adminFocusedSiteId === s.site_id);
 
       let fillPct = 0;
       let fillCls = "";
       if (ord > 0 && cpa != null) {
-        fillPct = Math.max(5, Math.min(100, (cpa / maxCpa) * 100));
-        fillCls = isOk ? "is-ok" : "is-err";
+        fillPct = Math.max(6, Math.min(98, (cpa / maxCpa) * 100));
+        fillCls = isOk ? "" : "is-over";
       } else if (ord > 0 && cpa == null) {
         fillPct = 28;
         fillCls = "is-pending";
       } else if (sp > 0) {
-        fillPct = Math.max(4, Math.min(100, (sp / maxCpa) * 100));
+        fillPct = Math.max(5, Math.min(98, (sp / maxCpa) * 100));
         fillCls = "is-burn";
       }
 
-      let mainRightTxt = "—";
-      let mainRightCls = "is-muted";
+      let rightMetricHtml = `<span class="muted">—</span>`;
       if (ord > 0 && cpa != null) {
-        mainRightTxt = `$${fmtUsd(cpa)} / 单`;
-        mainRightCls = isOk ? "is-ok" : "is-err";
+        rightMetricHtml = `<strong style="font-size:12px;color:${isOver ? "var(--signal-err)" : "var(--signal-ok)"};">$${cpa.toFixed(1)}</strong>`
+          + (roiVal != null ? `<span class="${isOver ? "pill-err" : "pill-ok"}" style="font-size:9.5px;padding:0 4px;margin-left:3px;">${roiVal.toFixed(1)}x</span>` : "");
       } else if (ord > 0 && cpa == null) {
-        mainRightTxt = "单均待传 CSV";
-        mainRightCls = "is-warn";
+        rightMetricHtml = `<span class="pill-warn" style="font-size:9.5px;padding:0 5px;">待传CSV</span>`;
       } else if (sp > 0) {
-        mainRightTxt = "暂未出单";
-        mainRightCls = "is-muted";
+        rightMetricHtml = `<span class="muted" style="font-size:11px;">暂未出单</span>`;
       }
-      const subRightTxt = ord > 0
-        ? `营收 $${fmtUsd(rev)} · 花 $${fmtUsd(sp)}`
-        : (sp > 0 ? `已花 $${fmtUsd(sp)}` : "花费 $0.00");
 
-      const roiVal = s.roi != null ? Number(s.roi) : (sp > 0 ? rev / sp : null);
+      const midSummaryHtml = ord > 0
+        ? `<strong>${ord}</strong>单 · ${esc(fmtCompactUsd(rev))}`
+        : (sp > 0 ? `0单 · 花${esc(fmtCompactUsd(sp))}` : `0单 · $0`);
+
       const tipHtml = `
         <div class="chart-tip-head"><span>${esc(s.label)}</span></div>
         <div class="chart-tip-row"><span class="chart-tip-k">实付成单</span><span class="chart-tip-v">${ord} 单</span></div>
@@ -3063,138 +3091,196 @@
         <div class="chart-tip-row"><span class="chart-tip-k">单均成本 / 预警线</span><span class="chart-tip-v">${cpa != null ? "$" + fmtUsd(cpa) : (ord > 0 ? "待传 CSV" : "暂无实付")} / $${fmtUsd(beVal2)}</span></div>
         ${roiVal != null ? `<div class="chart-tip-row"><span class="chart-tip-k">Gross ROI</span><span class="chart-tip-v">${roiVal.toFixed(2)}x</span></div>` : ""}
       `;
-      const rowCls = `c2-site-row${ord > 0 ? " has-orders" : ""}${isOver ? " is-over-cpa" : ""}`;
       return `
-        <div class="${rowCls}" data-chart-tip="${esc(tipHtml)}">
-          <div class="c2-site-name" title="${esc(s.label)}">${esc(base)}${buyerTag ? ` <span class="c2-site-code mono">(${esc(buyerTag)})</span>` : ""}</div>
-          <div style="text-align:center;"><span class="c2-orders-badge mono ${ord > 0 ? "has-orders" : ""}">${ord} 单</span></div>
-          <div class="c2-cpa-track">
-            <div class="c2-be-line" style="left:${bePct2.toFixed(1)}%;"></div>
-            ${fillPct > 0 ? `<div class="c2-cpa-fill ${fillCls}" style="width:${fillPct.toFixed(1)}%;"></div>` : ""}
+        <div class="viz-clean-trow viz-site-cols ${isFocusedRow ? "is-focused" : ""}" data-admin-focus-site="${esc(s.site_id)}" data-chart-tip="${esc(tipHtml)}" title="点击聚焦查看 ${esc(base)} 14 维明细">
+          <div class="viz-cell-nowrap">
+            <span class="mono muted" style="font-size:11px;margin-right:3px;">#${idx + 1}</span>
+            <strong style="color:var(--text-primary);font-size:12.5px;">${esc(base)}</strong>
+            ${buyerTag ? `<span class="pill-muted mono" style="font-size:9.5px;padding:0 4px;margin-left:3px;">${esc(buyerTag)}</span>` : ""}
           </div>
-          <div class="c2-meta-col">
-            <div class="c2-cpa-main mono ${mainRightCls}">${esc(mainRightTxt)}</div>
-            <div class="c2-cpa-sub mono">${esc(subRightTxt)}</div>
+          <div class="viz-slim-bullet">
+            ${fillPct > 0 ? `<div class="viz-slim-bullet-fill ${fillCls}" style="width:${fillPct.toFixed(1)}%;"></div>` : ""}
+            <div class="viz-slim-bullet-pin" style="left:${bePct2.toFixed(1)}%;"></div>
+          </div>
+          <div class="mono viz-cell-nowrap" style="text-align:right;font-size:11.5px;color:var(--text-secondary);">
+            ${midSummaryHtml}
+          </div>
+          <div class="mono viz-cell-nowrap" style="text-align:right;">
+            ${rightMetricHtml}
           </div>
         </div>
       `;
     }).join("");
 
-    // Chart 3: Global 5-Step Conversion Funnel with Drop-off Chips
+    // Chart 3: Clean 5-Column Vibrant Funnel Canvas (100% Real Data & Dynamic Bottleneck Detection)
     const fSteps = c.chart3_funnel_waterfall || [];
-    const maxF = Math.max(1, Number(fSteps[0]?.count || 1));
+    const maxF = Math.max(0, ...fSteps.map(st => Number(st?.count || 0)));
     const hasGlobalClicks = Number(fSteps[1]?.count || 0) > 0;
+    let weakIdx3 = -1;
+    let lowestRate3 = Infinity;
+    fSteps.forEach((st, idx) => {
+      if (idx === 0) return;
+      const prevCnt = Number(fSteps[idx - 1]?.count || 0);
+      if (prevCnt <= 0 || st.rate_from_prev_pct == null) return;
+      const r = Number(st.rate_from_prev_pct);
+      const isHardWarn = (idx === 2 && r < 60) || (idx === 3 && r < 5);
+      if (isHardWarn) {
+        weakIdx3 = idx;
+        lowestRate3 = -1;
+      } else if (lowestRate3 >= 0 && r < lowestRate3) {
+        lowestRate3 = r;
+        weakIdx3 = idx;
+      }
+    });
+    const weakBadge3Html = (() => {
+      if (maxF <= 0) return `<span class="pill-muted mono">当前窗口暂无漏斗数据</span>`;
+      if (weakIdx3 <= 0 || !fSteps[weakIdx3]) return `<span class="pill-ok mono">全链路平稳</span>`;
+      const prevName = String(fSteps[weakIdx3 - 1]?.stage || "").replace(/^\d+\.\s*/, "");
+      const curName = String(fSteps[weakIdx3]?.stage || "").replace(/^\d+\.\s*/, "");
+      const rVal = Number(fSteps[weakIdx3].rate_from_prev_pct || 0);
+      return `<span class="pill-err mono">最大断层：${esc(prevName)} → ${esc(curName)} (${rVal}%)</span>`;
+    })();
     const funnelHtml = fSteps.map((st, idx) => {
       const cntNum = st.count != null ? Number(st.count) : 0;
-      const pctBar = cntNum <= 0 ? 0 : (idx === 0 ? 100 : Math.max(6, Math.min(100, Math.round(Math.log10(cntNum + 1) / Math.log10(maxF + 1) * 100))));
-      const warn = cntNum > 0 && st.rate_from_prev_pct != null && ((idx === 2 && st.rate_from_prev_pct < 60) || (idx === 3 && st.rate_from_prev_pct < 5));
+      const hPct = cntNum <= 0
+        ? 0
+        : (idx === 0 ? 100 : Math.max(14, Math.min(96, Math.round((Math.log10(cntNum + 1) / Math.log10(Math.max(2, maxF) + 1)) * 96))));
+      const isWeak = idx === weakIdx3 && maxF > 0;
+      const isWin = idx === fSteps.length - 1 && cntNum > 0;
+      const shortName = String(st.stage || "").replace(/^\d+\.\s*/, "");
       const dropVal = (idx > 0 && st.rate_from_prev_pct != null) ? Math.max(0, 100 - Number(st.rate_from_prev_pct)) : null;
       const rateChip = idx === 0
-        ? `<span class="funnel-dropoff-chip">基线 100%</span>`
+        ? `<span class="pill-muted" style="font-size:10px;padding:1px 7px;">基线 100%</span>`
         : (st.rate_from_prev_pct != null
-            ? `<span class="funnel-dropoff-chip ${warn ? "is-warn" : ""}">转化 ${st.rate_from_prev_pct}% · 流失 −${dropVal.toFixed(1)}%</span>`
-            : `<span class="funnel-dropoff-chip">${hasGlobalClicks ? "未绑探针·老站基线" : "暂无数据"}</span>`);
+            ? `<span class="${isWeak ? "pill-err" : (isWin ? "pill-ok" : "pill-muted")}" style="font-size:10px;padding:1px 7px;">→ ${st.rate_from_prev_pct}%</span>`
+            : `<span class="pill-muted" style="font-size:10px;padding:1px 6px;">${hasGlobalClicks ? "未绑探针" : "暂无"}</span>`);
+      const dropNote = idx === 0
+        ? "总曝光入口"
+        : (dropVal != null ? `流失 −${dropVal.toFixed(1)}%` : "待补数");
+      const barCls = cntNum <= 0 ? "is-zero" : (isWeak ? "is-weak" : (isWin ? "is-ok" : "is-blue"));
       return `
-        <div class="funnel-step-row">
-          <div class="funnel-step-head">
-            <span class="funnel-step-name ${warn ? "is-weak" : ""}">${esc(st.stage)}${warn ? " · 流失卡点" : ""}</span>
-            <span class="funnel-step-metrics">
-              <strong class="mono">${cntNum.toLocaleString()}</strong>
-              ${rateChip}
-            </span>
+        <div class="viz-cf-col ${isWeak ? "is-weak" : ""}">
+          <div class="viz-cf-head">
+            <span class="viz-cf-lbl">${idx + 1}. ${esc(shortName)}</span>
+            <strong class="mono viz-cf-num">${cntNum >= 10000 ? (cntNum / 1000).toFixed(1) + "k" : cntNum.toLocaleString()}</strong>
           </div>
-          <div class="funnel-track"><div class="funnel-fill ${warn ? "warn" : (idx === fSteps.length - 1 && cntNum > 0 ? "ok" : "")}" style="width:${pctBar}%;"></div></div>
+          <div class="viz-cf-plot">
+            <div class="viz-cf-bar ${barCls}" style="height:${hPct}%;"></div>
+          </div>
+          <div class="viz-cf-foot mono">
+            ${rateChip}
+            <span class="viz-cf-cost">${esc(dropNote)}</span>
+          </div>
         </div>
       `;
     }).join("");
 
-    // Chart 4 SVG: 4-Quadrant SKU Bubble Chart (Demand Score x Unit Net Profit)
-    const skusB = c.chart4_sku_quadrant || [];
-    const profScale = niceTicks(Math.max(120, ...skusB.map(b => Number(b.unit_net_profit_usd || 0))), 4);
-    const maxProf = profScale.max;
-    const w4 = 540, h4 = 220, pL4 = 46, pB4 = 30, pT4 = 16, pR4 = 18;
-    const x4 = d => pL4 + (Math.min(100, Math.max(0, Number(d || 0))) / 100) * (w4 - pL4 - pR4);
-    const y4 = pr => pT4 + (1 - Math.max(0, Number(pr || 0)) / maxProf) * (h4 - pT4 - pB4);
-    const midY4 = y4(maxProf * 0.45);
-    const midX4 = x4(50);
-    const grid4Y = profScale.ticks.map(tk => {
-      const yy = y4(tk).toFixed(1);
-      return `
-        <line x1="${pL4}" y1="${yy}" x2="${w4 - pR4}" y2="${yy}" stroke="var(--chart-grid)" stroke-dasharray="${tk === 0 ? "" : "2 3"}"/>
-        <text x="${pL4 - 7}" y="${(Number(yy) + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--chart-axis)" class="mono">$${Math.round(tk)}</text>
-      `;
-    }).join("");
-    const grid4X = [0, 25, 50, 75, 100].map(d => `
-      <text x="${x4(d).toFixed(1)}" y="${h4 - 12}" text-anchor="middle" font-size="10" fill="var(--chart-axis)" class="mono">${d}</text>
-    `).join("");
-    const bubbleNodes = skusB.map(b => ({
-      b,
-      cx: x4(b.demand_score),
-      cy: y4(b.unit_net_profit_usd),
-      r: Math.max(10, Math.min(20, 10 + Number(b.paid_qty || 0) * 1.9)),
-    }));
-    // Deterministic gentle collision separation so overlapping low-left SKU labels stay crisp and legible
-    for (let iter = 0; iter < 14; iter++) {
-      for (let i = 0; i < bubbleNodes.length; i++) {
-        for (let j = i + 1; j < bubbleNodes.length; j++) {
-          const a = bubbleNodes[i], cNode = bubbleNodes[j];
-          let dxB = cNode.cx - a.cx;
-          let dyB = cNode.cy - a.cy;
-          let dist = Math.hypot(dxB, dyB);
-          const minDist = a.r + cNode.r + 3;
-          if (dist < minDist) {
-            if (dist < 0.01) { dxB = (j % 2 === 0 ? 1 : -1); dyB = 0.5; dist = Math.hypot(dxB, dyB); }
-            const push = (minDist - dist) * 0.52;
-            const ux = dxB / dist, uy = dyB / dist;
-            a.cx = Math.max(pL4 + a.r, Math.min(w4 - pR4 - a.r, a.cx - ux * push));
-            a.cy = Math.max(pT4 + a.r, Math.min(h4 - pB4 - a.r, a.cy - uy * push));
-            cNode.cx = Math.max(pL4 + cNode.r, Math.min(w4 - pR4 - cNode.r, cNode.cx + ux * push));
-            cNode.cy = Math.max(pT4 + cNode.r, Math.min(h4 - pB4 - cNode.r, cNode.cy + uy * push));
-          }
-        }
-      }
-    }
-    const bubbles4 = bubbleNodes.map(({ b, cx, cy, r }) => {
-      const fill = b.low_margin_warning ? "var(--signal-warn)" : (Number(b.demand_score || 0) >= 60 ? "var(--signal-brand)" : "var(--text-faint)");
-      const shortCode = String(b.sku_code || "").length > 6 ? String(b.sku_code).slice(0, 6) : String(b.sku_code || "");
+    // Chart 4: Clean Dub Hairline SKU Margin & Profit Leaderboard (100% Real Data)
+    const skusB = [...(c.chart4_sku_quadrant || [])].sort((a, b) => {
+      const pa = Number(a.paid_qty || 0) * Number(a.unit_net_profit_usd || 0);
+      const pb = Number(b.paid_qty || 0) * Number(b.unit_net_profit_usd || 0);
+      if (pb !== pa) return pb - pa;
+      return (Number(b.demand_score || 0) * Number(b.unit_net_profit_usd || 0)) - (Number(a.demand_score || 0) * Number(a.unit_net_profit_usd || 0));
+    });
+    const chart4RowsHtml = skusB.slice(0, 6).map(s => {
+      const prof = Number(s.unit_net_profit_usd || 0);
+      const mPct = Math.max(0, Math.min(100, Number(s.net_margin_pct || 0)));
+      const costPct = Math.max(0, 100 - mPct);
+      const qty = Number(s.paid_qty || 0);
+      const totProf = Math.round(prof * qty);
+      const shortCn = String(s.name_cn || "")
+        .replace(/^[A-Za-z0-9\-+\s]+/, "")
+        .replace(/\d+\s*mg\s*/gi, "")
+        .trim() || String(s.name_cn || "");
       const tipHtml = `
-        <div class="chart-tip-head"><span translate="no">${esc(b.sku_code)}</span></div>
-        <div style="color:#CBD5E1; margin-bottom:4px;">${esc(b.name_cn || "")}</div>
-        <div class="chart-tip-row"><span class="chart-tip-k">市场热度</span><span class="chart-tip-v">${Number(b.demand_score || 0) >= 60 ? "高热" : "常规"}</span></div>
-        <div class="chart-tip-row"><span class="chart-tip-k">单盒净利 / 净利率</span><span class="chart-tip-v">$${Number(b.unit_net_profit_usd || 0).toFixed(1)} (${b.net_margin_pct}%)</span></div>
-        <div class="chart-tip-row"><span class="chart-tip-k">实付件数</span><span class="chart-tip-v">${b.paid_qty || 0} 盒</span></div>
+        <div class="chart-tip-head"><span translate="no">${esc(s.sku_code)}</span><span>毛利率 ${mPct.toFixed(1)}%</span></div>
+        <div style="color:#CBD5E1; margin-bottom:4px;">${esc(s.name_cn || "")}</div>
+        <div class="chart-tip-row"><span class="chart-tip-k">单盒净利</span><span class="chart-tip-v">$${prof.toFixed(1)} / 盒</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">实付销量</span><span class="chart-tip-v">${qty} 盒</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">市场热度</span><span class="chart-tip-v">${Number(s.demand_score || 0)} (${esc(s.external_heat || "常规")})</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">同行活跃素材</span><span class="chart-tip-v">${Number(s.external_peer_ads_cnt || 0)} 条</span></div>
       `;
       return `
-        <g class="chart-node" data-chart-tip="${esc(tipHtml)}">
-          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${fill}" fill-opacity="0.82" stroke="var(--bg-panel)" stroke-width="1.6"/>
-          <text x="${cx.toFixed(1)}" y="${(cy + 3).toFixed(1)}" text-anchor="middle" font-size="${r >= 13 ? "9.2" : "8.2"}" font-weight="600" fill="#FFFFFF" class="mono">${esc(shortCode)}</text>
-        </g>
+        <div class="viz-clean-trow viz-sku-cols" data-chart-tip="${esc(tipHtml)}">
+          <div style="display:flex;align-items:center;gap:5px;min-width:0;" title="${esc(s.name_cn || "")}">
+            <strong class="mono" translate="no" style="color:var(--text-primary);font-size:12.5px;flex-shrink:0;">${esc(s.sku_code)}</strong>
+            <span class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">${esc(shortCn)}</span>
+            ${s.low_margin_warning ? `<span class="pill-warn" style="font-size:9.5px;padding:0 4px;flex-shrink:0;">薄利</span>` : ""}
+          </div>
+          <div class="viz-slim-econ-bar" title="单盒毛利率 ${mPct.toFixed(1)}% · 其余成本与推广占比 ${costPct.toFixed(1)}%">
+            <span class="${s.low_margin_warning ? "is-warn" : "is-prof"}" style="width:${mPct.toFixed(1)}%;"></span>
+            <span class="is-cost" style="width:${costPct.toFixed(1)}%;"></span>
+          </div>
+          <div class="mono viz-col-unitp viz-cell-nowrap" style="text-align:right;font-size:12px;color:var(--text-primary);font-weight:600;">
+            $${Math.round(prof)}<span class="muted" style="font-weight:400;font-size:10.5px;">/盒</span>
+          </div>
+          <div class="mono viz-cell-nowrap" style="text-align:right;font-size:11.5px;color:var(--text-secondary);">
+            ${qty}盒 · ${Math.round(mPct)}%
+          </div>
+          <div class="mono viz-cell-nowrap" style="text-align:right;font-size:12px;font-weight:700;color:${qty > 0 ? "var(--signal-ok)" : "var(--text-muted)"};">
+            ${qty > 0 ? `+$${totProf.toLocaleString()}` : `热度 ${Math.round(Number(s.demand_score || 0))}`}
+          </div>
+        </div>
       `;
     }).join("");
 
-    // Chart 5: Ranked Breakdown with 3px Bottom-Edge Share Bars
+    // Chart 5: Asset-First Creative Cards (100% Real Fields from Horse-Race Engine)
     const crs5 = c.chart5_creative_concentration || [];
     const maxSp5 = Math.max(50, ...crs5.map(x => Number(x.spend_usd || 0)));
     const totalSp5 = Math.max(1, crs5.reduce((acc, x) => acc + Number(x.spend_usd || 0), 0));
-    const bars5 = crs5.slice(0, 8).map(it => {
+    const maxOrd5 = Math.max(1, ...crs5.map(x => Number(x.paid_orders || 0)));
+    const thumbColors5 = ["#2563EB", "#059669", "#7C3AED", "#0284C7", "#D97706", "#E11D48", "#0D9488", "#6366F1"];
+    const getVerdictTone5 = it => {
+      const vc = String(it.verdict_code || "").toUpperCase();
+      if (["CHAMPION_PROMOTE", "MAIN_SERVING"].includes(vc)) return "ok";
+      if (["FALSIFIED_STOP", "EARLY_LOW_CTR_FUSE", "LEGACY_LOW_CTR_FAILED", "COST_OVER_CAP_TRIM"].includes(vc)) return "err";
+      if (vc === "ALREADY_STOPPED") return "muted";
+      return "warn";
+    };
+    const bars5 = crs5.slice(0, 8).map((it, idx) => {
       const sp = Number(it.spend_usd || 0);
-      const pct = Math.max(4, Math.round((sp / maxSp5) * 100));
-      const sharePct = (sp * 100 / totalSp5).toFixed(1);
-      const dotCls = it.verdict_color === "ok" ? "is-ok" : (it.verdict_color === "err" ? "is-err" : "is-tag");
-      const cpqiStr = it.cpqi_usd != null ? `CPQI $${it.cpqi_usd}` : "0意向";
+      const spPct = Math.max(6, Math.round((sp / maxSp5) * 100));
+      const sharePct = ((sp / totalSp5) * 100).toFixed(1);
+      const tone = getVerdictTone5(it);
+      const isErr = tone === "err";
+      const isOk = tone === "ok";
+      const pillCls = isErr ? "pill-err" : (isOk ? "pill-ok" : (tone === "muted" ? "pill-muted" : "pill-warn"));
+      const cpqiStr = it.cpqi_usd != null ? `CPQI $${Number(it.cpqi_usd).toFixed(1)}` : "0意向";
+      const intentBarPct = it.cpqi_usd != null ? Math.min(100, Math.max(12, Math.round(1400 / Math.max(14, Number(it.cpqi_usd))))) : (Number(it.checkout_users || 0) > 0 ? 45 : 6);
+      const ordNum = Number(it.paid_orders || 0);
+      const ordBarPct = ordNum > 0 ? Math.max(16, Math.round((ordNum / maxOrd5) * 100)) : 6;
+      const shortSite = String(it.site_display_name || "").replace(/\s*·\s*VialCove/i, "").trim();
+      const bgHex = thumbColors5[idx % thumbColors5.length];
       return `
-        <div class="rank-row-item">
-          <div style="min-width:0; display:flex; align-items:center; gap:7px;">
-            <strong class="mono small" translate="no" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(it.global_cr_id)}</strong>
-            <span class="pill-muted" translate="no">${esc(it.buyer_code)}</span>
+        <div class="viz-cr-card ${isErr ? "is-err" : (isOk ? "is-ok" : "")}" title="${esc(it.action_label_cn || it.verdict_badge_cn || "")}">
+          <div class="viz-cr-thumb" style="background:linear-gradient(135deg, ${bgHex}, #0F172A);">
+            <span class="mono" style="font-size:10px;opacity:0.85;">${esc(it.buyer_code || "-")}</span>
+            <strong class="mono" translate="no" style="font-size:11.5px;line-height:1.2;text-align:center;">${esc(it.global_cr_id)}</strong>
           </div>
-          <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
-            <span class="mono small" style="font-weight:600; color:var(--text-primary);">$${fmtUsd(sp)}</span>
-            <span class="mono small muted">${sharePct}%</span>
-            <span class="mono small muted">${esc(cpqiStr)}</span>
-            <span class="status-dot-tag"><span class="status-dot ${dotCls}"></span>${esc(it.verdict_badge_cn || `${it.paid_orders}单 / ${it.checkout_users}结账`)}</span>
+          <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:5px;">
+            <div class="row-between" style="gap:6px;flex-wrap:nowrap;">
+              <div style="min-width:0;display:flex;align-items:center;gap:6px;">
+                <strong class="mono" translate="no" style="color:var(--text-primary);flex-shrink:0;">${esc(it.global_cr_id)}</strong>
+                <span class="pill-muted mono" translate="no" style="font-size:10px;padding:0 5px;flex-shrink:0;">${esc(it.buyer_code || "-")}</span>
+                <span class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">${esc(shortSite)}</span>
+              </div>
+              <span class="${pillCls}" style="font-size:10px;padding:1px 6px;white-space:nowrap;flex-shrink:0;">${esc(it.verdict_badge_cn || `${ordNum}单 / ${it.checkout_users || 0}意向`)}</span>
+            </div>
+            <div class="viz-cr-bars">
+              <div class="viz-cr-metric">
+                <span class="muted mono">花费 $${fmtUsd(sp)} (${sharePct}%)</span>
+                <div class="cell-share-bar"><span style="width:${spPct}%;"></span></div>
+              </div>
+              <div class="viz-cr-metric">
+                <span class="muted mono">${esc(cpqiStr)} (${it.checkout_users || 0}意向)</span>
+                <div class="cell-share-bar ${isErr ? "is-err" : (Number(it.checkout_users || 0) > 0 ? "is-ok" : "")}"><span style="width:${intentBarPct}%;"></span></div>
+              </div>
+              <div class="viz-cr-metric">
+                <span class="muted mono">实付 <strong style="color:${ordNum > 0 ? "var(--signal-ok)" : (isErr ? "var(--signal-err)" : "var(--text-secondary)")};">${ordNum} 单</strong></span>
+                <div class="cell-share-bar ${ordNum > 0 ? "is-ok" : (isErr ? "is-err" : "")}"><span style="width:${ordBarPct}%;"></span></div>
+              </div>
+            </div>
           </div>
-          <div class="row-share-track"><div class="row-share-fill ${dotCls}" style="width:${pct}%;"></div></div>
         </div>
       `;
     }).join("");
@@ -3306,7 +3392,7 @@
 
           <div class="kpi-tile-adtech kpi-stagger">
             <div class="kpi-tile-head">
-              <span class="kpi-tile-label"><span class="kpi-entity-dot ${roiTone === "ok" ? "is-money" : (roiTone === "warn" ? "is-warn" : "")}"></span>${esc(rangeLbl)}全盘 ROI（对比参考 4.0x）</span>
+              <span class="kpi-tile-label"><span class="kpi-entity-dot ${roiTone === "ok" ? "is-money" : (roiTone === "warn" ? "is-warn" : "")}"></span>${esc(rangeLbl)}全盘 ROI</span>
               <span class="${roiNum >= roiBench ? "pill-ok" : "pill-muted"}">目标 ${roiBench.toFixed(1)}x</span>
             </div>
             <div class="kpi-tile-value">${roiNum > 0 ? roiNum.toFixed(2) + "x" : (isTodayRange ? "盘中待导表" : "—")}</div>
@@ -3394,24 +3480,53 @@
                 </span>
                 <span>点击左侧任意子站卡片可切换单人视图，再次点击恢复全队</span>
               </div>
-              <div class="metrics-14d-grid">
-                ${m14Adm.map(m => {
-                  const isCpaOver = Boolean(m.is_over_warning_line);
-                  const cardCls = (isCpaOver || m.is_alert) ? "metric-14d-card is-alert" : "metric-14d-card";
-                  const valCls = isCpaOver ? "metric-14d-val cpa-alert-red" : "metric-14d-val";
-                  const subCls = isCpaOver ? "metric-14d-sub cpa-alert-red" : "metric-14d-sub";
-                  return `
-                    <div class="${cardCls}" data-metric-key="${esc(m.key)}">
-                      <div class="metric-14d-head">
-                        <span class="metric-14d-name">${esc(m.label_cn)}</span>
-                        ${renderMetricTooltipHtml(m.label_cn, m.formula_cn, m.tooltip_cn)}
+              ${(() => {
+                const byKey14 = {};
+                m14Adm.forEach(m => { if (m && m.key) byKey14[m.key] = m; });
+                const stages14 = [
+                  { title: "① 流量竞价与触达", badge: "曝光层", color: "#3B82F6", keys: ["amount_spent", "cpm", "frequency", "quality_ranking"] },
+                  { title: "② 外链点击与落地页", badge: "进站层", color: "#0EA5E9", keys: ["outbound_clicks", "unique_outbound_ctr", "cost_per_outbound_click", "landing_page_views"] },
+                  { title: "③ 站内加购与结账意向", badge: "互动层", color: "#8B5CF6", keys: ["adds_to_cart", "checkouts_initiated", "conversion_rate_ranking"] },
+                  { title: "④ 实付转化与回报效率", badge: "成交层", color: "#10B981", keys: ["purchases", "cost_per_purchase", "purchase_roas"] },
+                ];
+                const used14 = new Set(stages14.flatMap(st => st.keys));
+                const extra14 = m14Adm.filter(m => m && m.key && !used14.has(m.key));
+                if (extra14.length) stages14[3].keys = [...stages14[3].keys, ...extra14.map(m => m.key)];
+                const trimMetricLbl = lbl => {
+                  const s = String(lbl || "").trim();
+                  const m = s.match(/（([^）]+)）/);
+                  return m ? m[1] : s;
+                };
+                return `
+                  <div class="viz-m14-clean-2x2">
+                    ${stages14.map(st => `
+                      <div class="viz-m14-clean-card" style="--st-accent:${st.color};">
+                        <div class="viz-m14-clean-hd">
+                          <strong style="font-size:12.5px;color:var(--text-primary);display:inline-flex;align-items:center;gap:6px;">
+                            <span style="width:7px;height:7px;border-radius:2px;background:${st.color};flex-shrink:0;"></span>${esc(st.title)}
+                          </strong>
+                          <span class="pill-muted" style="font-size:10px;padding:1px 6px;">${esc(st.badge)}</span>
+                        </div>
+                        <div class="viz-m14-clean-rows">
+                          ${st.keys.map(k => byKey14[k]).filter(Boolean).map(m => {
+                            const isAlert = Boolean(m.is_over_warning_line || m.is_alert);
+                            const shortCn = trimMetricLbl(m.label_cn);
+                            return `
+                              <div class="viz-m14-clean-kv ${isAlert ? "is-alert" : ""}" data-metric-key="${esc(m.key)}" title="${esc(m.sub_text || m.label_cn || "")}">
+                                <span class="viz-m14-k">
+                                  <span>${esc(shortCn)}</span>
+                                  ${renderMetricTooltipHtml(m.label_cn, m.formula_cn, m.tooltip_cn)}
+                                </span>
+                                <strong class="mono viz-m14-v ${m.is_over_warning_line ? "cpa-alert-red" : ""}" style="color:${isAlert ? "var(--signal-err)" : "var(--text-primary)"};">${esc(m.value)}</strong>
+                              </div>
+                            `;
+                          }).join("")}
+                        </div>
                       </div>
-                      <div class="${valCls}">${esc(m.value)}</div>
-                      <div class="${subCls}">${esc(m.sub_text || "")}</div>
-                    </div>
-                  `;
-                }).join("")}
-              </div>
+                    `).join("")}
+                  </div>
+                `;
+              })()}
               ${drillAdm.length ? `
                 <details style="margin-top:4px;">
                   <summary class="small" style="cursor:pointer; font-weight:600; color:var(--signal-brand);">展开区间广告明细下钻（共 ${drillAdm.length} 条 · 仅聚合 DAILY_CANONICAL）▾</summary>
@@ -3490,8 +3605,8 @@
                         </span>
                       </div>
                       <div class="chip-row" style="gap:5px;">
-                        <span class="pill-muted">默认预算上限：USD ${defCap}</span>
-                        <span class="${ovCap != null ? "pill-warn" : "pill-ok"}">${ovCap != null ? `主管核定上限：USD ${ovCap}` : `当前生效：USD ${effCap}`}</span>
+                        <span class="pill-muted">默认 $${defCap}</span>
+                        <span class="${ovCap != null ? "pill-warn" : "pill-ok"}">${ovCap != null ? `核定 $${ovCap}` : `生效 $${effCap}`}</span>
                       </div>
                       ${buildTickBarHtml(barPct, ovCap != null ? "warn" : "ok")}
                       ${s.budget_override_by ? `<div class="muted" style="font-size:11px;">最近核定：${esc(s.budget_override_by)} · ${esc(String(s.budget_override_updated_at || "").slice(0, 16).replace("T", " "))}</div>` : ""}
@@ -3510,107 +3625,117 @@
             : budgetGovSectionHtml;
         })()}
 
-        <!-- Charts Row 1 -->
+        <!-- Charts Row 1 (Equal Height) -->
         <div class="grid-2">
           <section class="stage-box">
-            <div class="row-between">
-              <h2 class="sub-title">图 1：每日广告总花费 vs 实际总营收（按美西 PT 日对齐）</h2>
+            <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+              <div>
+                <h2 class="sub-title">图 1：每日实付总营收 vs 广告总消耗（按美西 PT 结算日）</h2>
+                <div class="small muted">圆帽实收柱（峰值日高亮标牌）+ 平滑花费趋势线</div>
+              </div>
+              <div class="chip-row" style="gap:6px; flex-wrap:wrap;">
+                <span class="pill-ok mono">日均 $${avgRev1.toLocaleString()}</span>
+                ${hasPeakRev1 ? `<span class="pill-tag mono">峰值 ${esc(peakPt1.label)} ($${Math.round(Number(peakPt1.revenue_usd || 0)).toLocaleString()})</span>` : ""}
+                <span class="pill-muted mono">${merPct1 != null ? `费比 ${merPct1}%` : `总花费 $${Math.round(totalSp1).toLocaleString()}`}</span>
+              </div>
+            </div>
+            <div class="row-between" style="margin-top:2px;">
+              <span class="small muted">点击图例可单独显隐系列，悬停任意柱列看当日对账</span>
               <div class="chart-legend">
                 <button type="button" class="chart-legend-btn" data-legend-target="adm-chart-1" data-legend-series="rev"><span class="chart-legend-swatch" style="background:var(--signal-ok);"></span>实际营收</button>
                 <button type="button" class="chart-legend-btn" data-legend-target="adm-chart-1" data-legend-series="spend"><span class="chart-legend-swatch" style="background:var(--signal-brand);"></span>广告花费</button>
               </div>
             </div>
-            <svg id="adm-chart-1" class="svg-chart" viewBox="0 0 ${w1} ${h1}" role="img" aria-label="每日广告总花费与实际总营收趋势图">
-              <defs>
-                <linearGradient id="admRevAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="var(--signal-ok)" stop-opacity="0.22"/>
-                  <stop offset="100%" stop-color="var(--signal-ok)" stop-opacity="0.01"/>
-                </linearGradient>
-              </defs>
-              ${grid1}
-              <g class="chart-series" data-series="rev">
-                ${revArea ? `<polygon points="${revArea}" fill="url(#admRevAreaGrad)"/>` : ""}
-                <polyline fill="none" stroke="var(--signal-ok)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${revLine}"/>
-              </g>
-              <g class="chart-series" data-series="spend">
-                <polyline fill="none" stroke="var(--signal-brand)" stroke-width="2" stroke-dasharray="5 3" stroke-linejoin="round" stroke-linecap="round" points="${spLine}"/>
-              </g>
-              <line id="adm-ch-1" class="chart-crosshair" x1="0" y1="${padT}" x2="0" y2="${h1 - padB}"/>
-              ${dots1}
-              ${xTicks1}
-              ${hitCols1}
-            </svg>
+            <div style="flex:1; display:flex; align-items:center; min-height:242px;">
+              <svg id="adm-chart-1" class="svg-chart" style="width:100%; height:auto;" viewBox="0 0 ${w1} ${h1}" role="img" aria-label="每日广告总花费与实际总营收趋势图">
+                ${grid1}
+                <g class="chart-series" data-series="rev">${revBars1}</g>
+                <g class="chart-series" data-series="spend">
+                  ${spSmoothD ? `<path d="${spSmoothD}" fill="none" stroke="var(--signal-brand)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>` : ""}
+                  ${spDots1}
+                </g>
+                <line id="adm-ch-1" class="chart-crosshair" x1="0" y1="${padT}" x2="0" y2="${h1 - padB}"/>
+                ${xTicks1}
+                ${hitCols1}
+              </svg>
+            </div>
           </section>
 
           <section class="stage-box">
             <div class="row-between" style="flex-wrap:wrap; gap:6px;">
-              <h2 class="sub-title">图 2：各站点 / 投手出单量与单均成本（${esc(rangeLbl)}）</h2>
+              <div>
+                <h2 class="sub-title">图 2：各站点 / 投手出单效率与预警水位对标（${esc(rangeLbl)}）</h2>
+                <div class="small muted">单均 CPA 对比 $${Math.round(beVal2)} 预警竖针（绿达标 / 红超标，点击行联动上方 14 维看板）</div>
+              </div>
               <div class="chip-row" style="gap:6px;">
                 <span class="${totalOrders2 > 0 ? "pill-ok" : "pill-muted"} mono">合计 ${totalOrders2} 单</span>
-                ${totalRev2 > 0 ? `<span class="pill-tag mono">实付 $${fmtUsd(totalRev2)}</span>` : ""}
-                <span class="pill-muted mono">预警线 $${fmtUsd(beVal2)}</span>
+                ${totalRev2 > 0 ? `<span class="pill-tag mono">实付 $${Math.round(totalRev2).toLocaleString()}</span>` : ""}
+                <span class="pill-muted mono">预警线 $${Math.round(beVal2)}</span>
               </div>
             </div>
-            <div class="c2-site-list">
-              <div class="c2-site-head">
-                <span>站点 / 投手</span>
-                <span style="text-align:center;">实付单数</span>
-                <span>单均成本 vs 预警线</span>
-                <span style="text-align:right;">单均 / 营收与花费</span>
-              </div>
-              ${chart2RowsHtml || `<div class="small muted" style="padding:14px; text-align:center;">当前时间窗口暂无站点投放或出单记录</div>`}
-              ${sitesCpa.length ? `
-                <div class="c2-scale-row mono">
-                  <span></span>
-                  <span></span>
-                  <div class="c2-scale-track">
-                    <span>$0</span>
-                    <span class="c2-scale-be" style="left:${bePct2.toFixed(1)}%;">▲ 预警 $${fmtUsd(beVal2)}</span>
-                    <span>${esc(fmtCompactUsd(maxCpa))}</span>
-                  </div>
-                  <span style="text-align:right;">绿=达标 · 红=超预警</span>
+            ${sitesCpa.length ? `
+              <div class="viz-clean-list">
+                <div class="viz-clean-thead viz-site-cols">
+                  <span>排名 / 站点</span>
+                  <span>CPA 水位 ($${Math.round(beVal2)} 预警针)</span>
+                  <span style="text-align:right;">成单 · 实收</span>
+                  <span style="text-align:right;">CPA · ROI</span>
                 </div>
-              ` : ""}
-            </div>
+                ${chart2RowsHtml}
+              </div>
+            ` : `<div class="small muted" style="padding:24px 14px; text-align:center;">当前时间窗口暂无站点投放或出单记录</div>`}
           </section>
         </div>
 
-        <!-- Charts Row 2 -->
+        <!-- Charts Row 2 (Equal Height) -->
         <div class="grid-2">
           <section class="stage-box">
-            <div class="row-between">
-              <h2 class="sub-title">图 3：全盘五步转化漏斗与流失卡点（${esc(rangeLbl)}）</h2>
-              <span class="small muted">展示 → 点击 → 进站 → 结账/询盘 → 实付</span>
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <div>
+                <h2 class="sub-title">图 3：全盘五步转化漏斗与流失卡点诊断（${esc(rangeLbl)}）</h2>
+                <div class="small muted">展示 → 点击 → 洁净进站 → 发起结账/询盘 → 实际付款（实时自动高亮最大断层）</div>
+              </div>
+              ${weakBadge3Html}
             </div>
-            <div class="funnel-step-list">${funnelHtml}</div>
+            <div class="viz-clean-funnel">${funnelHtml}</div>
           </section>
 
           <section class="stage-box">
-            <div class="row-between">
-              <h2 class="sub-title">图 4：在售商品「市场需求热度 × 单盒净利」四象限</h2>
-              <span class="small muted">横轴=市场热度 · 纵轴=净利($) · 橙=低毛利预警</span>
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <h2 class="sub-title">图 4：在售商品单盒毛利结构与热度排行</h2>
+                <div class="small muted">按实付总毛利贡献与热度排序，直观对比各品单盒毛利率与净利空间</div>
+              </div>
+              <div class="chip-row mono" style="gap:10px; font-size:11.5px; color:var(--text-secondary);">
+                <span style="display:inline-flex;align-items:center;gap:4px;"><i style="width:8px;height:8px;border-radius:2px;background:#10B981;display:inline-block;"></i>单盒毛利率</span>
+                <span style="display:inline-flex;align-items:center;gap:4px;"><i style="width:8px;height:8px;border-radius:2px;background:#CBD5E1;display:inline-block;"></i>成本与推广占比</span>
+              </div>
             </div>
-            <svg class="svg-chart" viewBox="0 0 ${w4} ${h4}" role="img" aria-label="在售商品需求热度与单盒净利四象限气泡图">
-              <rect x="${midX4.toFixed(1)}" y="${pT4}" width="${(w4 - pR4 - midX4).toFixed(1)}" height="${(midY4 - pT4).toFixed(1)}" fill="var(--chart-quad-bg)" rx="4"/>
-              ${grid4Y}
-              <line x1="${pL4}" y1="${pT4}" x2="${pL4}" y2="${h4 - pB4}" stroke="var(--chart-grid)"/>
-              <line x1="${midX4.toFixed(1)}" y1="${pT4}" x2="${midX4.toFixed(1)}" y2="${h4 - pB4}" stroke="var(--border-strong)" stroke-dasharray="3 3"/>
-              <line x1="${pL4}" y1="${midY4.toFixed(1)}" x2="${w4 - pR4}" y2="${midY4.toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="3 3"/>
-              <text x="${w4 - pR4 - 6}" y="${pT4 + 13}" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--signal-ok)">高需求 × 高净利（必推主力区）</text>
-              ${grid4X}
-              <text x="${w4 / 2}" y="${h4 - 1}" text-anchor="middle" font-size="10" fill="var(--chart-axis)">市场需求热度（右越高）</text>
-              ${bubbles4}
-            </svg>
+            ${skusB.length ? `
+              <div class="viz-clean-list">
+                <div class="viz-clean-thead viz-sku-cols">
+                  <span>商品 SKU</span>
+                  <span>单盒毛利率占比</span>
+                  <span style="text-align:right;">单盒净利</span>
+                  <span style="text-align:right;">销量 · 毛利率</span>
+                  <span style="text-align:right;">总毛利 / 热度</span>
+                </div>
+                ${chart4RowsHtml}
+              </div>
+            ` : `<div class="small muted" style="padding:24px 14px; text-align:center;">暂无已定价 SKU 数据，补全货盘成本后自动生成排行</div>`}
           </section>
         </div>
 
-        <!-- Chart 5: Ranked Breakdown with 3px Share Bars -->
+        <!-- Chart 5: Asset-First Creative Cards -->
         <section class="stage-box">
-          <div class="row-between">
-            <h2 class="sub-title">图 5：全队在跑素材花费与产出集中度分布</h2>
-            <span class="small muted">底部 3px 占比条直观预警过度集中在零结账素材上的花费</span>
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <div>
+              <h2 class="sub-title">图 5：全队在跑素材花费与产出赛马卡</h2>
+              <div class="small muted">按花费集中度排序，三色微条一眼识别放量主力与零意向烧钱素材</div>
+            </div>
+            <button type="button" class="lumi-btn lumi-btn--tonal lumi-btn--small" data-admin-jump="creatives_sku">打开完整赛马排行榜 →</button>
           </div>
-          <div class="cards-grid-2" style="gap:10px 14px;">${bars5 || '<div class="muted small">暂无在跑素材记录</div>'}</div>
+          <div class="viz-cr-grid">${bars5 || '<div class="muted small">暂无在跑素材记录</div>'}</div>
         </section>
       </div>
     `;
@@ -4167,106 +4292,176 @@
     const activeBuyerSites = Array.isArray(h.sites) ? h.sites : [];
     const totalBuyerCap = activeBuyerSites.reduce((acc, s) => acc + Number(s.effective_budget_cap_usd ?? s.daily_budget_cap_usd ?? 0), 0);
 
-    // Interactive SVG Trend Chart (CPA vs 预警线 · niceTicks + Crosshair + Glass Tooltip)
+    // Interactive SVG Trend Chart (Dub/Kargul Capped CPA Bars vs 预警线 + Spend-Only Day Stubs + Crosshair + Glass Tooltip)
     const pts = cp.cpa_trend?.points || [];
     const be = warningLineUsd;
-    const rawMaxY = Math.max(be * 1.32, ...pts.map(p => Number(p.cpa_usd || 0)), 140);
-    const cpaScale = niceTicks(rawMaxY, 3);
+    const rawMaxY = Math.max(be * 1.35, ...pts.map(p => Number(p.cpa_usd || 0)), 140);
+    const cpaScale = niceTicks(rawMaxY, 4);
     const maxY = cpaScale.max;
-    const w = 390, ht = 166, xL = 44, xR = 374, yT = 18, yB = 132;
+    const w = 560, ht = 236, xL = 48, xR = 542, yT = 28, yB = 202;
     const plotW = xR - xL;
     const plotH = yB - yT;
     const yPos = v => yT + plotH * (1 - Math.min(maxY, Math.max(0, Number(v || 0))) / maxY);
-    const beY = yPos(be).toFixed(1);
-    const dx = pts.length > 1 ? plotW / (pts.length - 1) : 0;
+    const beY = yPos(be);
+    const colStepCpa = pts.length ? (plotW / pts.length) : plotW;
+    const xCenterCpa = i => xL + colStepCpa * (i + 0.5);
     const validPts = pts.map((p, i) => ({
       ...p,
-      x: pts.length > 1 ? (xL + i * dx) : (xL + plotW / 2),
+      x: xCenterCpa(i),
       y: p.cpa_usd != null ? yPos(p.cpa_usd) : null,
     }));
     const pricedPts = validPts.filter(p => p.y != null);
-    const poly = pricedPts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-    const areaPoly = pricedPts.length > 1
-      ? `${pricedPts[0].x.toFixed(1)},${yB} ${poly} ${pricedPts[pricedPts.length - 1].x.toFixed(1)},${yB}`
+    const totalTrendOrders = pts.reduce((acc, p) => acc + Number(p.paid_orders || 0), 0);
+    const poly = pricedPts.length > 1
+      ? pricedPts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")
       : "";
     const gridCpa = cpaScale.ticks.map(tk => {
       const yy = yPos(tk).toFixed(1);
       return `
-        <line x1="${xL}" y1="${yy}" x2="${xR}" y2="${yy}" stroke="var(--chart-grid)" stroke-dasharray="${tk === 0 ? "" : "2 3"}"/>
-        <text x="${xL - 7}" y="${(Number(yy) + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--chart-axis)" class="mono">$${Math.round(tk)}</text>
+        <line x1="${xL}" y1="${yy}" x2="${xR}" y2="${yy}" stroke="var(--chart-grid)" stroke-dasharray="${tk === 0 ? "" : "3 3"}"/>
+        <text x="${xL - 8}" y="${(Number(yy) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(fmtCompactUsd(tk))}</text>
       `;
     }).join("");
-    const colW = pts.length > 1 ? dx : plotW;
-    const hitColsCpa = validPts.map(p => {
-      const rx = Math.max(xL, p.x - colW / 2);
-      const rw = Math.min(xR, p.x + colW / 2) - rx;
+    const barWCpa = Math.max(10, Math.min(34, colStepCpa * 0.56));
+    const cpaBarsSvg = validPts.map(p => {
+      const cx = p.x;
+      if (p.y != null) {
+        const isOver = p.status === "above_be" || Number(p.cpa_usd || 0) > be;
+        const barH = Math.max(6, yB - p.y);
+        const fillCol = isOver ? "var(--signal-err)" : "var(--signal-ok)";
+        const pillY = Math.max(18, p.y - 7);
+        const pillX = Math.max(xL + 28, Math.min(xR - 28, cx));
+        return `
+          <rect x="${(cx - barWCpa / 2).toFixed(1)}" y="${p.y.toFixed(1)}" width="${barWCpa.toFixed(1)}" height="${barH.toFixed(1)}" rx="5" fill="${fillCol}" fill-opacity="0.24"/>
+          <rect x="${(cx - barWCpa / 2).toFixed(1)}" y="${p.y.toFixed(1)}" width="${barWCpa.toFixed(1)}" height="3.5" rx="1.8" fill="${fillCol}"/>
+          <circle cx="${cx.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.6" fill="${fillCol}" stroke="var(--bg-panel)" stroke-width="1.5"/>
+          <g transform="translate(${pillX.toFixed(1)}, ${pillY.toFixed(1)})">
+            <rect x="-26" y="-15" width="52" height="15" rx="4" fill="${isOver ? "#E11D48" : "#059669"}"/>
+            <text x="0" y="-4" text-anchor="middle" font-size="9.5" font-weight="700" fill="#FFFFFF" class="mono">$${Math.round(Number(p.cpa_usd || 0))}</text>
+          </g>
+        `;
+      }
+      if (Number(p.spend_usd || 0) > 0) {
+        return `
+          <rect x="${(cx - barWCpa / 2).toFixed(1)}" y="${(yB - 14).toFixed(1)}" width="${barWCpa.toFixed(1)}" height="14" rx="4" fill="rgba(217, 119, 6, 0.22)" stroke="rgba(217, 119, 6, 0.55)" stroke-dasharray="3 2"/>
+          <text x="${cx.toFixed(1)}" y="${(yB - 18).toFixed(1)}" text-anchor="middle" font-size="9" fill="var(--text-muted)" class="mono">0单</text>
+        `;
+      }
+      return `<circle cx="${cx.toFixed(1)}" cy="${(yB - 4).toFixed(1)}" r="2.6" fill="var(--text-faint)"/>`;
+    }).join("");
+    const hitColsCpa = validPts.map((p, i) => {
+      const rx = xL + i * colStepCpa;
       const isAbove = p.cpa_usd != null && p.cpa_usd > be;
       const tipHtml = `
-        <div class="chart-tip-head"><span>${esc(p.date_pt)} 美西 PT</span><span>${p.cpa_usd != null ? (isAbove ? "高于预警线" : "健康") : "无实付单"}</span></div>
+        <div class="chart-tip-head"><span>${esc(p.date_pt)} 美西 PT</span><span>${p.cpa_usd != null ? (isAbove ? "高于预警线" : "健康达标") : (Number(p.spend_usd || 0) > 0 ? "有花费未出单" : "无投放")}</span></div>
         <div class="chart-tip-row"><span class="chart-tip-k">单均成本</span><span class="chart-tip-v">${p.cpa_usd != null ? "$" + Number(p.cpa_usd).toFixed(2) : "—"}</span></div>
         <div class="chart-tip-row"><span class="chart-tip-k">预警线参考</span><span class="chart-tip-v">$${fmtUsd(be)}</span></div>
         <div class="chart-tip-row"><span class="chart-tip-k">当日花费 / 实付</span><span class="chart-tip-v">$${fmtUsd(p.spend_usd)} · ${p.paid_orders || 0} 单</span></div>
       `;
-      return `<rect class="chart-hit-col" x="${rx.toFixed(1)}" y="${yT}" width="${Math.max(10, rw).toFixed(1)}" height="${plotH}" data-crosshair-id="buyer-cpa-ch" data-crosshair-x="${p.x.toFixed(1)}" data-chart-tip="${esc(tipHtml)}"/>`;
+      return `<rect class="chart-hit-col" x="${rx.toFixed(1)}" y="${yT}" width="${Math.max(10, colStepCpa).toFixed(1)}" height="${plotH}" data-crosshair-id="buyer-cpa-ch" data-crosshair-x="${p.x.toFixed(1)}" data-chart-tip="${esc(tipHtml)}"/>`;
     }).join("");
-    const dots = validPts.map(p => {
-      if (p.y == null) {
-        return `<circle cx="${p.x.toFixed(1)}" cy="${yB - 4}" r="2.6" fill="var(--text-faint)"/>`;
-      }
-      const col = p.status === "above_be" ? "var(--signal-err)" : "var(--signal-ok)";
-      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${col}" stroke="var(--bg-panel)" stroke-width="1.5"/>`;
-    }).join("");
-    const xLbls = validPts.filter((_, i) => i === 0 || i === validPts.length - 1 || i === Math.floor(validPts.length / 2))
-      .map(p => `<text x="${p.x.toFixed(1)}" y="150" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(p.label)}${p.cpa_usd != null ? ` ($${fmtUsd(p.cpa_usd)})` : ""}</text>`).join("");
+    const xModCpa = Math.max(1, Math.ceil(validPts.length / 7));
+    const xLbls = validPts.map((p, i) => (i === 0 || i === validPts.length - 1 || i % xModCpa === 0)
+      ? `<text x="${p.x.toFixed(1)}" y="${ht - 10}" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="mono">${esc(p.label)}</text>`
+      : "").join("");
 
-    // 4-Step Stepped Conversion Funnel
-    const funnelHtml = (cp.four_step_funnel || []).map((f, idx) => `
-      <div class="funnel-step-row">
-        <div class="funnel-step-head">
-          <span class="funnel-step-name ${f.is_weakest ? "is-weak" : ""}">${esc(f.title_cn)}${f.is_weakest ? " · 掉人最多" : ""}</span>
-          <span class="funnel-step-metrics">
-            <strong class="mono">${f.count != null ? `${Number(f.count).toLocaleString()} ${esc(f.unit_cn)}` : "—"}</strong>
-            <span class="funnel-dropoff-chip ${f.is_weakest ? "is-warn" : ""}">${esc(f.rate_label_cn || "老网站暂未统计")}</span>
-          </span>
+    // 4-Step Clean Vibrant Vertical Funnel Canvas (Parity with Admin Chart 3)
+    const fBuyerSteps = cp.four_step_funnel || [];
+    const weakBuyerStep = fBuyerSteps.find(f => f.is_weakest) || null;
+    const maxBuyerF = Math.max(0, ...fBuyerSteps.map(f => Number(f?.count || 0)));
+    const funnelHtml = fBuyerSteps.map((f, idx) => {
+      const cntNum = f.count != null ? Number(f.count) : 0;
+      const hPct = cntNum <= 0
+        ? 0
+        : (idx === 0 ? 100 : Math.max(14, Math.min(96, Math.round((Math.log10(cntNum + 1) / Math.log10(Math.max(2, maxBuyerF) + 1)) * 96))));
+      const isWeak = Boolean(f.is_weakest);
+      const isWin = idx === fBuyerSteps.length - 1 && cntNum > 0 && !isWeak;
+      const barCls = cntNum <= 0 ? "is-zero" : (isWeak ? "is-weak" : (isWin ? "is-ok" : "is-blue"));
+      const shortTitle = String(f.title_cn || "").replace(/^\d+\.\s*/, "");
+      const tipHtml = `
+        <div class="chart-tip-head"><span>${idx + 1}. ${esc(shortTitle)}</span><span>${esc(f.rate_label_cn || "—")}</span></div>
+        <div class="chart-tip-row"><span class="chart-tip-k">实测体量</span><span class="chart-tip-v">${f.count != null ? `${cntNum.toLocaleString()} ${esc(f.unit_cn || "")}` : "—"}</span></div>
+        ${f.detail_cn ? `<div class="small" style="color:#CBD5E1; margin-top:4px; line-height:1.45;">${esc(f.detail_cn)}</div>` : ""}
+      `;
+      return `
+        <div class="viz-cf-col ${isWeak ? "is-weak" : ""}" data-chart-tip="${esc(tipHtml)}">
+          <div class="viz-cf-head">
+            <span class="viz-cf-lbl">${idx + 1}. ${esc(shortTitle)}</span>
+            <strong class="mono viz-cf-num">${f.count != null ? (cntNum >= 10000 ? (cntNum / 1000).toFixed(1) + "k" : cntNum.toLocaleString()) : "—"}${f.count != null && f.unit_cn ? `<span style="font-size:11px;font-weight:500;color:var(--text-muted);margin-left:2px;">${esc(f.unit_cn)}</span>` : ""}</strong>
+          </div>
+          <div class="viz-cf-plot">
+            <div class="viz-cf-bar ${barCls}" style="height:${hPct}%;"></div>
+          </div>
+          <div class="viz-cf-foot mono">
+            <span class="${isWeak ? "pill-err" : (isWin ? "pill-ok" : "pill-muted")}" style="font-size:10px;padding:1px 7px;">${esc(f.rate_label_cn || "暂未统计")}</span>
+            ${f.detail_cn ? `<span class="viz-cf-detail" title="${esc(f.detail_cn)}">${esc(f.detail_cn)}</span>` : `<span class="viz-cf-cost">${isWeak ? "掉人最多" : "正常流转"}</span>`}
+          </div>
         </div>
-        <div class="funnel-track"><div class="funnel-fill ${f.is_weakest ? "warn" : (idx === 3 && (f.count || 0) > 0 ? "ok" : "")}" style="width:${f.bar_pct}%;"></div></div>
-        ${f.detail_cn ? `<div class="small muted" style="margin-top:4px; line-height:1.45;">${esc(f.detail_cn)}</div>` : ""}
-      </div>
-    `).join("");
+      `;
+    }).join("");
 
     // =========================================================================
-    // RED BOX 2: 14 维标准广告指标看板（与顶部时间筛选器完全统一联动）
+    // RED BOX 2: 14 维标准广告指标看板（4 列阶段彩色矩阵 · 与主管页同源）
     // =========================================================================
     const pb = STATE.cockpit?.period_board || STATE.cockpitPeriodBoard;
     const m14 = pb?.metrics_14d || [];
     const drillRows = pb?.drilldown_rows || pb?.rows || [];
     const maxDrillSpend = Math.max(1, ...drillRows.map(d => Number(d.spend_usd || 0)));
     const pbSummary = pb?.summary || {};
-    const periodBoardHtml = pb ? `
-      <div class="row-between small muted" style="margin:2px 0 8px; flex-wrap:wrap; gap:6px;">
+    const periodBoardHtml = pb ? (() => {
+      const byKeyB = {};
+      m14.forEach(m => { if (m && m.key) byKeyB[m.key] = m; });
+      const stagesB = [
+        { title: "① 流量竞价与触达", badge: "曝光层", color: "#3B82F6", keys: ["amount_spent", "cpm", "frequency", "quality_ranking"] },
+        { title: "② 外链点击与落地页", badge: "进站层", color: "#0EA5E9", keys: ["outbound_clicks", "unique_outbound_ctr", "cost_per_outbound_click", "landing_page_views"] },
+        { title: "③ 站内加购与结账意向", badge: "互动层", color: "#8B5CF6", keys: ["adds_to_cart", "checkouts_initiated", "conversion_rate_ranking"] },
+        { title: "④ 实付转化与回报效率", badge: "成交层", color: "#10B981", keys: ["purchases", "cost_per_purchase", "purchase_roas"] },
+      ];
+      const usedB = new Set(stagesB.flatMap(st => st.keys));
+      const extraB = m14.filter(m => m && m.key && !usedB.has(m.key));
+      if (extraB.length) stagesB[3].keys = [...stagesB[3].keys, ...extraB.map(m => m.key)];
+      const trimLblB = lbl => {
+        const s = String(lbl || "").trim();
+        const m = s.match(/（([^）]+)）/);
+        return m ? m[1] : s;
+      };
+      return `
+      <div class="row-between small muted" style="margin:0 0 8px; flex-wrap:wrap; gap:6px;">
         <span>统计窗口（美西 UTC-8）：<strong class="mono" style="color:var(--text-primary);">${esc(pb.window_pt || "-")}</strong> · 实付销售额 <strong class="mono" style="color:var(--signal-ok);">$${fmtUsd(pbSummary.gross_sales_usd)}</strong> · Gross ROI <strong class="mono" style="color:var(--text-primary);">${pbSummary.gross_roi != null ? pbSummary.gross_roi + "x" : "—"}</strong> · 预警线 <strong class="mono">$${fmtUsd(pbSummary.warning_line_cpa_usd || warningLineUsd)}</strong></span>
         <span>悬停指标旁 <strong>?</strong> 查看口径与控盘防坑提示</span>
       </div>
-      <div class="metrics-14d-grid">
-        ${m14.map(m => {
-          const isCpaOver = Boolean(m.is_over_warning_line);
-          const cardCls = (isCpaOver || m.is_alert) ? "metric-14d-card is-alert" : "metric-14d-card";
-          const valCls = isCpaOver ? "metric-14d-val cpa-alert-red" : "metric-14d-val";
-          const subCls = isCpaOver ? "metric-14d-sub cpa-alert-red" : "metric-14d-sub";
-          return `
-            <div class="${cardCls}" data-metric-key="${esc(m.key)}">
-              <div class="metric-14d-head">
-                <span class="metric-14d-name">${esc(m.label_cn)}</span>
-                ${renderMetricTooltipHtml(m.label_cn, m.formula_cn, m.tooltip_cn)}
-              </div>
-              <div class="${valCls}">${esc(m.value)}</div>
-              <div class="${subCls}">${esc(m.sub_text || "")}</div>
+      <div class="viz-m14-clean-4col">
+        ${stagesB.map(st => `
+          <div class="viz-m14-clean-card" style="--st-accent:${st.color};">
+            <div class="viz-m14-clean-hd">
+              <strong style="font-size:12.5px;color:var(--text-primary);display:inline-flex;align-items:center;gap:6px;">
+                <span style="width:7px;height:7px;border-radius:2px;background:${st.color};flex-shrink:0;"></span>${esc(st.title)}
+              </strong>
+              <span class="pill-muted" style="font-size:10px;padding:1px 6px;">${esc(st.badge)}</span>
             </div>
-          `;
-        }).join("")}
+            <div class="viz-m14-clean-rows">
+              ${st.keys.map(k => byKeyB[k]).filter(Boolean).map(m => {
+                const isAlert = Boolean(m.is_over_warning_line || m.is_alert);
+                const shortCn = trimLblB(m.label_cn);
+                return `
+                  <div class="viz-m14-clean-kv ${isAlert ? "is-alert" : ""}" data-metric-key="${esc(m.key)}" title="${esc(m.sub_text || m.label_cn || "")}">
+                    <div style="min-width:0;flex:1;">
+                      <span class="viz-m14-k">
+                        <span>${esc(shortCn)}</span>
+                        ${renderMetricTooltipHtml(m.label_cn, m.formula_cn, m.tooltip_cn)}
+                      </span>
+                      ${m.sub_text ? `<div class="viz-m14-subline">${esc(m.sub_text)}</div>` : ""}
+                    </div>
+                    <strong class="mono viz-m14-v ${m.is_over_warning_line ? "cpa-alert-red" : ""}" style="color:${isAlert ? "var(--signal-err)" : "var(--text-primary)"};">${esc(m.value)}</strong>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        `).join("")}
       </div>
       ${drillRows.length ? `
-        <details style="margin-top:10px;">
+        <details style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border-subtle);">
           <summary class="small" style="cursor:pointer; font-weight:600; color:var(--signal-brand);">展开区间广告明细下钻（共 ${drillRows.length} 条 · 仅聚合 DAILY_CANONICAL）▾</summary>
           <div class="table-wrap" style="margin-top:8px; max-height:360px;">
             <table class="data-table">
@@ -4314,7 +4509,8 @@
           </div>
         </details>
       ` : `<div class="small muted" style="margin-top:8px;">当前所选看板区间暂无已导入的广告日结明细，上传 Meta CSV 报表后自动填充 14 维明细。</div>`}
-    ` : `<div class="recessed-box small muted">正在加载 14 维广告数据看板…</div>`;
+    `;
+    })() : `<div class="recessed-box small muted">正在加载 14 维广告数据看板…</div>`;
 
     // =========================================================================
     // RED BOX 3: 三合一底部工作舱（在跑广告建议 + 日/周/月报 + 内嵌 AI 数据分析对话 + 喜欢/不喜欢反馈）
@@ -4886,51 +5082,57 @@
 
         <div class="kpi-grid-5">${kpiCardsHtml}</div>
 
-        <!-- RED BOX 2 (Left) + CPA vs 预警线 Trend & Funnel (Right) -->
-        <div class="bento-main-side">
-          <section class="stage-box" id="buyer-period-board-box">
-            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-              <h2 class="sub-title">📊 14 维标准广告指标看板</h2>
-              <span class="pill-tag">${esc(pb?.period_label_cn || "已联动顶部时间窗")}</span>
-            </div>
-            <div>${periodBoardHtml}</div>
-          </section>
+        <!-- Row 1: Full-Width 4-Column Stage Matrix (14-Dim Ad Metrics Board · Parity with Admin Overview) -->
+        <section class="stage-box" id="buyer-period-board-box">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <h2 class="sub-title">📊 14 维标准广告指标看板（按曝光 → 进站 → 互动 → 成交四段归类）</h2>
+            <span class="pill-tag">${esc(pb?.period_label_cn || "已联动顶部时间窗")}</span>
+          </div>
+          <div>${periodBoardHtml}</div>
+        </section>
 
-          <div class="bento-stack">
-            <section class="stage-box">
-              <div class="row-between">
+        <!-- Row 2: Equal-Height Symmetric 2-Column Row (CPA Capped Bar Chart + 4-Col Vibrant Funnel Canvas) -->
+        <div class="grid-2">
+          <section class="stage-box">
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <div>
                 <h2 class="sub-title">近 ${pts.length} 天每单广告费 vs 预警线 ($${fmtUsd(be)})</h2>
-                <span class="pill-ok">${cp.cpa_trend?.streak_below_breakeven_days > 0 ? `连续 ${cp.cpa_trend.streak_below_breakeven_days} 天低于预警线` : "按美西日统计"}</span>
+                <div class="small muted">绿柱达标 / 红柱超预警线 · 虚线矮柱代表当日有花费暂未出单（悬停看明细）</div>
               </div>
-              <svg class="svg-chart" viewBox="0 0 ${w} ${ht}" role="img" aria-label="每单广告费趋势与预警线对比图">
-                <defs>
-                  <linearGradient id="buyerCpaAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="var(--signal-brand)" stop-opacity="0.20"/>
-                    <stop offset="100%" stop-color="var(--signal-brand)" stop-opacity="0.01"/>
-                  </linearGradient>
-                </defs>
+              <div class="chip-row" style="gap:6px;">
+                <span class="${totalTrendOrders > 0 ? "pill-ok" : "pill-muted"} mono">${cp.cpa_trend?.streak_below_breakeven_days > 0 ? `连续 ${cp.cpa_trend.streak_below_breakeven_days} 天达标` : `区间 ${totalTrendOrders} 单`}</span>
+                <span class="pill-muted mono">预警线 $${Math.round(be)}</span>
+              </div>
+            </div>
+            <div style="flex:1; display:flex; align-items:center; min-height:236px;">
+              <svg class="svg-chart" style="width:100%; height:auto;" viewBox="0 0 ${w} ${ht}" role="img" aria-label="每单广告费趋势与预警线对比图">
                 ${gridCpa}
-                <line x1="${xL}" y1="${beY}" x2="${xR}" y2="${beY}" stroke="var(--signal-err)" stroke-width="1.35" stroke-dasharray="4 3"/>
-                <text x="${xR - 2}" y="${Number(beY) - 5}" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--signal-err)" class="mono">预警线 USD ${Math.round(be)}</text>
-                ${areaPoly ? `<polygon points="${areaPoly}" fill="url(#buyerCpaAreaGrad)"/>` : ""}
-                ${poly ? `<polyline points="${poly}" fill="none" stroke="var(--signal-brand)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>` : ""}
+                <line x1="${xL}" y1="${beY.toFixed(1)}" x2="${xR}" y2="${beY.toFixed(1)}" stroke="var(--signal-err)" stroke-width="1.4" stroke-dasharray="5 3"/>
+                <text x="${xR - 2}" y="${(beY - 6).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--signal-err)" class="mono">预警线 $${Math.round(be)}</text>
+                ${poly ? `<polyline points="${poly}" fill="none" stroke="var(--signal-brand)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-opacity="0.72"/>` : ""}
+                ${cpaBarsSvg}
                 <line id="buyer-cpa-ch" class="chart-crosshair" x1="0" y1="${yT}" x2="0" y2="${yB}"/>
-                ${dots}
                 ${xLbls}
                 ${hitColsCpa}
               </svg>
-            </section>
+            </div>
+          </section>
 
-            <section class="stage-box">
-              <h2 class="sub-title">客户转化四步体检（看哪一步掉人最多）</h2>
-              ${cp.unpaid_failure_summary_cn ? `
-                <div class="proposal-box small" style="background:rgba(245,158,11,0.10); border-color:rgba(245,158,11,0.45); padding:8px 10px; margin-bottom:8px;">
-                  <strong>💳 未支付 / 通道拦截摘要：</strong>${esc(cp.unpaid_failure_summary_cn)}
-                </div>
-              ` : ""}
-              <div class="funnel-step-list">${funnelHtml}</div>
-            </section>
-          </div>
+          <section class="stage-box">
+            <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+              <div>
+                <h2 class="sub-title">客户转化四步体检（看哪一步掉人最多）</h2>
+                <div class="small muted">点击进站 → 成功打开 → 发起结账 → 实际付款（悬停每列看细项拆解）</div>
+              </div>
+              ${weakBuyerStep ? `<span class="pill-err mono">掉人最多：${esc(String(weakBuyerStep.title_cn || "").replace(/^\d+\.\s*/, ""))} (${esc(weakBuyerStep.rate_label_cn || "—")})</span>` : `<span class="pill-ok mono">全链路平稳</span>`}
+            </div>
+            ${cp.unpaid_failure_summary_cn ? `
+              <div class="buyer-unpaid-strip">
+                <strong>💳 未支付 / 通道拦截摘要：</strong><span>${esc(cp.unpaid_failure_summary_cn)}</span>
+              </div>
+            ` : ""}
+            <div class="viz-clean-funnel is-4col">${funnelHtml}</div>
+          </section>
         </div>
 
         <!-- RED BOX 3: 三合一底部工作舱（在跑广告建议 + 日/周/月报 + 内嵌 AI 数据分析对话） -->
@@ -5425,7 +5627,7 @@
                       <tr>
                         <td class="small">
                           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                            <strong class="mono" style="word-break:break-all;">${esc(row.adset_standard_name)}</strong>
+                            <strong class="mono" style="overflow-wrap:break-word; word-break:normal;">${esc(row.adset_standard_name).replace(/_/g, "_<wbr>")}</strong>
                             <button type="button" class="lumi-btn lumi-btn--small" style="padding:2px 6px; font-size:11px;" data-copy-txt="${esc(row.adset_standard_name)}">📋 复制</button>
                           </div>
                           <div class="muted" style="font-size:11px; margin-top:2px;">${isPr ? "波多黎各单独建系列 · 按组设日预算" : "新建广告组 · 按组设日预算"}</div>
@@ -5496,7 +5698,7 @@
                       <tr>
                         <td><span class="pill-err">🛑 立即关停</span></td>
                         <td class="mono small">${esc(displayAcctName(x.ad_account_id))}</td>
-                        <td><strong>${esc(x.ad_name)}</strong>${x.global_cr_id ? ` <span class="muted mono">(${esc(x.global_cr_id)})</span>` : ""}</td>
+                        <td><strong>${esc(x.ad_name).replace(/_/g, "_<wbr>")}</strong>${x.global_cr_id ? ` <span class="muted mono">(${esc(x.global_cr_id)})</span>` : ""}</td>
                         <td class="mono">$${Number(x.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">花钱不出单，关掉省预算</td>
                       </tr>
@@ -5523,7 +5725,7 @@
                       <tr>
                         <td><span class="pill-warn">⚡ 先查网页</span></td>
                         <td class="mono small">${esc(displayAcctName(h.ad_account_id))}</td>
-                        <td><strong>${esc(h.ad_name)}</strong></td>
+                        <td><strong>${esc(h.ad_name).replace(/_/g, "_<wbr>")}</strong></td>
                         <td class="mono">$${Number(h.spend_usd || 0).toFixed(2)}</td>
                         <td class="small">网页打开率仅 ${h.clean_visit_rate_pct}%，先找技术看测速</td>
                       </tr>
@@ -9048,7 +9250,7 @@
 
       <div class="stage-box">
         <div class="row-between" style="flex-wrap:wrap; gap:10px; padding-bottom:10px; border-bottom:1px solid var(--stroke-default);">
-          <div class="hr-tabs-bar" style="border-bottom:none; padding-bottom:0;">
+          <div class="hr-tabs-bar">
             <button type="button" class="hr-tab-btn ${STATE.hrActiveTab === "all_running" ? "is-active" : ""}" data-hr-tab="all_running">
               全部在跑 (${allRunningBase.length})
             </button>
@@ -10185,7 +10387,7 @@
                     <td class="mono">${s.internal_paid_qty} 盒 / ${s.internal_checkout_cart_hits} 次</td>
                     <td><span class="${s.external_market_heat === "HOT_EXPLOSIVE" ? "pill-ok" : "pill-tag"}">${esc(s.external_heat_label_cn)}</span></td>
                     <td class="mono">${s.has_retail_price === false ? '<span class="pill-warn">待配售价</span>' : (s.has_cost_price === false ? '<span class="pill-warn">待配成本</span>' : (s.est_unit_net_profit_usd != null ? "$" + s.est_unit_net_profit_usd : "-"))} ${s.low_margin_warning ? '<span class="pill-warn">低利</span>' : ""}</td>
-                    <td class="small">${esc(s.recommendation_badge_cn)}</td>
+                    <td class="small" style="white-space:nowrap;">${esc(s.recommendation_badge_cn)}</td>
                   </tr>
                 `).join("")}
               </tbody>
@@ -13776,7 +13978,7 @@
 
             <!-- Honest Bottom Calibration Progress Bar -->
             <div class="recessed-box small muted" style="padding:8px 10px;">
-              ⚙️ 系统阈值自校准：当前已沉淀满 72h 稳定赛马素材 <strong>${calStatus.settled_count || 0} / ${calStatus.required_min || 30}</strong> 套${calStatus.ready_for_auto_tuning ? "（已达统计校准门槛）" : "（未满 30 套前锁定人工标准阈值，不生成自动改参提案）"}
+              <div>⚙️ 系统阈值自校准：当前已沉淀满 72h 稳定赛马素材 <strong>${calStatus.settled_count || 0} / ${calStatus.required_min || 30}</strong> 套${calStatus.ready_for_auto_tuning ? "（已达统计校准门槛）" : "（未满 30 套前锁定人工标准阈值，不生成自动改参提案）"}</div>
             </div>
 
             <!-- Embedded Weekly Knowledge Calibration Approval Card (L2 Posteriors & L4 Sync Batches) -->
@@ -14904,7 +15106,7 @@
           </div>
 
           <div class="recessed-box small" style="border-left:4px solid ${ht.ready_to_hire ? "#16a34a" : "#f59e0b"};">
-            <strong>👥 扩招投手工位翻译器：</strong>${esc(ht.verdict_cn || "")}
+            <div><strong>👥 扩招投手工位翻译器：</strong>${esc(ht.verdict_cn || "")}</div>
           </div>
         </div>
         `;
@@ -16421,10 +16623,9 @@
   }
 
   // ---- Global Event Listeners ----
-  applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+  applyTheme("light");
   document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
-    applyTheme(cur === "dark" ? "light" : "dark");
+    applyTheme("light");
   });
 
   document.getElementById("topbar-intraday-pill")?.addEventListener("click", () => {

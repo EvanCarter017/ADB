@@ -1,0 +1,16 @@
+{
+  "provider": "gemini_native",
+  "enabled": true,
+  "api_key": "AQ.Ab8RN6J1XcmT4vY-JIMqpq4a5QnjD1VqIpwUNqnKAL6w6Ecrjw",
+  "model": "gemini-4-neon",
+  "pro_model": "gemini-4-carbon",
+  "fast_model": "gemini-4-hydrogen",
+  "base_url": "https://generativelanguage.googleapis.com",
+  "temperature": 1.0,
+  "reasoning_effort": "medium",
+  "pro_reasoning_effort": "high",
+  "image_detail": "high",
+  "max_completion_tokens": 8192,
+  "timeout_sec": 75,
+  "updated_at": "2026-11-21T17:22:17Z"
+}

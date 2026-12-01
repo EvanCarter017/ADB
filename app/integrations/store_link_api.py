@@ -465,11 +465,22 @@ class StoreLinkAPIClient:
             if not isinstance(alerts, dict):
                 return
             old_unreg = alerts.get("unregistered_ads") or []
+            removed_unreg = [x for x in old_unreg if str((x or {}).get("ad_id") or "") in ad_ids]
             new_unreg = [x for x in old_unreg if str((x or {}).get("ad_id") or "") not in ad_ids]
-            if len(new_unreg) != len(old_unreg):
+            old_missing = alerts.get("missing_param_ads") or []
+            new_missing = [x for x in old_missing if str((x or {}).get("ad_id") or "") not in ad_ids]
+            if len(new_unreg) != len(old_unreg) or len(new_missing) != len(old_missing):
                 from ..ingestors.store_sync import enrich_site_bridge_alerts
 
                 alerts["unregistered_ads"] = new_unreg
+                alerts["missing_param_ads"] = new_missing
+                if removed_unreg:
+                    removed_vis = sum(max(0, int((x or {}).get("visitors") or 0)) for x in removed_unreg)
+                    cur_unreg_vis = max(0, int(alerts.get("unreg_visitors") or 0))
+                    if not new_unreg and removed_vis == 0:
+                        alerts["unreg_visitors"] = 0
+                    else:
+                        alerts["unreg_visitors"] = max(0, cur_unreg_vis - removed_vis)
                 alerts = enrich_site_bridge_alerts(self.con, site_id, alerts)
                 self.con.execute(
                     "UPDATE sites SET bridge_alerts_json = ? WHERE site_id = ?",

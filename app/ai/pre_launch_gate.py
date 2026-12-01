@@ -1485,15 +1485,6 @@ def run_creative_precheck(
     else:
         landing_notes.append(f"落地页（{lp_type}: {lp_val}）与「{hook_tag or '默认钩子'} × {selling_point_tag or '默认卖点'}」承接匹配")
 
-    if not primary_text.strip() or not headline_text.strip():
-        soft_warnings.append(
-            {
-                "code": "COPY_SLOTS_INCOMPLETE",
-                "match": "待投文案或标题未填",
-                "reason": "左侧待投主文案或标题留空，可直接一键采用右侧生成的优化文案建议后再发号",
-            }
-        )
-
     # Dynamic cross-site anti-homogenization memory & angle selection (1.A + 2.A)
     lang_tag_pc = str(c_rule.get("default_lang_tag") or "英文")
     sku_brief_pc: list[dict[str, Any]] = []

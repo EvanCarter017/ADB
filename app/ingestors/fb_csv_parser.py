@@ -46,7 +46,7 @@ META_COLUMN_ALIASES: dict[str, list[str]] = {
     "campaign_name": ["campaign name", "广告系列名称", "廣告系列名稱", "行銷活動名稱", "系列名称", "tên chiến dịch"],
     "adset_id": ["ad set id", "adset id", "广告组编号", "廣告組合編號", "广告组 id", "id nhóm quảng cáo", "mã nhóm quảng cáo"],
     "adset_name": ["ad set name", "adset name", "广告组名称", "廣告組合名稱", "tên nhóm quảng cáo"],
-    "ad_id": ["ad id", "广告编号", "廣告編號", "广告 id", "id quảng cáo", "mã quảng cáo"],
+    "ad_id": ["ad id", "广告编号", "廣告編號", "广告 id", "mã quảng cáo", "id quảng cáo"],
     "ad_name": ["ad name", "广告名称", "廣告名稱", "tên quảng cáo"],
     "country": ["country", "region", "国家 地区", "國家 地區", "国家或地区", "地区", "地區", "quốc gia", "khu vực"],
     "delivery_status": [
@@ -424,7 +424,7 @@ def ingest_meta_csv_bytes(
         if detected_export_level != "AD":
             missing_required.append("【需切至广告层级导出 / Switch to Ads tab / Chuyển sang tab Quảng cáo（当前为系列/广告组汇总表）】")
         if "ad_id" not in fmap:
-            missing_required.append("【广告编号 / Ad ID / ID quảng cáo】")
+            missing_required.append("【广告编号 / Ad ID / Mã quảng cáo】")
         if "impressions" not in fmap:
             missing_required.append("【展示次数 / Impressions / Lượt hiển thị】")
         if not any(k in fmap for k in ("outbound_clicks", "link_clicks", "ctr")):
@@ -441,7 +441,7 @@ def ingest_meta_csv_bytes(
             "导入被拦截：Meta 报表缺少必填列或未切到「广告」层级（为防止花费失真与无法归因 Cxxxx 追踪码，系统默认阻断无 Ad ID / 战役级汇总表）。"
             "请按三语指引重新导出 → 中文：切「广告」标签 → 自定义列勾选「广告编号」；"
             "English: Ads tab → Customize Columns → check 'Ad ID'；"
-            "Tiếng Việt: tab Quảng cáo → Tùy chỉnh cột → chọn 'ID quảng cáo'。"
+            "Tiếng Việt: tab Quảng cáo → Tùy chỉnh cột → chọn 'Mã quảng cáo'。"
             "如确需临时导入历史或精简汇总表，请在下方「⚙️ 高级选项」显式勾选「临时放行无 Ad ID / 精简汇总表」。缺失项："
             + "、".join(missing_required)
             + f"。当前表头: {', '.join(headers[:12])}"

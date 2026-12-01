@@ -1,22 +1,21 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#080C14" id="meta-theme-color">
+  <meta name="theme-color" content="#E2E6EE" id="meta-theme-color">
   <title>广告投放工作台 · Ad Brain</title>
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("adbrain_theme");
-        var theme = (t === "light" || t === "dark") ? t : "dark";
-        document.documentElement.setAttribute("data-theme", theme);
+        document.documentElement.setAttribute("data-theme", "light");
+        localStorage.setItem("adbrain_theme", "light");
         var m = document.getElementById("meta-theme-color");
-        if (m) m.setAttribute("content", theme === "light" ? "#F2F5FA" : "#080C14");
+        if (m) m.setAttribute("content", "#E2E6EE");
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=485">
+  <link rel="stylesheet" href="/static/styles.css?v=495">
 </head>
 <body>
   <!-- Login View -->
@@ -137,6 +136,6 @@
 
   <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=485"></script>
+  <script src="/static/app.js?v=495"></script>
 </body>
 </html>

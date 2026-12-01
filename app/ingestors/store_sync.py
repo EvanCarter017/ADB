@@ -1918,12 +1918,17 @@ def enrich_site_bridge_alerts(con: sqlite3.Connection, site_id: str, alerts_obj:
                 "clicks": int(r["clk"] or 0),
             }
 
+    ignored_unreg_visitors = 0
     clean_unreg: list[dict[str, Any]] = []
     for it in raw_unreg:
         aid = str(it.get("ad_id") or "").strip()
         if aid and aid in ignored_id_set:
+            ignored_unreg_visitors += max(0, int(it.get("visitors") or 0))
             continue
         clean_unreg.append(classify_unreg_ad_signal(it, csv_meta=csv_lookup.get(aid)))
+
+    if ignored_unreg_visitors > 0:
+        out["unreg_visitors"] = max(0, int(out.get("unreg_visitors") or 0) - ignored_unreg_visitors)
 
     clean_missing: list[dict[str, Any]] = []
     for it in raw_missing:
